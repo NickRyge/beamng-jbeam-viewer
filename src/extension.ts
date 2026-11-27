@@ -183,27 +183,33 @@ async function openViewer(context: vscode.ExtensionContext, model: string, confi
         const flexbodies = loaded.assembled?.flexbodies ?? [];
         const prepDiags = await assets.prepare(v.model);
         if (loaded.assembled) assets.setGlowMap(loaded.assembled.glowMap);
+        const props = loaded.assembled?.props ?? [];
         const resolved = assets.resolveFlexbodies(flexbodies);
+        const resolvedProps = assets.resolveFlexbodies(props);
+        for (const [k, r] of resolvedProps.refs) resolved.refs.set(k, r);
         panel.loaded(
           buildVehicleMessage(loaded, {
             meshKeys: resolved.keys,
+            propMeshKeys: resolvedProps.keys,
             paints: pc.paints,
-            extraDiagnostics: [...prepDiags, ...resolved.diagnostics],
+            extraDiagnostics: [...prepDiags, ...resolved.diagnostics, ...resolvedProps.diagnostics],
           }),
         );
 
         const t0 = Date.now();
         const diags: DiagnosticMsg[] = [];
         const slots = await assets.loadMeshes(resolved.refs, (mesh) => panel.post({ type: 'mesh/data', mesh }), diags);
-        for (const fb of flexbodies) for (const [, to] of fb.materialOverride) slots.add(to);
+        for (const fb of [...flexbodies, ...props]) for (const [, to] of fb.materialOverride) slots.add(to);
         const materials: Record<string, MaterialMsg | null> = {};
         for (const s of slots) materials[s] = assets.material(s);
         panel.post({ type: 'materials', materials });
         diags.push(...assets.materialDiagnostics(slots));
         const millis = Date.now() - t0;
         panel.post({ type: 'meshes/done', diagnostics: diags, millis });
-        log.appendLine(`Meshes: ${resolved.refs.size} unique for ${flexbodies.length} flexbodies, ${slots.size} material slots, ${millis} ms`);
-        for (const d of [...prepDiags, ...resolved.diagnostics, ...diags]) {
+        log.appendLine(
+          `Meshes: ${resolved.refs.size} unique for ${flexbodies.length} flexbodies + ${props.length} props, ${slots.size} material slots, ${millis} ms`,
+        );
+        for (const d of [...prepDiags, ...resolved.diagnostics, ...resolvedProps.diagnostics, ...diags]) {
           if (d.severity !== 'info') log.appendLine(`  ${d.severity.toUpperCase()} ${d.message}`);
         }
         await m.meshIndex.saveCache().catch(() => undefined);

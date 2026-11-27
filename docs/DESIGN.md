@@ -132,6 +132,18 @@ Non-goals for now:
 - `mesh: "SPOTLIGHT"|"POINTLIGHT"` are lights. Draw them as cone or sphere gizmos using `lightInnerAngle`/`lightOuterAngle`/`lightRange`/`lightColor`.
 - [assumed] Like flexbodies, the prop mesh is modelled in place, and the frame matters only for runtime motion. Check against the game's prop code (search `lua/vehicle/props.lua` or the C++ docs) before relying on it.
 
+**Props as built [verified where marked]:**
+- **Rest pose = the modelled pose [verified].**
+  - Prop meshes have their own origin/pivot and orientation in the shape (the `etk800_steer` node sits at the wheel centre, tilted ~70°; its verts are local and flat).
+  - `test/integration/propfit.probe.test.ts` fits every combination of ref frame (3 constructions, transposed or not) × Euler order × signs against 9 vanilla props. None reproduces the modelled orientation (best error ≈ 1.4 per prop). The sun visors have `baseRotation` 0 but a tilted model.
+  - So at func = 0 the game keeps the modelled transform. `baseRotation` only sets the axes that `rotation` (per func unit) turns around.
+- **`baseTranslation`:** moves the mesh origin to idRef + offset in the ref frame (docs): X towards idX, Y towards idY (orthogonalised), Z = Y × X (as in `meshs.lua`; matches the docs' "Y down, Z backwards" example). Metres, except SPOTLIGHT x/y, which are fractions of the idX/idY distances.
+- **`baseTranslationGlobal`:** moves the mesh origin to that vehicle-space point, after node ops (`meshs.lua`).
+- **Relocated props keep their modelled orientation [assumed].** This is unverified; check it on the police spotlight.
+- **Lights** (SPOTLIGHT/POINTLIGHT) are drawn as coloured marker spheres at their position. Their direction convention is not documented, so no cone is drawn yet.
+
+**Wheels:** `pressureWheels` and the other wheel sections generate nodes at load. Those nodes take the row's `group`/`hubGroup`/`hubcapGroup`, so flexbodies on those groups (tires) count as bound even though we don't generate the nodes yet.
+
 ### 2.7 Meshes: the .dae → .cdae shift
 - Every vanilla mesh ships as **both `.dae` and `.cdae`** [verified, etk800.zip and common.zip]. Example: `etk800.dae` is 46 MB, `etk800.cdae` is 12 MB.
 - `.cdae` is **MessagePack**. Its header map holds `info` (a "this is a binary file" note pointing at https://go.beamng.com/shapeMessagepackFileformat), `compression`, `bodysize` and **`objectNames`** (a list of mesh object names) [verified from bytes]. `objectNames` lets us build the mesh index without decoding the geometry.

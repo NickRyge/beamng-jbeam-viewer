@@ -29,6 +29,8 @@ export interface JFlexbody {
   groups: string[];
   /** Number of nodes in those groups. The game skips flexbodies with 0 (they are listed but not drawn). */
   nodeCount: number;
+  /** Bound to nodes that wheel sections generate at load (tires); drawn in game even though nodeCount is 0 here. */
+  wheelBound: boolean;
   transform: MeshTransform;
   /** [[from, to], …] material renames */
   materialOverride: Array<[string, string]>;
@@ -37,7 +39,38 @@ export interface JFlexbody {
   src?: SrcRef;
 }
 
+export type XYZ = { x: number; y: number; z: number };
+
+export interface JProp {
+  func: string;
+  /** Mesh object name, or "SPOTLIGHT" / "POINTLIGHT". */
+  mesh: string;
+  idRef: string;
+  idX: string;
+  idY: string;
+  /** Final positions of the three ref nodes. */
+  refPos: Vec3;
+  xPos: Vec3;
+  yPos: Vec3;
+  baseRotation?: XYZ;
+  baseTranslation?: XYZ;
+  /** Already moved by node ops, like the game does. */
+  baseTranslationGlobal?: Vec3;
+  baseRotationGlobal?: XYZ;
+  /**
+   * Where the mesh origin (or the light) goes at rest. Undefined = keep the modelled position
+   * (verified: the game keeps the modelled pose of in-place props at func 0).
+   */
+  targetPos?: Vec3;
+  light?: { innerAngle: number; outerAngle: number; range: number; color: [number, number, number]; brightness: number };
+  materialOverride: Array<[string, string]>;
+  partOrigin: string;
+  partPath: string;
+  src?: SrcRef;
+}
+
 export interface AssembledVehicle {
+  props: JProp[];
   nodes: Map<string, JNode>;
   beams: JBeam[];
   flexbodies: JFlexbody[];
@@ -48,6 +81,38 @@ export interface AssembledVehicle {
   glowMap: Map<string, { off?: string; on?: string; onIntense?: string }>;
   /** Vehicle-level scalar options (tableSchema moves top-level scalars here). */
   options: JDict;
+}
+
+/**
+ * A point in a prop's ref frame (props page): X towards idX, Y towards idY, Z = Y × X (as in
+ * meshs.lua translationWorldToPropAxis; the docs' example: X right, Y down, Z backwards).
+ * Spotlights give x/y as fractions of the distance to idX/idY ("xnorm"), everything else in metres.
+ */
+export function propFramePoint(ref: Vec3, xp: Vec3, yp: Vec3, t: XYZ, fractional: boolean): Vec3 {
+  const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const len = (a: Vec3) => Math.hypot(a[0], a[1], a[2]) || 1;
+  const scale = (a: Vec3, s: number): Vec3 => [a[0] * s, a[1] * s, a[2] * s];
+  const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const dx = sub(xp, ref);
+  const dy = sub(yp, ref);
+  const X = scale(dx, 1 / len(dx));
+  const Zr = cross(scale(dy, 1 / len(dy)), X);
+  const Z = scale(Zr, 1 / len(Zr));
+  const Y = cross(X, Z); // in-plane, towards idY, perpendicular to X
+  const ox = fractional ? scale(dx, t.x) : scale(X, t.x);
+  const oy = fractional ? scale(dy, t.y) : scale(Y, t.y);
+  const oz = scale(Z, t.z);
+  return [ref[0] + ox[0] + oy[0] + oz[0], ref[1] + ox[1] + oy[1] + oz[1], ref[2] + ox[2] + oy[2] + oz[2]];
+}
+
+/** meshs.lua parseColor: {r,g,b,a} in 0-255 or "#RRGGBBAA". Default white for the gizmo. */
+function parseLightColor(v: unknown): [number, number, number] {
+  if (isPlainObject(v) && typeof v.r === 'number') return [v.r / 255, Number(v.g ?? 0) / 255, Number(v.b ?? 0) / 255];
+  if (typeof v === 'string' && v.length > 7 && v.startsWith('#')) {
+    const h = v.slice(1);
+    return [parseInt(h.slice(0, 2), 16) / 255, parseInt(h.slice(2, 4), 16) / 255, parseInt(h.slice(4, 6), 16) / 255];
+  }
+  return [1, 1, 1];
 }
 
 function groups(v: unknown): string[] {
@@ -117,6 +182,14 @@ export function assemble(vehicle: JDict, diag: Diagnostics): AssembledVehicle {
   // group -> node count, for flexbody binding
   const groupCount = new Map<string, number>();
   for (const n of nodes.values()) for (const g of n.group) groupCount.set(g, (groupCount.get(g) ?? 0) + 1);
+  // Wheel sections generate nodes at load (pressureWheels.lua etc.). Those nodes take the row's
+  // group/hubGroup/hubcapGroup, so flexbodies on those groups (tires!) are bound in game.
+  const wheelGroups = new Set<string>();
+  for (const section of ['pressureWheels', 'hubWheels', 'hubWheelsTSV', 'hubWheelsTSI', 'monoHubWheels', 'wheels']) {
+    for (const row of rowsOf(vehicle, section, options, diag)) {
+      for (const k of ['group', 'hubGroup', 'hubcapGroup']) for (const g of groups(row[k])) wheelGroups.add(g);
+    }
+  }
 
   const flexbodies: JFlexbody[] = [];
   for (const row of rowsOf(vehicle, 'flexbodies', options, diag)) {
@@ -124,8 +197,9 @@ export function assemble(vehicle: JDict, diag: Diagnostics): AssembledVehicle {
     if (typeof mesh !== 'string' || !mesh) continue;
     const groupList = groups(row['[group]:']);
     const nodeCount = groupList.reduce((s, g) => s + (groupCount.get(g) ?? 0), 0);
+    const wheelBound = groupList.some((g) => wheelGroups.has(g));
     const src = getSrc(row);
-    if (nodeCount === 0) {
+    if (nodeCount === 0 && !wheelBound) {
       diag.info(`Flexbody "${mesh}" has no nodes in group(s) ${groupList.join(', ') || '(none)'}; the game does not show it`, src);
     }
     const mo: Array<[string, string]> = [];
@@ -141,7 +215,72 @@ export function assemble(vehicle: JDict, diag: Diagnostics): AssembledVehicle {
       mesh,
       groups: groupList,
       nodeCount,
+      wheelBound,
       transform: flexbodyTransform(row),
+      materialOverride: mo,
+      partOrigin: str(row.partOrigin),
+      partPath: str(row.partPath),
+      src,
+    });
+  }
+
+  const props: JProp[] = [];
+  const xyz = (v: unknown): XYZ | undefined => {
+    if (!isPlainObject(v)) return undefined;
+    const n = (k: string) => (typeof v[k] === 'number' ? (v[k] as number) : Number(v[k] ?? 0) || 0);
+    return { x: n('x'), y: n('y'), z: n('z') };
+  };
+  for (const row of rowsOf(vehicle, 'props', options, diag)) {
+    const src = getSrc(row);
+    const mesh = typeof row.mesh === 'string' ? row.mesh : '';
+    const ids = [row['idRef:'], row['idX:'], row['idY:']].map((v) => (typeof v === 'string' || typeof v === 'number' ? String(v) : ''));
+    if (!mesh) continue;
+    if (ids.some((i) => !i)) {
+      diag.warn(`Prop "${mesh}": idRef/idX/idY not set; the game skips it`, src);
+      continue;
+    }
+    const nn = ids.map((i) => nodes.get(i));
+    if (nn.some((n) => !n)) {
+      diag.warn(`Prop "${mesh}" references missing node(s) ${ids.filter((_, k) => !nn[k]).join(', ')}; skipped`, src);
+      continue;
+    }
+    if (row.disabled === true) continue;
+    const btg = xyz(row.baseTranslationGlobal);
+    const isLight = mesh === 'SPOTLIGHT' || mesh === 'POINTLIGHT';
+    const mo: Array<[string, string]> = [];
+    if (Array.isArray(row.materialOverride)) {
+      for (const pair of row.materialOverride) if (Array.isArray(pair) && typeof pair[0] === 'string' && typeof pair[1] === 'string') mo.push([pair[0], pair[1]]);
+    }
+    const refPos = nn[0]!.pos;
+    const bt = xyz(row.baseTranslation);
+    let targetPos: Vec3 | undefined = btg ? nodePosition(row, btg.x, btg.y, btg.z) : undefined;
+    if (!targetPos && bt) targetPos = propFramePoint(refPos, nn[1]!.pos, nn[2]!.pos, bt, isLight);
+    if (!targetPos && isLight) targetPos = refPos;
+    let brightness = typeof row.lightBrightness === 'number' ? row.lightBrightness : 1;
+    if (mesh === 'SPOTLIGHT' && typeof row.lightIntensityCd === 'number') brightness = row.lightIntensityCd / 5000;
+    props.push({
+      func: typeof row.func === 'string' ? row.func : '',
+      mesh,
+      idRef: ids[0]!,
+      idX: ids[1]!,
+      idY: ids[2]!,
+      refPos: nn[0]!.pos,
+      xPos: nn[1]!.pos,
+      yPos: nn[2]!.pos,
+      baseRotation: xyz(row.baseRotation),
+      baseTranslation: xyz(row.baseTranslation),
+      baseTranslationGlobal: btg ? nodePosition(row, btg.x, btg.y, btg.z) : undefined,
+      baseRotationGlobal: xyz(row.baseRotationGlobal),
+      targetPos,
+      light: isLight
+        ? {
+            innerAngle: typeof row.lightInnerAngle === 'number' ? row.lightInnerAngle : 40,
+            outerAngle: typeof row.lightOuterAngle === 'number' ? row.lightOuterAngle : 45,
+            range: typeof row.lightRange === 'number' ? row.lightRange : 10,
+            color: parseLightColor(row.lightColor),
+            brightness,
+          }
+        : undefined,
       materialOverride: mo,
       partOrigin: str(row.partOrigin),
       partPath: str(row.partPath),
@@ -158,5 +297,5 @@ export function assemble(vehicle: JDict, diag: Diagnostics): AssembledVehicle {
     }
   }
 
-  return { nodes, beams, flexbodies, glowMap, options };
+  return { nodes, beams, flexbodies, props, glowMap, options };
 }

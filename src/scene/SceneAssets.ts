@@ -64,10 +64,15 @@ export class SceneAssets {
     return diags;
   }
 
-  resolveFlexbodies(flexbodies: JFlexbody[]): ResolvedFlexbodies {
+  /** Resolve mesh object names (flexbodies and props) to mesh keys; lights resolve to undefined. */
+  resolveFlexbodies(flexbodies: Array<Pick<JFlexbody, 'mesh' | 'src'>>): ResolvedFlexbodies {
     const out: ResolvedFlexbodies = { keys: [], refs: new Map(), diagnostics: [] };
     const reported = new Set<string>();
     for (const fb of flexbodies) {
+      if (fb.mesh === 'SPOTLIGHT' || fb.mesh === 'POINTLIGHT') {
+        out.keys.push(undefined);
+        continue;
+      }
       const ref = MeshIndex.find(fb.mesh, this.meshNs);
       if (!ref) {
         out.keys.push(undefined);
@@ -143,6 +148,7 @@ export class SceneAssets {
       translucent: m.translucent,
       doubleSided: m.doubleSided,
       usesPaint: m.usesPaint,
+      decal: m.decal,
     };
   }
 

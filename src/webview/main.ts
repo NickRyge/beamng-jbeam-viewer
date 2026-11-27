@@ -4,7 +4,6 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
   PROTOCOL_VERSION,
   type DiagnosticMsg,
-  type FlexbodyMsg,
   type HostToWebview,
   type SrcRef,
   type TreeNode,
@@ -12,7 +11,7 @@ import {
   type VehicleSummary,
   type WebviewToHost,
 } from '../protocol/messages';
-import { MeshLayer } from './meshes';
+import { MeshLayer, type Instance } from './meshes';
 
 declare function acquireVsCodeApi(): { postMessage(msg: unknown): void };
 const vscode = acquireVsCodeApi();
@@ -28,6 +27,8 @@ const showBeams = $<HTMLInputElement>('showBeams');
 const colorByPart = $<HTMLInputElement>('colorByPart');
 const showMeshes = $<HTMLInputElement>('showMeshes');
 const showHidden = $<HTMLInputElement>('showHidden');
+const showProps = $<HTMLInputElement>('showProps');
+const showLights = $<HTMLInputElement>('showLights');
 
 // ---------------------------------------------------------------- three.js setup
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
@@ -59,8 +60,24 @@ function resize(): void {
 }
 window.addEventListener('resize', resize);
 resize();
+/**
+ * Keep the depth range tight around what is on screen. A fixed near of size/1000 with far of
+ * size*100 wasted depth precision, so coplanar parts z-fought and "popped" while orbiting.
+ */
+function updateClipPlanes(): void {
+  const d = camera.position.distanceTo(controls.target);
+  const near = Math.max(d * 0.01, 0.001);
+  const far = d * 4 + modelSize * 4;
+  if (Math.abs(camera.near - near) > near * 0.05 || Math.abs(camera.far - far) > far * 0.05) {
+    camera.near = near;
+    camera.far = far;
+    camera.updateProjectionMatrix();
+  }
+}
+
 renderer.setAnimationLoop(() => {
   controls.update();
+  updateClipPlanes();
   renderer.render(scene, camera);
 });
 
@@ -96,7 +113,12 @@ const BEAM_COLOR = new THREE.Color(0x7fa7d9);
 const SELECT_COLOR = new THREE.Color(0xffffff);
 
 function rebuildGeometry(): void {
-  meshes.updateVisibility(isHidden, showMeshes.checked, showHidden.checked);
+  meshes.updateVisibility(isHidden, {
+    flexbodies: showMeshes.checked,
+    props: showProps.checked,
+    lights: showLights.checked,
+    unbound: showHidden.checked,
+  });
   const wf = data?.wireframe;
   for (const o of [points, lines]) {
     if (o) {
@@ -178,7 +200,7 @@ function fitCamera(): void {
 const raycaster = new THREE.Raycaster();
 const mouse = new THREE.Vector2();
 
-type Hit = { kind: 'node'; i: number } | { kind: 'beam'; i: number } | { kind: 'mesh'; fb: FlexbodyMsg };
+type Hit = { kind: 'node'; i: number } | { kind: 'beam'; i: number } | { kind: 'mesh'; inst: Instance };
 
 function pick(ev: MouseEvent): Hit | undefined {
   const rect = canvas.getBoundingClientRect();
@@ -193,19 +215,25 @@ function pick(ev: MouseEvent): Hit | undefined {
     const h = raycaster.intersectObject(points)[0];
     if (h?.index !== undefined) return { kind: 'node', i: visibleNodes[h.index]! };
   }
-  const meshHit = raycaster.intersectObjects(meshes.pickables(), false)[0];
+  const meshHit = raycaster.intersectObjects(meshes.pickables(), false).find((h) => h.object.userData.inst);
   const beamHit = lines ? raycaster.intersectObject(lines)[0] : undefined;
   if (beamHit?.index !== undefined && (!meshHit || beamHit.distance <= meshHit.distance)) {
     return { kind: 'beam', i: visibleBeams[Math.floor(beamHit.index / 2)]! };
   }
-  if (meshHit) return { kind: 'mesh', fb: meshHit.object.userData.fb as FlexbodyMsg };
+  if (meshHit) return { kind: 'mesh', inst: meshHit.object.userData.inst as Instance };
   return undefined;
 }
 
 function describe(hit: Hit): { text: string; src?: SrcRef; part: string } {
   if (hit.kind === 'mesh') {
-    const fb = hit.fb;
-    return { text: `flexbody ${fb.mesh}${fb.shownInGame ? '' : '  (not drawn in game: no nodes)'}\n${fb.partPath}`, src: fb.src, part: fb.partPath };
+    const i = hit.inst;
+    const head =
+      i.kind === 'flexbody'
+        ? `flexbody ${i.mesh}${i.shownInGame ? '' : '  (not drawn in game: no nodes)'}`
+        : i.kind === 'prop'
+          ? `prop ${i.mesh}  func=${i.func || '-'}`
+          : `${i.mesh} light prop  func=${i.func || '-'}  (marker only)`;
+    return { text: `${head}\n${i.partPath}`, src: i.src, part: i.partPath };
   }
   const wf = data!.wireframe!;
   if (hit.kind === 'node') {
@@ -388,7 +416,12 @@ function renderHud(): void {
   if (data?.wireframe) {
     lines.push(`${data.wireframe.nodeIds.length} nodes · ${data.wireframe.beamA.length} beams · ${data.wireframe.partPaths.length} parts with nodes`);
   }
-  if (data) lines.push(`${data.flexbodies.length} flexbodies · ${meshStatus || 'loading meshes…'}`);
+  if (data) {
+    const c = meshes.counts();
+    lines.push(
+      `flexbodies ${c.flexbodies}/${data.flexbodies.length} · props ${c.props}/${data.props.filter((p) => !p.light).length} · lights ${c.lights} · ${meshStatus || 'loading meshes…'}`,
+    );
+  }
   if (data) {
     const t = data.timings;
     lines.push(`load: ${Object.entries(t).map(([k, v]) => `${k} ${v}ms`).join(', ')}`);
@@ -396,7 +429,7 @@ function renderHud(): void {
   hud.textContent = lines.join('\n');
 }
 
-for (const cb of [showNodes, showBeams, colorByPart, showMeshes, showHidden]) cb.addEventListener('change', rebuildGeometry);
+for (const cb of [showNodes, showBeams, colorByPart, showMeshes, showHidden, showProps, showLights]) cb.addEventListener('change', rebuildGeometry);
 
 // ---------------------------------------------------------------- messages
 window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
@@ -431,7 +464,7 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
       break;
     case 'meshes/done':
       if (data) data.diagnostics.push(...m.diagnostics);
-      meshStatus = `${meshes.count} meshes drawn (${m.millis} ms)`;
+      meshStatus = `meshes loaded in ${m.millis} ms`;
       rebuildGeometry();
       renderSide();
       renderHud();

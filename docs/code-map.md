@@ -28,7 +28,7 @@ src/
     resolve/unify.ts        unifyParts: fold children into parents (slotOptions rows, $+ merges)
     resolve/tableSchema.ts  Header rows, scope/row modifiers, disable, ids
     math/nodeTransform.ts   nodeRotate/Offset/Move with BeamNG quaternion conventions
-    assemble/assemble.ts    Unified root -> nodes (final pos, part origin, src) + beams
+    assemble/assemble.ts    Unified root -> nodes, beams, flexbodies (+wheel-generated groups), props (ref frame,`n                            targetPos), glowMap
     loadVehicle.ts          The pipeline in loader.lua order; returns tree, assembled, variables, diagnostics, timings
     Diagnostics.ts          error/warning/info list with SrcRef
     util/jtable.ts          Lua-table helpers (deepcopy keeping SRC, isDict, tableMerge, sign)
@@ -50,8 +50,9 @@ src/
   webview/
     main.ts                 three.js wireframe (Points + LineSegments, unlit), part tree with per-slot
                             visibility, Problems tab, hover/click picking -> 'reveal'
-    meshes.ts               Flexbody meshes: shared geometry, unlit ShaderMaterial per slot, compressed
-                            texture upload (S3TC/RGTC/BPTC), selection overlay, picking targets
+    meshes.ts               Flexbody + prop meshes and light markers (Instance), shared geometry, unlit
+                            ShaderMaterial per slot (decal polygon offset), compressed texture upload
+                            (S3TC/RGTC/BPTC), selection overlay, picking targets
 test/
   vfs.test.ts               Unit tests (vpath, layering, catalog)
   sjson.test.ts             Grammar cases from ljson.lua, spans, lines
@@ -62,7 +63,8 @@ test/
   integration/jbeam.test.ts Real install + mod: index all jbeam, skim vs full parse, .pc/materials (env-gated)
   integration/loadVehicle.test.ts  Real configs end to end + webview message consistency (env-gated)
   integration/assets.test.ts       Patrol ETK800: meshes found, bbox vs nodes, materials, every texture parses
-  integration/cdae.probe.test.ts   Prints etk800.cdae structure
+  integration/cdae.probe.test.ts   Prints etk800.cdae structure (incl. prop node pivots)
+  integration/propfit.probe.test.ts  Evidence that props keep their modelled pose at rest (no frame×baseRotation fit)
   dds.test.ts               Synthetic DDS headers (DXT1, DX10 BC7 sRGB, ATI2, size cap)
 media/icon.svg              Activity Bar icon
 esbuild.mjs                 Builds dist/extension.js and dist/webview.js

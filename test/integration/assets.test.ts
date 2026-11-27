@@ -31,6 +31,18 @@ describe.skipIf(!GAME)('flexbody assets on real data', () => {
       const prepDiags = await assets.prepare('etk800');
       const tPrep = Date.now() - t;
       const resolved = assets.resolveFlexbodies(fbs);
+      const props = v.assembled!.props;
+      const rp = assets.resolveFlexbodies(props);
+      const lights = props.filter((p) => p.light);
+      console.log(
+        `props ${props.length}: ${props.length - lights.length} meshes (${rp.keys.filter(Boolean).length} found), ${lights.length} lights; ` +
+          `tires drawn: ${fbs.filter((f) => /tire/.test(f.mesh) && (f.nodeCount > 0 || f.wheelBound)).length}`,
+      );
+      for (const d of rp.diagnostics.slice(0, 8)) console.log(`  PROP ${d.severity.toUpperCase()} ${d.message}`);
+      for (const p of props.filter((p) => /politi|spot/i.test(p.partOrigin)).slice(0, 12)) {
+        console.log(`  ${p.partOrigin}: ${p.mesh} func=${p.func} target=${p.targetPos?.map((x) => x.toFixed(3)).join(',') ?? 'modelled'}`);
+      }
+      for (const [k, r2] of rp.refs) resolved.refs.set(k, r2);
       const meshes: MeshDataMsg[] = [];
       const diags = [...prepDiags, ...resolved.diagnostics];
       t = Date.now();

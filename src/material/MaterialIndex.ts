@@ -46,6 +46,8 @@ export interface MaterialDef {
   doubleSided: boolean;
   /** Colour comes from the vehicle paint (instanceDiffuse / colour palette). */
   usesPaint: boolean;
+  /** materialTagN == "decal" */
+  decal: boolean;
   file: string;
 }
 
@@ -123,6 +125,7 @@ function parseMaterial(vfs: VirtualFS, key: string, raw: Record<string, unknown>
     translucent: raw.translucent === true,
     doubleSided: raw.doubleSided === true,
     usesPaint: s0.instanceDiffuse === true || raw.instanceDiffuse === true || typeof s0.colorPaletteMap === 'string',
+    decal: Object.keys(raw).some((k) => /^materialTag\d+$/.test(k) && raw[k] === 'decal'),
     file,
   };
 }

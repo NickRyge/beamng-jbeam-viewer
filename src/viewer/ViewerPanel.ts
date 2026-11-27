@@ -121,7 +121,9 @@ export class ViewerPanel {
 </div>
 <canvas id="view"></canvas>
 <div id="toolbar">
-  <label><input type="checkbox" id="showMeshes" checked> Meshes</label>
+  <label><input type="checkbox" id="showMeshes" checked> Flexbodies</label>
+  <label><input type="checkbox" id="showProps" checked> Props</label>
+  <label title="SPOTLIGHT / POINTLIGHT props (position markers)"><input type="checkbox" id="showLights" checked> Lights</label>
   <label><input type="checkbox" id="showNodes" checked> Nodes</label>
   <label><input type="checkbox" id="showBeams"> Beams</label>
   <label><input type="checkbox" id="colorByPart" checked> Colour by part</label>

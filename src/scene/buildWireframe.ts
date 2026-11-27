@@ -33,6 +33,8 @@ function paintsOf(paints: unknown[] | undefined): VehicleLoadedMsg['paints'] {
 export interface BuildOptions {
   /** flexbody index -> mesh key (from SceneAssets.resolveFlexbodies) */
   meshKeys?: Array<string | undefined>;
+  /** prop index -> mesh key */
+  propMeshKeys?: Array<string | undefined>;
   paints?: unknown[];
   extraDiagnostics?: DiagnosticMsg[];
 }
@@ -45,6 +47,7 @@ export function buildVehicleMessage(v: LoadedVehicle, opts: BuildOptions = {}): 
     mainPartName: v.mainPartName,
     tree: v.tree ? toTree(v.tree) : undefined,
     flexbodies: [],
+    props: [],
     paints: paintsOf(opts.paints),
     diagnostics,
     timings: v.timings,
@@ -58,7 +61,25 @@ export function buildVehicleMessage(v: LoadedVehicle, opts: BuildOptions = {}): 
     partPath: fb.partPath,
     src: fb.src,
     materialOverride: fb.materialOverride,
-    shownInGame: fb.nodeCount > 0,
+    shownInGame: fb.nodeCount > 0 || fb.wheelBound,
+  }));
+  msg.props = a.props.map((p, i) => ({
+    func: p.func,
+    mesh: p.mesh,
+    meshKey: opts.propMeshKeys?.[i],
+    targetPos: p.targetPos,
+    light: p.light
+      ? {
+          kind: p.mesh === 'SPOTLIGHT' ? ('spot' as const) : ('point' as const),
+          innerAngle: p.light.innerAngle,
+          outerAngle: p.light.outerAngle,
+          range: p.light.range,
+          color: p.light.color,
+        }
+      : undefined,
+    partPath: p.partPath,
+    src: p.src,
+    materialOverride: p.materialOverride,
   }));
 
   const partIdx = new Map<string, number>();

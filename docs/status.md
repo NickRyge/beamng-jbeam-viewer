@@ -9,7 +9,7 @@ _Last updated: 2026-11-27_
 | M1 | SJSON parser with source maps, part index + disk cache, Problems integration | ✅ done |
 | M2 | .pc → slot tree → variables → unify → nodes/beams wireframe, part tree, click-to-source | ✅ done |
 | M3 | Flexbodies (.cdae) + materials + textures (DDS incl. BC7), unlit | ✅ done (awaiting user's visual check) |
-| M4 | Props, light gizmos, per-PBR-layer views | ⏭ next |
+| M4 | Props ✅, light markers ✅, per-PBR-layer views | ⏭ in progress (layer views next) |
 | M5 | Paints UI, DAE fallback, live reload for meshes/materials, diagnostics polish | |
 
 ## What works now
@@ -26,9 +26,15 @@ _Last updated: 2026-11-27_
 - The webview logs its compressed-texture support to the output channel.
 - Mod meshes: the police mod's `.dae` files load through the game's compiled cache (`<userFolder>/temp/vehicles/**.cdae`), with a warning if the cache is older than the `.dae`.
 
+**User feedback round 1 (fixed)**
+- *Parts popping in/out while orbiting:* the depth range was far too wide (near = size/1000, far = size×100), so coplanar parts z-fought. Near/far now follow the camera distance every frame, and `decal`-tagged materials get a polygon offset.
+- *Tires missing:* tire flexbodies bind to nodes that `pressureWheels` generates at load. Their groups are now recognised, so the 4 tires draw.
+- *No props:* props are implemented. Patrol ETK800: 25 prop meshes (steering wheel, needles, pedals, shifter, sun visors, police spotlight parts) and 33 light props as coloured markers. New toolbar toggles: Flexbodies / Props / Lights.
+
 ## Known gaps / notes
-- No props yet (M4). The steering wheel, gauges' needles and light props are missing.
-- Wheels are generated at load by the game (pressureWheels) and are not built yet, so wheel/tire flexbodies bound to generated nodes may be missing or show only with "Unbound".
+- Generated wheel/tire *nodes* are not built (pressureWheels geometry), only their flexbodies.
+- Relocated props (`baseTranslation*`) keep their modelled orientation. This is an assumption; check it against the in-game spotlight.
+- Light props show as markers only (no cone or direction yet).
 - Vanilla mesh `etkc_engbaycrap` (an ETK800 part) is not found in the etk800/common shapes; it is reported as an error.
 - All meshes are drawn double-sided (cheap without lighting, avoids winding issues).
 - The direction of non-trivial flexbody `rot` is assumed (DESIGN §2.7); check it on mirrored parts.
@@ -38,7 +44,6 @@ _Last updated: 2026-11-27_
 ## Findings in danish_police_live
 - `vehicles/vivace/vivace_politi_skins copy.jbeam` duplicates `vivace_skin_politi_patrol` and `vivace_skin_politi_dog`. Which one the game uses is unpredictable.
 
-## Next step (M4)
-1. Assemble `props` (func, mesh, idRef/idX/idY, baseRotation, baseTranslation, …). Place them using the ref-node frame (read the C++-facing order in `meshs.lua` processProps).
-2. SPOTLIGHT/POINTLIGHT props as cone/sphere gizmos.
-3. PBR layer view: a dropdown for full / baseColor / normal / roughness / metallic / AO / opacity / emissive / UV checker. Request each layer's textures on demand.
+## Next step (M4 remainder)
+1. PBR layer view: a dropdown for full / baseColor / normal / roughness / metallic / AO / opacity / emissive / UV checker. Request each layer's textures on demand.
+2. Light direction cones, once the convention is confirmed (compare with in-game headlights).

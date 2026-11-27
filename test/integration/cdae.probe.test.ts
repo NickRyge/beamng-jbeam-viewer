@@ -18,6 +18,19 @@ describe.skipIf(!GAME)('cdae probe', () => {
       console.log(`read ${t1 - t0} ms, decode ${t2 - t1} ms; v${shape.header.version} exp${shape.header.exporterVersion} compressed=${shape.header.compression}`);
       console.log(`nodes ${shape.nodes.length}, objects ${shape.objects.length}, meshes ${shape.meshes.length}, materials ${shape.materials.length}, headerNames ${shape.header.objectNames.length}`);
       console.log('details:', shape.details.map((d) => `${d.name}(ss${d.subShape},od${d.objectDetail},size${d.size})`).join(' '));
+      for (const n of shape.nodes.filter((n) => /steer|visor|needle|gauge|wiper|driveshaft|pedal/i.test(n.name))) {
+        console.log(`  NODE ${n.name} parent=${n.parent} r=${n.rotation.map((v) => v.toFixed(3))} t=${n.translation.map((v) => v.toFixed(3))}`);
+      }
+      const steer = shape.objects.find((o) => o.name === 'etk800_steer');
+      const sm = steer ? shape.meshes[steer.startMesh] : undefined;
+      if (sm) {
+        const b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+        for (let i = 0; i < sm.verts.length; i += 3) for (let k = 0; k < 3; k++) {
+          b[k] = Math.min(b[k]!, sm.verts[i + k]!);
+          b[k + 3] = Math.max(b[k + 3]!, sm.verts[i + k]!);
+        }
+        console.log(`  etk800_steer local vert bbox ${b.map((x) => x.toFixed(3)).join(' ')}`);
+      }
       const nonIdentity = shape.nodes.filter((n) => Math.abs(n.rotation[3]) < 0.9999 || n.translation.some((v) => Math.abs(v) > 1e-6));
       console.log(`nodes with non-identity default transform: ${nonIdentity.length}`, nonIdentity.slice(0, 5).map((n) => `${n.name} r=${n.rotation.map((v) => v.toFixed(3))} t=${n.translation.map((v) => v.toFixed(3))}`));
       const meshTypes = new Map<string, number>();

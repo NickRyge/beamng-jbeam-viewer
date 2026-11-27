@@ -83,11 +83,25 @@ export interface FlexbodyMsg {
   shownInGame: boolean;
 }
 
+export interface PropMsg {
+  func: string;
+  /** Mesh object name, or SPOTLIGHT / POINTLIGHT. */
+  mesh: string;
+  meshKey?: string;
+  /** Rest position of the mesh origin / light (BeamNG space). Undefined = modelled position. */
+  targetPos?: [number, number, number];
+  light?: { kind: 'spot' | 'point'; innerAngle: number; outerAngle: number; range: number; color: [number, number, number] };
+  partPath: string;
+  src?: SrcRef;
+  materialOverride: Array<[string, string]>;
+}
+
 export interface VehicleLoadedMsg {
   mainPartName?: string;
   tree?: TreeNode;
   wireframe?: WireframeMsg;
   flexbodies: FlexbodyMsg[];
+  props: PropMsg[];
   /** .pc paints (baseColor RGBA 0..1), used by materials with instanceDiffuse. */
   paints: Array<{ baseColor: [number, number, number, number] }>;
   diagnostics: DiagnosticMsg[];
@@ -101,6 +115,8 @@ export interface MeshDataMsg {
   uvs: Float32Array;
   indices: Uint32Array;
   groups: Array<{ start: number; count: number; material: string }>;
+  /** World position of the object's origin (props relocate meshes relative to it). */
+  origin: [number, number, number];
 }
 
 export type LayerKind = 'baseColor' | 'normal' | 'roughness' | 'metallic' | 'ao' | 'opacity' | 'emissive';
@@ -117,6 +133,8 @@ export interface MaterialMsg {
   translucent: boolean;
   doubleSided: boolean;
   usesPaint: boolean;
+  /** Tagged "decal": drawn on top of coplanar surfaces (polygon offset). */
+  decal: boolean;
 }
 
 export type TextureMsg =

@@ -1,6 +1,27 @@
-// Flexbody meshes in the webview: geometry per mesh key, one unlit material per slot, compressed textures.
+// Flexbody + prop meshes and light gizmos in the webview: geometry per mesh key, one unlit material
+// per slot, compressed textures.
 import * as THREE from 'three';
-import type { FlexbodyMsg, MaterialMsg, MeshDataMsg, TextureMsg, VehicleLoadedMsg, WebviewToHost } from '../protocol/messages';
+import type {
+  FlexbodyMsg,
+  MaterialMsg,
+  MeshDataMsg,
+  PropMsg,
+  SrcRef,
+  TextureMsg,
+  VehicleLoadedMsg,
+  WebviewToHost,
+} from '../protocol/messages';
+
+/** Anything drawn from a jbeam row: a flexbody, a prop mesh, or a light prop. */
+export interface Instance {
+  kind: 'flexbody' | 'prop' | 'light';
+  mesh: string;
+  func?: string;
+  partPath: string;
+  src?: SrcRef;
+  shownInGame: boolean;
+  materialOverride: Array<[string, string]>;
+}
 
 const VERT = /* glsl */ `
 varying vec2 vUv;
@@ -52,20 +73,29 @@ interface TexSlot {
   srgb: boolean;
 }
 
+interface Pending {
+  inst: Instance;
+  meshKey: string;
+  /** flexbody: full matrix; prop: target position for the mesh origin */
+  matrix?: number[];
+  targetPos?: [number, number, number];
+}
+
 export class MeshLayer {
   readonly root = new THREE.Group();
-  private flexbodies: FlexbodyMsg[] = [];
+  private pending: Pending[] = [];
   private paints: VehicleLoadedMsg['paints'] = [];
   private readonly geometries = new Map<string, THREE.BufferGeometry>();
-  private readonly meshes: Array<{ obj: THREE.Mesh; fb: FlexbodyMsg }> = [];
+  private readonly objects: Array<{ obj: THREE.Object3D; inst: Instance }> = [];
   private materialDefs: Record<string, MaterialMsg | null> = {};
   private readonly materials = new Map<string, THREE.ShaderMaterial>();
   private readonly textures = new Map<string, THREE.Texture>();
   private readonly pendingTex = new Map<string, TexSlot[]>();
-  private readonly overlays: THREE.Mesh[] = [];
+  private readonly overlays: THREE.Object3D[] = [];
   readonly caps: Set<string>;
-  private warned = new Set<string>();
+  private readonly warned = new Set<string>();
   private readonly fallback: THREE.ShaderMaterial;
+  private readonly lightGeo = new THREE.SphereGeometry(0.03, 12, 8);
 
   constructor(
     parent: THREE.Object3D,
@@ -74,24 +104,24 @@ export class MeshLayer {
   ) {
     parent.add(this.root);
     this.caps = new Set(
-      [
-        'WEBGL_compressed_texture_s3tc',
-        'WEBGL_compressed_texture_s3tc_srgb',
-        'EXT_texture_compression_rgtc',
-        'EXT_texture_compression_bptc',
-      ].filter((e) => renderer.extensions.has(e)),
+      ['WEBGL_compressed_texture_s3tc', 'WEBGL_compressed_texture_s3tc_srgb', 'EXT_texture_compression_rgtc', 'EXT_texture_compression_bptc'].filter(
+        (e) => renderer.extensions.has(e),
+      ),
     );
     this.send({ type: 'capabilities', compressed: [...this.caps] });
     this.fallback = this.makeMaterial(null);
   }
 
-  get count(): number {
-    return this.meshes.length;
+  /** Counts for the HUD. */
+  counts(): { flexbodies: number; props: number; lights: number } {
+    const c = { flexbodies: 0, props: 0, lights: 0 };
+    for (const { inst } of this.objects) c[inst.kind === 'flexbody' ? 'flexbodies' : inst.kind === 'prop' ? 'props' : 'lights']++;
+    return c;
   }
 
   clear(): void {
-    for (const { obj } of this.meshes) this.root.remove(obj);
-    this.meshes.length = 0;
+    for (const { obj } of this.objects) this.root.remove(obj);
+    this.objects.length = 0;
     for (const g of this.geometries.values()) g.dispose();
     this.geometries.clear();
     for (const m of this.materials.values()) m.dispose();
@@ -99,13 +129,41 @@ export class MeshLayer {
     for (const t of this.textures.values()) t.dispose();
     this.textures.clear();
     this.pendingTex.clear();
+    this.materialDefs = {};
     this.clearOverlays();
   }
 
   setVehicle(data: VehicleLoadedMsg): void {
     this.clear();
-    this.flexbodies = data.flexbodies;
     this.paints = data.paints;
+    this.pending = [];
+    for (const fb of data.flexbodies) {
+      if (!fb.meshKey) continue;
+      this.pending.push({ inst: flexInst(fb), meshKey: fb.meshKey, matrix: fb.matrix });
+    }
+    for (const p of data.props) {
+      if (p.light) {
+        this.addLight(p);
+        continue;
+      }
+      if (!p.meshKey) continue;
+      this.pending.push({ inst: propInst(p), meshKey: p.meshKey, targetPos: p.targetPos });
+    }
+  }
+
+  private addLight(p: PropMsg): void {
+    const l = p.light!;
+    const pos = p.targetPos ?? [0, 0, 0];
+    const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color(l.color[0], l.color[1], l.color[2]), transparent: true, opacity: 0.85 });
+    const sphere = new THREE.Mesh(this.lightGeo, mat);
+    sphere.position.set(pos[0], pos[1], pos[2]);
+    const ring = new THREE.Mesh(this.lightGeo, new THREE.MeshBasicMaterial({ color: 0x000000, wireframe: true, transparent: true, opacity: 0.6 }));
+    ring.scale.setScalar(1.25);
+    sphere.add(ring);
+    const inst: Instance = { kind: 'light', mesh: p.mesh, func: p.func, partPath: p.partPath, src: p.src, shownInGame: true, materialOverride: [] };
+    sphere.userData.inst = inst;
+    this.root.add(sphere);
+    this.objects.push({ obj: sphere, inst });
   }
 
   addMesh(m: MeshDataMsg): void {
@@ -118,32 +176,29 @@ export class MeshLayer {
     m.groups.forEach((grp, i) => g.addGroup(grp.start, grp.count, i));
     g.userData.slots = m.groups.map((grp) => grp.material);
     g.computeBoundingSphere();
+    g.computeBoundingBox();
     this.geometries.set(m.key, g);
 
-    for (const fb of this.flexbodies) {
-      if (fb.meshKey !== m.key) continue;
-      const mats = (g.userData.slots as string[]).map((slot) => this.materialFor(this.override(slot, fb)));
+    for (const p of this.pending) {
+      if (p.meshKey !== m.key) continue;
+      const mats = (g.userData.slots as string[]).map((slot) => this.materialFor(override(slot, p.inst)));
       const obj = new THREE.Mesh(g, mats);
       obj.matrixAutoUpdate = false;
-      obj.matrix.fromArray(fb.matrix);
+      if (p.matrix) obj.matrix.fromArray(p.matrix);
+      else if (p.targetPos) obj.matrix.makeTranslation(p.targetPos[0] - m.origin[0], p.targetPos[1] - m.origin[1], p.targetPos[2] - m.origin[2]);
       obj.matrixWorldNeedsUpdate = true;
-      obj.userData.fb = fb;
+      obj.userData.inst = p.inst;
       this.root.add(obj);
-      this.meshes.push({ obj, fb });
+      this.objects.push({ obj, inst: p.inst });
     }
-  }
-
-  private override(slot: string, fb: FlexbodyMsg): string {
-    for (const [from, to] of fb.materialOverride) if (from === slot) return to;
-    return slot;
   }
 
   setMaterials(defs: Record<string, MaterialMsg | null>): void {
     this.materialDefs = { ...this.materialDefs, ...defs };
-    // swap placeholder materials for real ones
-    for (const { obj, fb } of this.meshes) {
+    for (const { obj, inst } of this.objects) {
+      if (!(obj instanceof THREE.Mesh) || inst.kind === 'light') continue;
       const slots = obj.geometry.userData.slots as string[];
-      obj.material = slots.map((slot) => this.materialFor(this.override(slot, fb)));
+      obj.material = slots.map((slot) => this.materialFor(override(slot, inst)));
     }
   }
 
@@ -169,6 +224,7 @@ export class MeshLayer {
     }
     if (def?.opacityFactor !== undefined) color.w *= def.opacityFactor;
     const transparent = !!def && (def.translucent || color.w < 0.999);
+    const decal = !!def?.decal;
     return new THREE.ShaderMaterial({
       vertexShader: VERT,
       fragmentShader: FRAG,
@@ -182,6 +238,10 @@ export class MeshLayer {
       },
       transparent,
       depthWrite: !transparent,
+      // decals sit exactly on other surfaces; pull them forward instead of z-fighting
+      polygonOffset: decal,
+      polygonOffsetFactor: decal ? -1 : 0,
+      polygonOffsetUnits: decal ? -4 : 0,
       // winding of converted shapes is not guaranteed; drawing both sides is cheap without lighting
       side: THREE.DoubleSide,
     });
@@ -268,15 +328,20 @@ export class MeshLayer {
     this.send({ type: 'log', level: 'warn', message });
   }
 
-  updateVisibility(isHidden: (partPath: string) => boolean, show: boolean, showUnbound: boolean): void {
-    for (const { obj, fb } of this.meshes) obj.visible = show && !isHidden(fb.partPath) && (fb.shownInGame || showUnbound);
-    for (const o of this.overlays) o.visible = (o.parent as THREE.Mesh).visible;
+  updateVisibility(
+    isHidden: (partPath: string) => boolean,
+    show: { flexbodies: boolean; props: boolean; lights: boolean; unbound: boolean },
+  ): void {
+    for (const { obj, inst } of this.objects) {
+      const kindOn = inst.kind === 'flexbody' ? show.flexbodies : inst.kind === 'prop' ? show.props : show.lights;
+      obj.visible = kindOn && !isHidden(inst.partPath) && (inst.shownInGame || show.unbound);
+    }
   }
 
   private clearOverlays(): void {
     for (const o of this.overlays) {
       o.parent?.remove(o);
-      (o.material as THREE.Material).dispose();
+      if (o instanceof THREE.Mesh) (o.material as THREE.Material).dispose();
     }
     this.overlays.length = 0;
   }
@@ -284,26 +349,31 @@ export class MeshLayer {
   setSelected(partPath: string | undefined): void {
     this.clearOverlays();
     if (partPath === undefined) return;
-    for (const { obj, fb } of this.meshes) {
-      if (fb.partPath !== partPath) continue;
+    for (const { obj, inst } of this.objects) {
+      if (inst.partPath !== partPath || !(obj instanceof THREE.Mesh)) continue;
       const o = new THREE.Mesh(
         obj.geometry,
         new THREE.MeshBasicMaterial({ color: 0xffd24a, wireframe: true, transparent: true, opacity: 0.35, depthWrite: false }),
       );
       obj.add(o);
-      o.visible = obj.visible;
       this.overlays.push(o);
     }
   }
 
   pickables(): THREE.Object3D[] {
-    return this.meshes.filter((m) => m.obj.visible).map((m) => m.obj);
+    return this.objects.filter((m) => m.obj.visible).map((m) => m.obj);
   }
+}
 
-  bounds(): THREE.Box3 | undefined {
-    if (!this.meshes.length) return undefined;
-    const box = new THREE.Box3();
-    for (const { obj } of this.meshes) if (obj.visible) box.expandByObject(obj);
-    return box.isEmpty() ? undefined : box;
-  }
+function override(slot: string, inst: Instance): string {
+  for (const [from, to] of inst.materialOverride) if (from === slot) return to;
+  return slot;
+}
+
+function flexInst(fb: FlexbodyMsg): Instance {
+  return { kind: 'flexbody', mesh: fb.mesh, partPath: fb.partPath, src: fb.src, shownInGame: fb.shownInGame, materialOverride: fb.materialOverride };
+}
+
+function propInst(p: PropMsg): Instance {
+  return { kind: 'prop', mesh: p.mesh, func: p.func, partPath: p.partPath, src: p.src, shownInGame: true, materialOverride: p.materialOverride };
 }
