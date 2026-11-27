@@ -5,7 +5,13 @@
       "name": "Run Extension",
       "type": "extensionHost",
       "request": "launch",
-      "args": ["--extensionDevelopmentPath=${workspaceFolder}"],
+      // --disable-extensions: only this extension runs in the test window (no noise from others).
+      // The second arg opens the police mod as the workspace, so mod + game load together.
+      "args": [
+        "--disable-extensions",
+        "--extensionDevelopmentPath=${workspaceFolder}",
+        "${env:LOCALAPPDATA}/BeamNG/BeamNG.drive/current/mods/unpacked/danish_police_live"
+      ],
       "outFiles": ["${workspaceFolder}/dist/**/*.js"],
       "preLaunchTask": "npm: build"
     }
