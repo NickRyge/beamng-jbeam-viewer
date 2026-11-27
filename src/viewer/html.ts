@@ -51,9 +51,23 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
 </div>
 <canvas id="view"></canvas>
 <div id="toolbar">
+  <label title="Show one PBR layer of every material. Hatched = no map, the material's factor is shown.">Layer
+    <select id="layer">
+      <option value="full">Full (base colour)</option>
+      <option value="baseColor">Base colour</option>
+      <option value="normal">Normal</option>
+      <option value="roughness">Roughness</option>
+      <option value="metallic">Metallic</option>
+      <option value="ao">Ambient occlusion</option>
+      <option value="opacity">Opacity</option>
+      <option value="emissive">Emissive</option>
+      <option value="uv">UV checker</option>
+    </select>
+  </label>
   <label><input type="checkbox" id="showMeshes" checked> Flexbodies</label>
   <label><input type="checkbox" id="showProps" checked> Props</label>
   <label title="SPOTLIGHT / POINTLIGHT props (position markers)"><input type="checkbox" id="showLights" checked> Lights</label>
+  <label title="Spotlight direction and outer angle"><input type="checkbox" id="showCones"> Cones</label>
   <label><input type="checkbox" id="showNodes" checked> Nodes</label>
   <label><input type="checkbox" id="showBeams"> Beams</label>
   <label><input type="checkbox" id="colorByPart" checked> Colour by part</label>

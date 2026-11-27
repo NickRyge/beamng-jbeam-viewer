@@ -1,8 +1,9 @@
 // Flexbody + prop meshes and light gizmos in the webview: geometry per mesh key, one unlit material
-// per slot, compressed textures.
+// per slot, compressed textures, and per-PBR-layer inspection views.
 import * as THREE from 'three';
 import type {
   FlexbodyMsg,
+  LayerKind,
   MaterialMsg,
   MeshDataMsg,
   PropMsg,
@@ -23,6 +24,24 @@ export interface Instance {
   materialOverride: Array<[string, string]>;
 }
 
+/** What the viewer shows on meshes. */
+export type ViewLayer = 'full' | LayerKind | 'uv';
+export const VIEW_LAYERS: ViewLayer[] = ['full', 'baseColor', 'normal', 'roughness', 'metallic', 'ao', 'opacity', 'emissive', 'uv'];
+const LAYER_INDEX: Record<ViewLayer, number> = { full: 0, baseColor: 1, normal: 2, roughness: 3, metallic: 4, ao: 5, opacity: 6, emissive: 7, uv: 8 };
+
+/** texture uniform per material layer, and whether it holds colour (sRGB) or data */
+const LAYER_TEX: Record<LayerKind, { uniform: string; srgb: boolean }> = {
+  baseColor: { uniform: 'map', srgb: true },
+  normal: { uniform: 'normalMap', srgb: false },
+  roughness: { uniform: 'roughnessMap', srgb: false },
+  metallic: { uniform: 'metallicMap', srgb: false },
+  ao: { uniform: 'aoMap', srgb: false },
+  opacity: { uniform: 'opacityMap', srgb: false },
+  emissive: { uniform: 'emissiveMap', srgb: true },
+};
+/** layers the full view needs */
+const FULL_VIEW_LAYERS: LayerKind[] = ['baseColor', 'opacity'];
+
 const VERT = /* glsl */ `
 varying vec2 vUv;
 varying vec3 vNormal;
@@ -36,28 +55,99 @@ void main() {
 }`;
 
 const FRAG = /* glsl */ `
-uniform sampler2D map;
-uniform float hasMap;
-uniform sampler2D opacityMap;
-uniform float hasOpacityMap;
+uniform sampler2D map; uniform float hasMap;
+uniform sampler2D normalMap; uniform float hasNormalMap;
+uniform sampler2D roughnessMap; uniform float hasRoughnessMap;
+uniform sampler2D metallicMap; uniform float hasMetallicMap;
+uniform sampler2D aoMap; uniform float hasAoMap;
+uniform sampler2D opacityMap; uniform float hasOpacityMap;
+uniform sampler2D emissiveMap; uniform float hasEmissiveMap;
 uniform vec4 color;
+uniform float roughnessFactor;
+uniform float metallicFactor;
+uniform vec3 emissiveFactor;
 uniform float cutoff;
 uniform float opaque;
+uniform float layer;
 varying vec2 vUv;
 varying vec3 vNormal;
 varying vec3 vViewPos;
+
+// diagonal hatch = "no map for this layer, showing the factor"
+vec3 noMap(vec3 c) {
+  float h = step(0.5, fract((gl_FragCoord.x + gl_FragCoord.y) / 10.0));
+  return mix(c, vec3(0.55, 0.15, 0.55), h * 0.45);
+}
+
 void main() {
+  vec3 n = normalize(vNormal);
+  float facing = abs(dot(n, normalize(-vViewPos)));
+
+  if (layer > 7.5) {
+    // UV checker: 8x8 tiles per UV unit, red tint outside 0..1 (tiling), colour ramp shows orientation
+    vec2 c = floor(vUv * 8.0);
+    float k = mod(c.x + c.y, 2.0);
+    vec3 col = mix(vec3(0.18), vec3(0.9), k);
+    col = mix(col, vec3(fract(vUv), 0.2), 0.35);
+    if (vUv.x < 0.0 || vUv.x > 1.0 || vUv.y < 0.0 || vUv.y > 1.0) col *= vec3(1.0, 0.45, 0.45);
+    gl_FragColor = vec4(col * (0.8 + 0.2 * facing), 1.0);
+    return;
+  }
+
   vec4 base = color;
   if (hasMap > 0.5) base *= texture2D(map, vUv);
-  if (hasOpacityMap > 0.5) base.a *= texture2D(opacityMap, vUv).r;
-  if (base.a < cutoff) discard;
-  // Opaque materials: the texture's alpha is not opacity (BeamNG often packs other data there).
-  // Writing it out made meshes "see-through" to the page behind the canvas.
-  if (opaque > 0.5) base.a = 1.0;
-  vec3 n = normalize(vNormal);
-  // unlit: a cheap view-angle term so shapes stay readable without any lights
-  float shade = 0.55 + 0.45 * abs(dot(n, normalize(-vViewPos)));
-  gl_FragColor = linearToOutputTexel(vec4(base.rgb * shade, base.a));
+  float opacity = base.a;
+  if (hasOpacityMap > 0.5) opacity *= texture2D(opacityMap, vUv).r;
+  if (layer < 0.5 && opacity < cutoff) discard; // alpha test only in the full view
+
+  if (layer < 0.5) {
+    // full view: base colour, unlit with a cheap view-angle term
+    base.a = opaque > 0.5 ? 1.0 : opacity;
+    gl_FragColor = linearToOutputTexel(vec4(base.rgb * (0.55 + 0.45 * facing), base.a));
+    return;
+  }
+
+  float shape = 0.85 + 0.15 * facing; // a hint of shape, keeps values readable
+  if (layer < 1.5) {
+    vec3 c = hasMap > 0.5 ? base.rgb : noMap(base.rgb);
+    gl_FragColor = linearToOutputTexel(vec4(c * shape, 1.0));
+    return;
+  }
+  if (layer < 6.5 && layer > 5.5) {
+    vec3 c = vec3(opacity);
+    gl_FragColor = vec4((hasOpacityMap > 0.5 ? c : noMap(c)) * shape, 1.0);
+    return;
+  }
+  if (layer < 2.5) {
+    // normal map: tangent-space; BC5 stores only RG, so Z is rebuilt
+    vec3 c = vec3(0.5, 0.5, 1.0);
+    if (hasNormalMap > 0.5) {
+      vec2 rg = texture2D(normalMap, vUv).rg * 2.0 - 1.0;
+      c = vec3(rg, sqrt(max(0.0, 1.0 - dot(rg, rg)))) * 0.5 + 0.5;
+      gl_FragColor = vec4(c * shape, 1.0);
+    } else gl_FragColor = vec4(noMap(c) * shape, 1.0);
+    return;
+  }
+  if (layer < 3.5) {
+    float v = roughnessFactor * (hasRoughnessMap > 0.5 ? texture2D(roughnessMap, vUv).r : 1.0);
+    gl_FragColor = vec4((hasRoughnessMap > 0.5 ? vec3(v) : noMap(vec3(v))) * shape, 1.0);
+    return;
+  }
+  if (layer < 4.5) {
+    float v = metallicFactor * (hasMetallicMap > 0.5 ? texture2D(metallicMap, vUv).r : 1.0);
+    gl_FragColor = vec4((hasMetallicMap > 0.5 ? vec3(v) : noMap(vec3(v))) * shape, 1.0);
+    return;
+  }
+  if (layer < 5.5) {
+    float v = hasAoMap > 0.5 ? texture2D(aoMap, vUv).r : 1.0;
+    gl_FragColor = vec4((hasAoMap > 0.5 ? vec3(v) : noMap(vec3(v))) * shape, 1.0);
+    return;
+  }
+  // emissive
+  vec3 e = emissiveFactor;
+  if (hasEmissiveMap > 0.5) e *= texture2D(emissiveMap, vUv).rgb;
+  e = clamp(e, 0.0, 1.0);
+  gl_FragColor = linearToOutputTexel(vec4(hasEmissiveMap > 0.5 ? e : noMap(e), 1.0));
 }`;
 
 const FORMATS: Record<string, { format: THREE.CompressedPixelFormat; ext: string }> = {
@@ -73,7 +163,7 @@ type Send = (m: WebviewToHost) => void;
 
 interface TexSlot {
   material: THREE.ShaderMaterial;
-  uniform: 'map' | 'opacityMap';
+  uniform: string;
   srgb: boolean;
 }
 
@@ -87,6 +177,14 @@ interface Pending {
   targetRot?: number[];
 }
 
+/** What is under the cursor on a mesh: its material slot and (in a layer view) the map shown. */
+export interface MaterialInfo {
+  slot: string;
+  def: MaterialMsg | null;
+  /** the material actually used after overrides */
+  name: string;
+}
+
 export class MeshLayer {
   readonly root = new THREE.Group();
   private pending: Pending[] = [];
@@ -97,11 +195,14 @@ export class MeshLayer {
   private readonly materials = new Map<string, THREE.ShaderMaterial>();
   private readonly textures = new Map<string, THREE.Texture>();
   private readonly pendingTex = new Map<string, TexSlot[]>();
+  /** "slot|layer" already requested */
+  private readonly requested = new Set<string>();
   private readonly overlays: THREE.Object3D[] = [];
   readonly caps: Set<string>;
   private readonly warned = new Set<string>();
   private readonly fallback: THREE.ShaderMaterial;
-  private readonly lightGeo = new THREE.SphereGeometry(0.03, 12, 8);
+  private readonly lightGeo = new THREE.SphereGeometry(0.02, 12, 8);
+  private layer: ViewLayer = 'full';
 
   constructor(
     parent: THREE.Object3D,
@@ -135,6 +236,7 @@ export class MeshLayer {
     for (const t of this.textures.values()) t.dispose();
     this.textures.clear();
     this.pendingTex.clear();
+    this.requested.clear();
     this.materialDefs = {};
     this.clearOverlays();
   }
@@ -157,19 +259,34 @@ export class MeshLayer {
     }
   }
 
+  /** Light props: a small sphere, plus a cone along the light direction for spotlights. */
   private addLight(p: PropMsg): void {
     const l = p.light!;
     const pos = p.targetPos ?? [0, 0, 0];
-    const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color(l.color[0], l.color[1], l.color[2]), transparent: true, opacity: 0.85 });
-    const sphere = new THREE.Mesh(this.lightGeo, mat);
-    sphere.position.set(pos[0], pos[1], pos[2]);
-    const ring = new THREE.Mesh(this.lightGeo, new THREE.MeshBasicMaterial({ color: 0x000000, wireframe: true, transparent: true, opacity: 0.6 }));
-    ring.scale.setScalar(1.25);
-    sphere.add(ring);
+    const color = new THREE.Color(l.color[0], l.color[1], l.color[2]);
+    const group = new THREE.Group();
+    group.position.set(pos[0], pos[1], pos[2]);
+    const sphere = new THREE.Mesh(this.lightGeo, new THREE.MeshBasicMaterial({ color }));
+    group.add(sphere);
+    if (l.kind === 'spot') {
+      const len = Math.min(Math.max(l.range * 0.04, 0.15), 0.5);
+      const radius = len * Math.tan(((Math.min(l.outerAngle, 170) / 2) * Math.PI) / 180);
+      const cone = new THREE.Mesh(
+        new THREE.ConeGeometry(radius, len, 16, 1, true),
+        new THREE.MeshBasicMaterial({ color, wireframe: true, transparent: true, opacity: 0.45, depthWrite: false }),
+      );
+      // ConeGeometry points its apex to +Y; flip so the apex sits on the light and it opens along dir
+      cone.geometry.translate(0, -len / 2, 0);
+      cone.geometry.rotateX(Math.PI);
+      cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(...l.dir).normalize());
+      cone.userData.lightCone = true;
+      group.add(cone);
+    }
     const inst: Instance = { kind: 'light', mesh: p.mesh, func: p.func, partPath: p.partPath, src: p.src, shownInGame: true, materialOverride: [] };
     sphere.userData.inst = inst;
-    this.root.add(sphere);
-    this.objects.push({ obj: sphere, inst });
+    group.userData.inst = inst;
+    this.root.add(group);
+    this.objects.push({ obj: group, inst });
   }
 
   addMesh(m: MeshDataMsg): void {
@@ -207,6 +324,37 @@ export class MeshLayer {
     }
   }
 
+  /** Switch the inspection layer; requests that layer's textures for every material on demand. */
+  setLayer(layer: ViewLayer): void {
+    this.layer = layer;
+    for (const [slot, m] of this.materials) {
+      m.uniforms.layer!.value = LAYER_INDEX[layer];
+      // layer views are opaque inspections: no blending, so nothing depends on draw order
+      const blended = layer === 'full' && (m.userData.blended as boolean);
+      m.transparent = blended;
+      m.depthWrite = !blended || (m.userData.zWrite as boolean);
+      m.needsUpdate = true;
+      this.requestLayer(slot, m, layer);
+    }
+  }
+
+  getLayer(): ViewLayer {
+    return this.layer;
+  }
+
+  private requestLayer(slot: string, m: THREE.ShaderMaterial, layer: ViewLayer): void {
+    const def = this.materialDefs[slot];
+    if (!def) return;
+    const kinds: LayerKind[] = layer === 'full' ? FULL_VIEW_LAYERS : layer === 'uv' ? [] : [layer, ...(layer === 'opacity' ? (['baseColor'] as LayerKind[]) : [])];
+    for (const kind of kinds) {
+      const key = `${slot}|${kind}`;
+      if (this.requested.has(key)) continue;
+      this.requested.add(key);
+      const vpath = def.maps[kind];
+      if (vpath) this.useTexture(vpath, { material: m, uniform: LAYER_TEX[kind].uniform, srgb: LAYER_TEX[kind].srgb });
+    }
+  }
+
   /** Material for a slot name (created once; textures requested lazily). */
   private materialFor(slot: string): THREE.ShaderMaterial {
     if (!(slot in this.materialDefs)) return this.fallback;
@@ -214,9 +362,10 @@ export class MeshLayer {
     if (m) return m;
     const def = this.materialDefs[slot] ?? null;
     m = this.makeMaterial(def);
+    m.userData.slot = slot;
     this.materials.set(slot, m);
-    if (def?.maps.baseColor) this.useTexture(def.maps.baseColor, { material: m, uniform: 'map', srgb: true });
-    if (def?.maps.opacity) this.useTexture(def.maps.opacity, { material: m, uniform: 'opacityMap', srgb: false });
+    this.requestLayer(slot, m, 'full');
+    if (this.layer !== 'full') this.requestLayer(slot, m, this.layer);
     return m;
   }
 
@@ -229,23 +378,29 @@ export class MeshLayer {
     }
     if (def?.opacityFactor !== undefined) color.w *= def.opacityFactor;
     // only materials that actually blend are transparent (see MaterialIndex.translucent)
-    const transparent = !!def?.translucent;
+    const blended = !!def?.translucent;
     const decal = !!def?.decal;
-    return new THREE.ShaderMaterial({
+    const e = def?.emissiveFactor ?? [0, 0, 0];
+    const uniforms: Record<string, THREE.IUniform> = {
+      color: { value: color },
+      roughnessFactor: { value: def?.roughnessFactor ?? 1 },
+      metallicFactor: { value: def?.metallicFactor ?? 0 },
+      emissiveFactor: { value: new THREE.Vector3(e[0], e[1], e[2]) },
+      cutoff: { value: def?.alphaTest ? Math.max(def.alphaRef / 255, 0.01) : -1 },
+      opaque: { value: blended ? 0 : 1 },
+      layer: { value: LAYER_INDEX[this.layer] },
+    };
+    for (const t of Object.values(LAYER_TEX)) {
+      uniforms[t.uniform] = { value: null };
+      uniforms[hasName(t.uniform)] = { value: 0 };
+    }
+    const inLayerView = this.layer !== 'full';
+    const m = new THREE.ShaderMaterial({
       vertexShader: VERT,
       fragmentShader: FRAG,
-      uniforms: {
-        map: { value: null },
-        hasMap: { value: 0 },
-        opacityMap: { value: null },
-        hasOpacityMap: { value: 0 },
-        color: { value: color },
-        cutoff: { value: def?.alphaTest ? Math.max(def.alphaRef / 255, 0.01) : -1 },
-        opaque: { value: transparent ? 0 : 1 },
-      },
-      transparent,
-      // blended materials don't write depth (unless translucentZWrite), opaque ones always do
-      depthWrite: !transparent || !!def?.zWrite,
+      uniforms,
+      transparent: blended && !inLayerView,
+      depthWrite: !blended || inLayerView || !!def?.zWrite,
       // decals sit exactly on other surfaces; pull them forward instead of z-fighting
       polygonOffset: decal,
       polygonOffsetFactor: decal ? -1 : 0,
@@ -253,6 +408,10 @@ export class MeshLayer {
       // winding of converted shapes is not guaranteed; drawing both sides is cheap without lighting
       side: THREE.DoubleSide,
     });
+    m.userData.blended = blended;
+    m.userData.zWrite = !!def?.zWrite;
+    m.userData.def = def;
+    return m;
   }
 
   private useTexture(vpath: string, slot: TexSlot): void {
@@ -273,7 +432,7 @@ export class MeshLayer {
 
   private bind(slot: TexSlot, t: THREE.Texture): void {
     slot.material.uniforms[slot.uniform]!.value = t;
-    slot.material.uniforms[slot.uniform === 'map' ? 'hasMap' : 'hasOpacityMap']!.value = 1;
+    slot.material.uniforms[hasName(slot.uniform)]!.value = 1;
   }
 
   async onTexture(msg: TextureMsg): Promise<void> {
@@ -338,11 +497,12 @@ export class MeshLayer {
 
   updateVisibility(
     isHidden: (partPath: string) => boolean,
-    show: { flexbodies: boolean; props: boolean; lights: boolean; unbound: boolean },
+    show: { flexbodies: boolean; props: boolean; lights: boolean; cones: boolean; unbound: boolean },
   ): void {
     for (const { obj, inst } of this.objects) {
       const kindOn = inst.kind === 'flexbody' ? show.flexbodies : inst.kind === 'prop' ? show.props : show.lights;
       obj.visible = kindOn && !isHidden(inst.partPath) && (inst.shownInGame || show.unbound);
+      if (inst.kind === 'light') for (const ch of obj.children) if (ch.userData.lightCone) ch.visible = show.cones;
     }
   }
 
@@ -375,9 +535,32 @@ export class MeshLayer {
     return out;
   }
 
-  pickables(): THREE.Object3D[] {
-    return this.objects.filter((m) => m.obj.visible).map((m) => m.obj);
+  /** Which material was hit (raycast face -> group -> material). */
+  materialAt(hit: THREE.Intersection): MaterialInfo | undefined {
+    const obj = hit.object;
+    if (!(obj instanceof THREE.Mesh) || !Array.isArray(obj.material)) return undefined;
+    const mi = hit.face?.materialIndex ?? 0;
+    const m = obj.material[mi] as THREE.ShaderMaterial | undefined;
+    const slots = obj.geometry.userData.slots as string[] | undefined;
+    if (!m || !slots) return undefined;
+    const name = (m.userData.slot as string | undefined) ?? slots[mi] ?? '';
+    return { slot: slots[mi] ?? '', name, def: (m.userData.def as MaterialMsg | null) ?? null };
   }
+
+  /** Visible pickable objects (light groups are picked through their sphere). */
+  pickables(): THREE.Object3D[] {
+    const out: THREE.Object3D[] = [];
+    for (const { obj, inst } of this.objects) {
+      if (!obj.visible) continue;
+      if (inst.kind === 'light') out.push(obj.children[0]!);
+      else out.push(obj);
+    }
+    return out;
+  }
+}
+
+function hasName(uniform: string): string {
+  return `has${uniform[0]!.toUpperCase()}${uniform.slice(1)}`;
 }
 
 /**

@@ -77,6 +77,7 @@ export function buildVehicleMessage(v: LoadedVehicle, opts: BuildOptions = {}): 
           outerAngle: p.light.outerAngle,
           range: p.light.range,
           color: p.light.color,
+          dir: p.light.dir,
         }
       : undefined,
     partPath: p.partPath,

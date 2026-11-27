@@ -9,6 +9,7 @@
  * Texture paths in materials often say `.png` while the game ships `.dds` (sometimes `.DDS`).
  * resolveTexture tries the exact path, then the other extensions.
  */
+import { LineIndex } from '../jbeam/parse/LineIndex';
 import { parseSjson } from '../jbeam/parse/sjson';
 import { namespaceOf } from '../jbeam/index/PartIndex';
 import { pmap } from '../util/pmap';
@@ -56,6 +57,8 @@ export interface MaterialDef {
   /** materialTagN == "decal" */
   decal: boolean;
   file: string;
+  /** Where the material is defined (its key in the materials.json). */
+  src?: { vpath: string; line: number; col: number };
 }
 
 export interface MaterialNamespace {
@@ -177,14 +180,25 @@ export class MaterialIndex {
       .filter((f) => /materials\.json$/i.test(f.vpath))
       .sort((a, b) => a.vpath.localeCompare(b.vpath));
     const out: MaterialNamespace = { namespace: ns, byMapTo: new Map(), files: files.length, missingTextures: [] };
-    const parsed = await pmap(files, 16, async (f) => parseSjson((await f.source.read(f.vpath)).toString('utf8'), { spans: false }));
+    const parsed = await pmap(files, 16, async (f) => {
+      const text = (await f.source.read(f.vpath)).toString('utf8');
+      return { res: parseSjson(text), text };
+    });
     files.forEach((f, i) => {
-      const root = parsed[i]!.value;
+      const { res, text } = parsed[i]!;
+      const root = res.value;
       if (!root || typeof root !== 'object' || Array.isArray(root)) return;
+      const rootSpans = res.spans.get(root);
+      let lines: LineIndex | undefined;
       for (const [key, raw] of Object.entries(root as Record<string, unknown>)) {
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
         const m = parseMaterial(this.vfs, key, raw as Record<string, unknown>, f.vpath, out.missingTextures);
         if (!m) continue;
+        const ks = rootSpans?.kind === 'object' ? rootSpans.keys.get(key) : undefined;
+        if (ks) {
+          lines ??= new LineIndex(text);
+          m.src = { vpath: f.vpath, ...lines.position(ks.key.start) };
+        }
         if (!out.byMapTo.has(m.mapTo)) out.byMapTo.set(m.mapTo, m);
         if (!out.byMapTo.has(m.name)) out.byMapTo.set(m.name, m);
       }

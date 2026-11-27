@@ -141,6 +141,8 @@ export class SceneAssets {
       name: m.name,
       maps: m.maps,
       baseColorFactor: m.baseColorFactor,
+      roughnessFactor: m.roughnessFactor,
+      metallicFactor: m.metallicFactor,
       opacityFactor: m.opacityFactor,
       emissiveFactor: m.emissiveFactor,
       alphaTest: m.alphaTest,
@@ -150,6 +152,7 @@ export class SceneAssets {
       doubleSided: m.doubleSided,
       usesPaint: m.usesPaint,
       decal: m.decal,
+      src: m.src,
     };
   }
 

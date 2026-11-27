@@ -142,10 +142,10 @@ Non-goals for now:
 - **Relocated props (`baseTranslation`) are re-oriented [verified: vanilla wheels + police spotlight]:** `M = F · Rx(−90°) · Rx(−bx) · Rz(−bz) · Ry(−by)`, applied to the mesh's **object-local** geometry. The axis swap is on the frame side, so the Euler angles act in the mesh's own axes (bz = yaw when the frame's Y is vertical). The spotlight (y = −177.109) only stands upright with this form and with −by; the author's 2.89° tweak cancels the ref nodes' 2.9° slope (`test/integration/spotfit.probe.test.ts`).
   - F = [X → idX, Y → idY orthogonalised, Z = X × Y]. It is right-handed, unlike the translation frame, which has Z = Y × X.
   - Evidence 1 (`test/integration/steerfit.probe.test.ts`): etk800 uses the same ref nodes and baseRotation for its in-place wheel and for the common wheels `steer_01a…05a` (modelled flat at the origin). M reproduces the in-place wheel's dish and spoke directions for all 6 to within ~2°.`n  - Evidence 2: the police spotlight stand (modelled hanging below its origin) comes out vertical (0.999). An earlier form with the swap on the mesh side matched the wheels but tilted the spotlight ~42°.
-  - `baseRotationGlobal` (with `baseTranslationGlobal`) is assumed to be `Ry·Rz·Rx` ("+Y +Z +X" per the docs); not yet verified.
+  - `baseRotationGlobal` = `Ry(y) · Rz(−z) · Rx(x)` [verified on 220 vanilla lights across 11 vehicles; Z negated like the local form] (`test/integration/lightfit2.probe.test.ts`).
   - Implemented in `src/jbeam/math/propTransform.ts` (unit tests: `test/propTransform.test.ts`). The webview places the geometry as `translate(pos) · M · inverse(nodeMatrix)`.
   - The police mod's spotlight meshes are modelled at the origin, partly below z = 0. Without this rotation, their lamp parts sat inside the roof.
-- **Lights** (SPOTLIGHT/POINTLIGHT) are drawn as coloured marker spheres at their position. Their direction convention is not documented, so no cone is drawn yet.
+- **Lights** (SPOTLIGHT/POINTLIGHT): marker spheres; spotlights get an optional cone (outer angle) along **local +Y of their rest rotation** [verified: front lights forward, rear back, signals outward on 220 vanilla lights; 7/8 police-mod ref-frame lights].
 
 **Wheels:** `pressureWheels` and the other wheel sections generate nodes at load. Those nodes take the row's `group`/`hubGroup`/`hubcapGroup`, so flexbodies on those groups (tires) count as bound even though we don't generate the nodes yet.
 
@@ -305,7 +305,7 @@ There are two runtimes.
 - **M1 ✅. Parse and index.** `LaxJsonParser` with source maps, `SkimScanner` and `PartIndex` with a disk cache. *Done when:* every jbeam in `common.zip` and `etk800.zip` parses, and the duplicates/errors report matches the game log behaviour.
 - **M2 ✅. Resolve and wireframe.** `PcFile`, `SlotResolver`, `VariableScope`, `ExpressionEvaluator`, `TableReader`, and the nodes+beams part of `Assembler`. The webview shows the node cloud, beam lines and part tree, and clicking jumps to source. *Done when:* `854_politi_patrol_A.pc` renders the whole ETK800 node/beam structure, mod parts included.
 - **M3 ✅. Flexbodies and textures.** `CdaeLoader` (after summarising the spec), `MeshIndex`, `MaterialIndex`, `DdsParser` plus BC decode/upload, unlit `full` mode. *Done when:* the patrol ETK800 shows with its body textures, including mod skin materials.
-- **M4. Props and layer views.** `PropInst` placement, light gizmos, the per-layer shader modes and the UV checker.
+- **M4 ✅. Props and layer views.** `PropInst` placement, light gizmos, the per-layer shader modes and the UV checker.
 - **M5. Paints, DAE fallback and live reload.** `.pc` paints, `DaeLoader` for mod meshes, file watchers with incremental updates, and a diagnostics panel.
 - Later: wheels (generated geometry), triangles, a `func` slider for props, maybe an integration with the prop hijacker, and editing.
 

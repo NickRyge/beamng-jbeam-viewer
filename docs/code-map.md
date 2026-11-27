@@ -54,7 +54,8 @@ src/
   webview/
     main.ts                 three.js wireframe (Points + LineSegments, unlit), part tree with per-slot
                             visibility, Problems tab, hover/click picking -> 'reveal'
-    meshes.ts               Flexbody + prop meshes and light markers (Instance), shared geometry, unlit
+    meshes.ts               Flexbody + prop meshes, light markers + cones (Instance), PBR layer views (one shader,
+                            uniform 'layer'; lazy per-layer textures), materialAt() for hover, shared geometry, unlit
                             ShaderMaterial per slot (decal polygon offset), compressed texture upload
                             (S3TC/RGTC/BPTC), selection overlay, picking targets
 test/
@@ -70,6 +71,9 @@ test/
   integration/cdae.probe.test.ts   Prints etk800.cdae structure (incl. prop node pivots)
   integration/propfit.probe.test.ts  Evidence that in-place props keep their modelled pose at rest
   integration/steerfit.probe.test.ts Derivation of the relocated-prop rotation from vanilla steering wheels
+  integration/lightfit.probe.test.ts / lightfit2.probe.test.ts  Light direction axis + baseRotationGlobal convention (220 vanilla lights)
+  integration/spotfit.probe.test.ts  Relocated-prop rotation check with the police spotlight
+  integration/matflags.probe.test.ts Survey of translucent material flags
   integration/modmesh.probe.test.ts  Lists every police-mod mesh used on the patrol ETK800 (file, node transform, bbox)
   propTransform.test.ts     Relocated-prop rotation regression (steering wheel numbers), frame translation, placementMatrix
   dds.test.ts               Synthetic DDS headers (DXT1, DX10 BC7 sRGB, ATI2, size cap)

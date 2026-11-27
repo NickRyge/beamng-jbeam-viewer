@@ -60,7 +60,7 @@ const MESSAGES: HostToWebview[] = [
         { func: 'steering', mesh: 'steer', meshKey: 'f.cdae#steer', partPath: '/car', materialOverride: [] },
         // relocated + re-oriented (baseTranslation + baseRotation)
         { func: 'spot', mesh: 'steer', meshKey: 'f.cdae#steer', targetPos: [0, 0, 1], targetRot: [1, 0, 0, 0, 0, 1, 0, -1, 0], partPath: '/car', materialOverride: [] },
-        { func: 'lowbeam', mesh: 'SPOTLIGHT', targetPos: [0, -1, 0.5], light: { kind: 'spot', innerAngle: 40, outerAngle: 45, range: 10, color: [1, 1, 0.8] }, partPath: '/car', materialOverride: [] },
+        { func: 'lowbeam', mesh: 'SPOTLIGHT', targetPos: [0, -1, 0.5], light: { kind: 'spot', innerAngle: 40, outerAngle: 45, range: 10, color: [1, 1, 0.8], dir: [0, -1, 0] }, partPath: '/car', materialOverride: [] },
       ],
       paints: [{ baseColor: [0.8, 0.1, 0.1, 1] }],
       diagnostics: [{ severity: 'warning', message: 'fixture warning', src: { vpath: '/vehicles/fixture/car.jbeam', line: 0, col: 0 } }],
@@ -72,7 +72,19 @@ const MESSAGES: HostToWebview[] = [
   {
     type: 'materials',
     materials: {
-      paint: { name: 'paint', maps: { baseColor: '/vehicles/fixture/paint.dds' }, baseColorFactor: [1, 1, 1, 1], alphaTest: false, alphaRef: 0, translucent: false, zWrite: false, doubleSided: false, usesPaint: true, decal: false },
+      paint: {
+        name: 'paint',
+        maps: {
+          baseColor: '/vehicles/fixture/paint.dds',
+          normal: '/vehicles/fixture/paint_nm.dds',
+          roughness: '/vehicles/fixture/paint_r.dds',
+          metallic: '/vehicles/fixture/paint_m.dds',
+          ao: '/vehicles/fixture/paint_ao.dds',
+          emissive: '/vehicles/fixture/paint_e.dds',
+        },
+        roughnessFactor: 0.5,
+        metallicFactor: 1,
+        src: { vpath: '/vehicles/fixture/main.materials.json', line: 2, col: 2 }, baseColorFactor: [1, 1, 1, 1], alphaTest: false, alphaRef: 0, translucent: false, zWrite: false, doubleSided: false, usesPaint: true, decal: false },
       glass: { name: 'glass', maps: { opacity: '/vehicles/fixture/glass_o.png' }, baseColorFactor: [0.5, 0.6, 0.7, 0.4], alphaTest: false, alphaRef: 0, translucent: true, zWrite: false, doubleSided: true, usesPaint: false, decal: true },
       // BeamNG "translucent" + blendOp None (e.g. the etk800 body): the host reports translucent=false; alpha<1 must NOT make it transparent
       lightsmat: { name: 'lightsmat', maps: {}, baseColorFactor: [1, 1, 1, 0.5], alphaTest: false, alphaRef: 0, translucent: false, zWrite: false, doubleSided: false, usesPaint: false, decal: false },
@@ -131,7 +143,7 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
   }, 60_000);
 
   it('toolbar toggles, part visibility, tabs and picking do not throw', async () => {
-    for (const id of ['showBeams', 'showHidden', 'colorByPart', 'showProps', 'showLights', 'showMeshes', 'showNodes']) {
+    for (const id of ['showBeams', 'showHidden', 'colorByPart', 'showProps', 'showLights', 'showCones', 'showMeshes', 'showNodes']) {
       await h.page.click(`#${id}`);
       await h.page.click(`#${id}`);
     }
@@ -153,5 +165,28 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.page.waitForTimeout(200);
     expect(h.problems()).toEqual([]);
     expect(h.fromWebview.some((m) => m.type === 'reveal')).toBe(true);
+  }, 60_000);
+  it('PBR layer views: maps load lazily per layer, render without errors, layer views never blend', async () => {
+    const requested = () => new Set(h.fromWebview.filter((m) => m.type === 'texture/request').map((m) => (m as { vpath: string }).vpath));
+    const settle = async () => {
+      for (let i = 0; i < 50 && h.fromWebview.filter((m) => m.type === 'texture/request').length > replies.length; i++) await h.page.waitForTimeout(50);
+      await Promise.all(replies);
+      await h.nextFrames(2);
+    };
+    // the full view only needs base colour (+ opacity)
+    expect(requested().has('/vehicles/fixture/paint_nm.dds')).toBe(false);
+    const expectMap: Record<string, string> = { normal: 'paint_nm', roughness: 'paint_r', metallic: 'paint_m', ao: 'paint_ao', emissive: 'paint_e' };
+    for (const layer of ['baseColor', 'normal', 'roughness', 'metallic', 'ao', 'opacity', 'emissive', 'uv', 'full']) {
+      await h.page.evaluate((l) => (window as unknown as { __beamngViewer: { setLayer(x: string): void } }).__beamngViewer.setLayer(l), layer);
+      await settle();
+      const s = await h.state();
+      expect(s.layer).toBe(layer);
+      if (expectMap[layer]) expect(requested().has(`/vehicles/fixture/${expectMap[layer]}.dds`), `${layer} map requested`).toBe(true);
+      if (layer !== 'full') expect(s.materials.glass, `${layer}: no blending in layer views`).toEqual({ transparent: false, depthWrite: true });
+      await h.screenshot(`fixture-layer-${layer}.png`);
+    }
+    // back to full: blending restored
+    expect((await h.state()).materials.glass).toEqual({ transparent: true, depthWrite: false });
+    expect(h.problems()).toEqual([]);
   }, 60_000);
 });

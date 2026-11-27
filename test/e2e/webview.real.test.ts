@@ -72,6 +72,22 @@ describe.skipIf(!GAME || !findBrowser())('webview with real vehicles', () => {
             await h.page.waitForTimeout(200);
             await h.screenshot(`${c.model}-${name}.png`);
           }
+          // PBR layer views on the whole car (front three-quarter)
+          await h.page.evaluate(() =>
+            (window as unknown as { __beamngViewer: { focus(a: unknown, b: unknown, c: unknown): void } }).__beamngViewer.focus([0, 0, 0.8], [0.8, -1, 0.5], 5.5),
+          );
+          for (const layer of ['normal', 'roughness', 'metallic', 'ao', 'emissive', 'uv', 'full']) {
+            await h.page.evaluate((l) => (window as unknown as { __beamngViewer: { setLayer(x: string): void } }).__beamngViewer.setLayer(l), layer);
+            for (let i = 0; i < 40; i++) {
+              const n = pending.length;
+              await Promise.all(pending);
+              await h.page.waitForTimeout(150);
+              if (pending.length === n) break;
+            }
+            await h.nextFrames(2);
+            await h.screenshot(`${c.model}-layer-${layer}.png`);
+          }
+          expect(h.problems()).toEqual([]);
         }
         console.log(`${c.model} ${c.config ?? '(defaults)'}: ${JSON.stringify(s.counts)} nodes ${s.visibleNodes}; textures ${pending.length}; screenshot ${shot}`);
         const warns = h.fromWebview.filter((m) => m.type === 'log' && m.level === 'warn').map((m) => (m as { message: string }).message);

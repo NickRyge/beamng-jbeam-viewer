@@ -86,9 +86,22 @@ export function relocatedPropRotation(ref: Vec3, xp: Vec3, yp: Vec3, base: { x: 
 }
 
 /**
- * baseRotationGlobal (docs: "intrinsic Euler +Y +Z +X", world space): Ry · Rz · Rx, no axis swap.
- * ASSUMPTION, not verified against vanilla data (no ground truth found yet).
+ * baseRotationGlobal (world space): Ry(y) · Rz(-z) · Rx(x). That is the docs' order "+Y +Z +X", but Z
+ * is negated, as in the local form.
+ * Fitted on 220 SPOTLIGHT props across 11 vanilla vehicles (test/integration/lightfit2.probe.test.ts):
+ * local +Y points forward/backward for front/rear lights (188/205), side signals point outward
+ * (10/10; this needs the negated Z), and head/tail lights are near-horizontal (144/155).
+ * No other order and sign combination scores higher.
  */
 export function globalPropRotation(g: { x: number; y: number; z: number }): M3 {
-  return mul3(mul3(rotY(g.y), rotZ(g.z)), rotX(g.x));
+  return mul3(mul3(rotY(g.y), rotZ(-g.z)), rotX(g.x));
+}
+
+/**
+ * Direction a SPOTLIGHT shines: local +Y of its rest rotation (global or ref-frame form).
+ * Verified on 72/74 vanilla lights (global form) and 7/8 police-mod lights (ref-frame form; the
+ * 8th is a corner light angled ~50° outwards).
+ */
+export function lightDirection(rot: M3): Vec3 {
+  return apply3(rot, [0, 1, 0]);
 }

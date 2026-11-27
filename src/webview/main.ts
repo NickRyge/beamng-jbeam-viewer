@@ -11,7 +11,7 @@ import {
   type VehicleSummary,
   type WebviewToHost,
 } from '../protocol/messages';
-import { MeshLayer, type Instance } from './meshes';
+import { MeshLayer, type Instance, type MaterialInfo, type ViewLayer } from './meshes';
 
 declare function acquireVsCodeApi(): { postMessage(msg: unknown): void };
 const vscode = acquireVsCodeApi();
@@ -43,6 +43,7 @@ const showMeshes = $<HTMLInputElement>('showMeshes');
 const showHidden = $<HTMLInputElement>('showHidden');
 const showProps = $<HTMLInputElement>('showProps');
 const showLights = $<HTMLInputElement>('showLights');
+const showCones = $<HTMLInputElement>('showCones');
 
 // ---------------------------------------------------------------- three.js setup
 // Note: three.js always creates the context with alpha, so the framebuffer alpha must be kept at 1 by the
@@ -133,6 +134,7 @@ function rebuildGeometry(): void {
     flexbodies: showMeshes.checked,
     props: showProps.checked,
     lights: showLights.checked,
+    cones: showCones.checked,
     unbound: showHidden.checked,
   });
   const wf = data?.wireframe;
@@ -216,7 +218,7 @@ function fitCamera(): void {
 const raycaster = new THREE.Raycaster();
 const mouse = new THREE.Vector2();
 
-type Hit = { kind: 'node'; i: number } | { kind: 'beam'; i: number } | { kind: 'mesh'; inst: Instance };
+type Hit = { kind: 'node'; i: number } | { kind: 'beam'; i: number } | { kind: 'mesh'; inst: Instance; mat?: MaterialInfo };
 
 function pick(ev: MouseEvent): Hit | undefined {
   const rect = canvas.getBoundingClientRect();
@@ -236,7 +238,7 @@ function pick(ev: MouseEvent): Hit | undefined {
   if (beamHit?.index !== undefined && (!meshHit || beamHit.distance <= meshHit.distance)) {
     return { kind: 'beam', i: visibleBeams[Math.floor(beamHit.index / 2)]! };
   }
-  if (meshHit) return { kind: 'mesh', inst: meshHit.object.userData.inst as Instance };
+  if (meshHit) return { kind: 'mesh', inst: meshHit.object.userData.inst as Instance, mat: meshes.materialAt(meshHit) };
   return undefined;
 }
 
@@ -249,7 +251,7 @@ function describe(hit: Hit): { text: string; src?: SrcRef; part: string } {
         : i.kind === 'prop'
           ? `prop ${i.mesh}  func=${i.func || '-'}`
           : `${i.mesh} light prop  func=${i.func || '-'}  (marker only)`;
-    return { text: `${head}\n${i.partPath}`, src: i.src, part: i.partPath };
+    return { text: [head, i.partPath, ...materialLines(hit.mat)].join('\n'), src: i.src, part: i.partPath };
   }
   const wf = data!.wireframe!;
   if (hit.kind === 'node') {
@@ -276,7 +278,10 @@ canvas.addEventListener('pointerup', (ev) => {
   }
   const d = describe(hit);
   select(d.part);
-  if (d.src) send({ type: 'reveal', src: d.src });
+  // shift+click on a mesh: open its material definition instead of the jbeam row
+  const matSrc = hit.kind === 'mesh' ? hit.mat?.def?.src : undefined;
+  if (ev.shiftKey && matSrc) send({ type: 'reveal', src: matSrc });
+  else if (d.src) send({ type: 'reveal', src: d.src });
 });
 
 let hoverQueued = false;
@@ -297,6 +302,37 @@ canvas.addEventListener('pointermove', (ev) => {
   });
 });
 canvas.addEventListener('pointerleave', () => (hover.style.display = 'none'));
+
+const LAYER_LEGEND: Record<ViewLayer, string> = {
+  full: '',
+  baseColor: 'Base colour: the albedo map × factor (no shading).',
+  normal: 'Normal: tangent-space map (flat = lavender 0.5,0.5,1). BC5 maps store RG; Z is rebuilt.',
+  roughness: 'Roughness: black = glossy, white = rough (map.r × roughnessFactor).',
+  metallic: 'Metallic: black = dielectric, white = metal (map.r × metallicFactor).',
+  ao: 'Ambient occlusion: white = unoccluded, dark = occluded (map.r).',
+  opacity: 'Opacity: white = opaque (base alpha × opacity map × factor).',
+  emissive: 'Emissive: map × emissiveFactor (clamped; the nits intensity is not shown).',
+  uv: 'UV checker: 8×8 tiles per UV unit; red tint = outside 0..1 (tiling); colour ramp shows U/V direction.',
+};
+
+/** Hover lines for a mesh's material in the current layer. */
+function materialLines(mat: MaterialInfo | undefined): string[] {
+  if (!mat) return [];
+  const lines = [`material ${mat.name}${mat.name !== mat.slot ? ` (slot ${mat.slot})` : ''}${mat.def ? '' : '  — not defined in any materials.json'}`];
+  const layer = meshes.getLayer();
+  if (mat.def && layer !== 'full' && layer !== 'uv') {
+    const map = mat.def.maps[layer];
+    lines.push(map ? `${layer}: ${map}` : `${layer}: no map (factor only, hatched)`);
+  }
+  if (mat.def?.src) lines.push('shift+click: open material definition');
+  return lines;
+}
+
+const layerSelect = $<HTMLSelectElement>('layer');
+layerSelect.addEventListener('change', () => {
+  meshes.setLayer(layerSelect.value as ViewLayer);
+  renderHud();
+});
 
 function select(part: string | undefined): void {
   selectedPart = part;
@@ -442,11 +478,13 @@ function renderHud(): void {
     const t = data.timings;
     lines.push(`load: ${Object.entries(t).map(([k, v]) => `${k} ${v}ms`).join(', ')}`);
   } else lines.push('resolving…');
+  const legend = LAYER_LEGEND[meshes.getLayer()];
+  if (legend) lines.push(legend);
   if (errors.length) lines.unshift(`⚠ ${errors.length} viewer error(s), see Output → BeamNG Viewer: ${errors[errors.length - 1]!.split('\n')[0]}`);
   hud.textContent = lines.join('\n');
 }
 
-for (const cb of [showNodes, showBeams, colorByPart, showMeshes, showHidden, showProps, showLights]) cb.addEventListener('change', rebuildGeometry);
+for (const cb of [showNodes, showBeams, colorByPart, showMeshes, showHidden, showProps, showLights, showCones]) cb.addEventListener('change', rebuildGeometry);
 
 // ---------------------------------------------------------------- messages
 window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
@@ -469,7 +507,13 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
     diagnostics: data?.diagnostics.length ?? 0,
     treeRows: document.querySelectorAll('#tabbody .row').length,
     materials: meshes.materialFlags(),
+    layer: meshes.getLayer(),
   }),
+  /** Switch the PBR layer view like the dropdown does. */
+  setLayer: (l: ViewLayer): void => {
+    layerSelect.value = l;
+    layerSelect.dispatchEvent(new Event('change'));
+  },
   /** Point the camera at a BeamNG-space position from a direction (BeamNG space), at a distance. */
   focus: (p: [number, number, number], from: [number, number, number], dist: number): void => {
     vehicleRoot.updateMatrixWorld(true);

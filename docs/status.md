@@ -8,14 +8,22 @@ _Last updated: 2026-11-27_
 | M0 | Skeleton: extension, build, webview, settings, VFS + vehicle picker | ✅ done |
 | M1 | SJSON parser with source maps, part index + disk cache, Problems integration | ✅ done |
 | M2 | .pc → slot tree → variables → unify → nodes/beams wireframe, part tree, click-to-source | ✅ done |
-| M3 | Flexbodies (.cdae) + materials + textures (DDS incl. BC7), unlit | ✅ done (awaiting user's visual check) |
-| M4 | Props ✅, light markers ✅, per-PBR-layer views | ⏭ in progress (layer views next) |
-| M5 | Paints UI, DAE fallback, live reload for meshes/materials, diagnostics polish | |
+| M3 | Flexbodies (.cdae) + materials + textures (DDS incl. BC7), unlit | ✅ done |
+| M4 | Props, light markers + cones, per-PBR-layer views, UV checker | ✅ done (awaiting user's check) |
+| M5 | Paints UI, DAE fallback, live reload for meshes/materials, diagnostics polish | ⏭ next |
 
 ## What works now
 **Viewer**
-- The whole car renders as textured, unlit flexbody meshes on top of the node/beam wireframe.
-- **Toolbar:** Meshes / Nodes / Beams / Colour by part / Unbound. "Unbound" shows flexbodies whose node groups are empty, which the game does not draw.
+- The whole car renders as textured, unlit flexbody and prop meshes on top of the node/beam wireframe.
+- **Toolbar:**
+  - **Layer** dropdown: Full / Base colour / Normal / Roughness / Metallic / AO / Opacity / Emissive / UV checker.
+    - Each layer's maps load only when picked.
+    - Hatching means no map; the material's factor is shown.
+    - Data layers show raw values. The HUD explains the current layer.
+  - Flexbodies / Props / Lights / Cones / Nodes / Beams / Colour by part / Unbound.
+- **Hover a mesh:** shows its material and the map shown in the current layer.
+- **Shift+click:** opens the material definition in materials.json.
+- **Light cones:** spotlights point along local +Y of their rest rotation (verified on 220 vanilla lights).
 - Clicking a mesh selects its part (yellow wire overlay) and opens its `flexbodies` row in the jbeam. Hover shows the mesh name.
 - Part-tree visibility checkboxes hide meshes too.
 

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { propFramePoint } from '../src/jbeam/assemble/assemble';
-import { apply3, relocatedPropRotation, toColumnMajor } from '../src/jbeam/math/propTransform';
+import { apply3, globalPropRotation, lightDirection, relocatedPropRotation, toColumnMajor } from '../src/jbeam/math/propTransform';
 import { placementMatrix } from '../src/webview/meshes';
 
 // Real etk800 numbers (f5l, f5r, dsh5) and the vanilla steering-wheel baseRotation {-5,0,180}.
@@ -61,5 +61,22 @@ describe('placementMatrix (webview)', () => {
     expect(placementMatrix({}, { origin: [1, 2, 3], nodeMatrix }).equals(new THREE.Matrix4())).toBe(true);
     const t = new THREE.Vector3(1, 2, 3).applyMatrix4(placementMatrix({ targetPos: [0, 0, 0] }, { origin: [1, 2, 3], nodeMatrix }));
     expect([t.x, t.y, t.z]).toEqual([0, 0, 0]);
+  });
+});
+
+describe('light direction (local +Y of the rest rotation; fitted on 72/74 vanilla lights)', () => {
+  it('vanilla global-rotation lights: headlights forward, rear lights back, signals sideways', () => {
+    // etk800 lowhighbeam: baseRotationGlobal {-0.57, 0, 180} -> forward (-y) and a hair down
+    const head = lightDirection(globalPropRotation({ x: -0.57, y: 0, z: 180 }));
+    expect(head[1]).toBeLessThan(-0.99);
+    expect(head[2]).toBeLessThan(0);
+    // etk800 reverse light: {0,0,0} -> backward (+y)
+    expect(lightDirection(globalPropRotation({ x: 0, y: 0, z: 0 }))[1]).toBeCloseTo(1);
+    // etk800 fog light {-5,0,180}: forward and down
+    const fog = lightDirection(globalPropRotation({ x: -5, y: 0, z: 180 }));
+    expect(fog[1]).toBeLessThan(-0.99);
+    expect(fog[2]).toBeLessThan(-0.05);
+    // etk800 signal_R {0,0,270}: sideways towards -x (the car's right)
+    expect(lightDirection(globalPropRotation({ x: 0, y: 0, z: 270 }))[0]).toBeCloseTo(-1);
   });
 });

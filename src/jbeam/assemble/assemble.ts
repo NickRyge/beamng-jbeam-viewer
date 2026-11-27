@@ -4,7 +4,7 @@
  */
 import type { Diagnostics } from '../Diagnostics';
 import { flexbodyTransform, nodePosition, type MeshTransform, type Vec3 } from '../math/nodeTransform';
-import { globalPropRotation, relocatedPropRotation } from '../math/propTransform';
+import { globalPropRotation, lightDirection, relocatedPropRotation } from '../math/propTransform';
 import { processTable, type Row } from '../resolve/tableSchema';
 import { getSrc, isPlainObject, type JDict, type SrcRef } from '../util/jtable';
 
@@ -65,7 +65,8 @@ export interface JProp {
   targetPos?: Vec3;
   /** Row-major 3x3 rest orientation of the mesh's local geometry (relocated props only). */
   targetRot?: number[];
-  light?: { innerAngle: number; outerAngle: number; range: number; color: [number, number, number]; brightness: number };
+  /** dir: unit vector the light shines along (BeamNG space) */
+  light?: { innerAngle: number; outerAngle: number; range: number; color: [number, number, number]; brightness: number; dir: Vec3 };
   materialOverride: Array<[string, string]>;
   partOrigin: string;
   partPath: string;
@@ -264,6 +265,8 @@ export function assemble(vehicle: JDict, diag: Diagnostics): AssembledVehicle {
     const brg = xyz(row.baseRotationGlobal);
     if (btg && brg) targetRot = globalPropRotation(brg);
     else if (bt) targetRot = relocatedPropRotation(refPos, nn[1]!.pos, nn[2]!.pos, xyz(row.baseRotation));
+    // lights always use one of the two rotation forms (they have no modelled orientation)
+    const lightRot = isLight ? (brg ? globalPropRotation(brg) : relocatedPropRotation(refPos, nn[1]!.pos, nn[2]!.pos, xyz(row.baseRotation))) : undefined;
     let brightness = typeof row.lightBrightness === 'number' ? row.lightBrightness : 1;
     if (mesh === 'SPOTLIGHT' && typeof row.lightIntensityCd === 'number') brightness = row.lightIntensityCd / 5000;
     props.push({
@@ -288,6 +291,7 @@ export function assemble(vehicle: JDict, diag: Diagnostics): AssembledVehicle {
             range: typeof row.lightRange === 'number' ? row.lightRange : 10,
             color: parseLightColor(row.lightColor),
             brightness,
+            dir: lightDirection(lightRot!),
           }
         : undefined,
       materialOverride: mo,

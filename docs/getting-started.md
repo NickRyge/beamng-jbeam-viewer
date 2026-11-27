@@ -50,6 +50,7 @@ There are four layers, from fastest to most real:
 | VS Code | `npm run test:vscode` | network once (downloads VS Code into `.vscode-test/`) | **extension host crashes**, activation, sidebar, background indexing, opening real vehicles inside actual VS Code, webview errors |
 
 - Tests run with `--throw-deprecation`, so any deprecated Node API use fails the suite.
+- `*.probe.test.ts` files are investigations that derived conventions from game data (prop rotation, light direction, material flags). They are slow and skipped by default; run them with `BEAMNG_PROBES=1`. Their conclusions are locked in by regular unit tests.
 - `npm run test:vscode` opens a VS Code window for ~30 s with a throwaway profile and other extensions disabled. `VSCODE_PATH` tests a specific `Code.exe` instead of the downloaded one.
 - The webview reports its own errors: uncaught exceptions and rejected promises go to the "BeamNG Viewer" output channel and show in red in the viewer HUD.
 - Run `npm run test:vscode` before telling the user a UI change works.

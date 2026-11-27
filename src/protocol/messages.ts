@@ -95,7 +95,8 @@ export interface PropMsg {
    * Undefined = keep the modelled orientation.
    */
   targetRot?: number[];
-  light?: { kind: 'spot' | 'point'; innerAngle: number; outerAngle: number; range: number; color: [number, number, number] };
+  /** dir: unit vector the light shines along (BeamNG space) */
+  light?: { kind: 'spot' | 'point'; innerAngle: number; outerAngle: number; range: number; color: [number, number, number]; dir: [number, number, number] };
   partPath: string;
   src?: SrcRef;
   materialOverride: Array<[string, string]>;
@@ -133,6 +134,8 @@ export interface MaterialMsg {
   /** Texture VPaths per layer. */
   maps: Partial<Record<LayerKind, string>>;
   baseColorFactor: [number, number, number, number];
+  roughnessFactor?: number;
+  metallicFactor?: number;
   opacityFactor?: number;
   emissiveFactor?: [number, number, number];
   alphaTest: boolean;
@@ -145,6 +148,8 @@ export interface MaterialMsg {
   usesPaint: boolean;
   /** Tagged "decal": drawn on top of coplanar surfaces (polygon offset). */
   decal: boolean;
+  /** Where the material is defined (materials.json). */
+  src?: SrcRef;
 }
 
 export type TextureMsg =
