@@ -8,7 +8,11 @@ import type { NamespaceSummary } from './protocol/messages';
 import { LooseDirSource } from './vfs/LooseDirSource';
 import { mountSources, type MountResult } from './vfs/mountSources';
 import { normalizeVPath } from './vfs/vpath';
+import { parsePc, type VehicleConfig } from './config/PcFile';
+import { loadVehicle } from './jbeam/loadVehicle';
+import { buildVehicleMessage } from './scene/buildWireframe';
 import { IndexProblems } from './viewer/problems';
+import { revealSrc, VFS_SCHEME, VfsDocumentProvider } from './viewer/reveal';
 import { ViewerPanel } from './viewer/ViewerPanel';
 
 interface Mounted extends MountResult {
@@ -104,19 +108,42 @@ async function openViewer(context: vscode.ExtensionContext, model: string, confi
     return;
   }
   log.appendLine(`Open ${v.model} ${config ?? '(slot defaults)'}`);
-  const panel = new ViewerPanel(context.extensionUri, log, v.model);
-  const index = await vscode.window.withProgress(
-    { location: vscode.ProgressLocation.Window, title: `BeamNG: indexing ${v.model}…` },
-    () => indexNamespaces(m, [v.model, 'common']),
-  );
-  panel.show({
-    model: v.model,
-    config,
-    configCount: v.configs.length,
-    jbeamCount: v.jbeamCount,
-    sources: v.sources,
-    index: index.map(summarize),
+  const panel = new ViewerPanel(context.extensionUri, log, v.model, (src) => {
+    revealSrc(m.vfs, src).catch((e) => log.appendLine(`ERROR reveal: ${String(e)}`));
   });
+  try {
+    await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Window, title: `BeamNG: loading ${v.model}…` },
+      async () => {
+        const index = await indexNamespaces(m, [v.model, 'common']);
+        panel.show({
+          model: v.model,
+          config,
+          configCount: v.configs.length,
+          jbeamCount: v.jbeamCount,
+          sources: v.sources,
+          index: index.map(summarize),
+        });
+        let pc: VehicleConfig = {};
+        if (config) {
+          const parsed = parsePc((await m.vfs.read(config)).toString('utf8'));
+          for (const e of parsed.errors) log.appendLine(`WARN ${config}: ${e}`);
+          pc = parsed.config;
+        }
+        const loaded = await loadVehicle(m.index, v.model, pc);
+        const counts = loaded.assembled ? `${loaded.assembled.nodes.size} nodes, ${loaded.assembled.beams.length} beams` : 'nothing assembled';
+        log.appendLine(`Loaded ${v.model} ${config ?? '(defaults)'}: ${counts} ${JSON.stringify(loaded.timings)}`);
+        for (const d of loaded.diagnostics.list) {
+          if (d.severity === 'info') continue;
+          log.appendLine(`  ${d.severity.toUpperCase()} ${d.message}${d.src ? ` @ ${d.src.vpath}:${d.src.line + 1}` : ''}`);
+        }
+        panel.loaded(buildVehicleMessage(loaded));
+      },
+    );
+  } catch (e) {
+    log.appendLine(`ERROR loading ${v.model}: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
+    panel.error(e instanceof Error ? e.message : String(e));
+  }
 }
 
 async function pickVehicle(context: vscode.ExtensionContext): Promise<void> {
@@ -199,6 +226,10 @@ export function activate(context: vscode.ExtensionContext): void {
     watcher.onDidCreate(() => resetMount()),
     watcher.onDidDelete(() => resetMount()),
     vscode.window.registerTreeDataProvider('beamngViewer.vehicles', tree),
+    vscode.workspace.registerTextDocumentContentProvider(
+      VFS_SCHEME,
+      new VfsDocumentProvider(async () => (await getMount()).vfs),
+    ),
     vscode.commands.registerCommand('beamngViewer.pickVehicle', () => pickVehicle(context)),
     vscode.commands.registerCommand('beamngViewer.open', (model: string, config?: string) =>
       openViewer(context, model, config),

@@ -21,25 +21,42 @@ src/
     parse/skim.ts           Fast scan of a .jbeam: part names, slotType, information, byte spans
     index/PartIndex.ts      Per-namespace part -> file index (parts, bySlotType, rejected, diagnostics); getPart()
     index/SkimCache.ts      Skim results cached by file fingerprint; JSON file in extension global storage
+    resolve/PartStore.ts    io.getPart: parse a part's span, tag rows with SrcRef, normalise slots -> slots2
+    resolve/SlotResolver.ts slotSystem.findParts: slot tree, journal (post-order) + journalC (pre-order)
+    resolve/variables.ts    variables + components + processParts ($var, $=expr, $.prefix, slot variables)
+    resolve/expression.ts   Sandboxed Lua 5.1 expression interpreter for "$=" (no eval)
+    resolve/unify.ts        unifyParts: fold children into parents (slotOptions rows, $+ merges)
+    resolve/tableSchema.ts  Header rows, scope/row modifiers, disable, ids
+    math/nodeTransform.ts   nodeRotate/Offset/Move with BeamNG quaternion conventions
+    assemble/assemble.ts    Unified root -> nodes (final pos, part origin, src) + beams
+    loadVehicle.ts          The pipeline in loader.lua order; returns tree, assembled, variables, diagnostics, timings
+    Diagnostics.ts          error/warning/info list with SrcRef
+    util/jtable.ts          Lua-table helpers (deepcopy keeping SRC, isDict, tableMerge, sign)
+  config/PcFile.ts          .pc parsing (format, parts, partsTree, vars, paints, mainPartName)
+  scene/buildWireframe.ts   LoadedVehicle -> compact WireframeMsg + TreeNode for the webview
   util/pmap.ts              Promise map with a concurrency limit
   protocol/
     messages.ts             Typed host <-> webview messages (PROTOCOL_VERSION)
   viewer/
     ViewerPanel.ts          Webview panel: HTML/CSP, message queue until 'ready'
     problems.ts             Index diagnostics -> Problems panel (files on disk only)
+    reveal.ts               Click-to-source: open file (disk) or beamng-vfs: read-only doc (zip) at the line
   webview/
-    main.ts                 three.js scene; Z-up vehicleRoot; unlit materials only
+    main.ts                 three.js wireframe (Points + LineSegments, unlit), part tree with per-slot
+                            visibility, Problems tab, hover/click picking -> 'reveal'
 test/
   vfs.test.ts               Unit tests (vpath, layering, catalog)
   sjson.test.ts             Grammar cases from ljson.lua, spans, lines
   partIndex.test.ts         Skim, duplicates, rejected files, namespace order, cache
+  resolve.test.ts           Expressions, tableSchema, node ops, fixture car (defaults/.pc/vars/fallbacks)
   helpers/MemorySource.ts   In-memory IFileSource for tests
   integration/game.test.ts  Real install + mod: mounting, catalog (env-gated)
   integration/jbeam.test.ts Real install + mod: index all jbeam, skim vs full parse, .pc/materials (env-gated)
+  integration/loadVehicle.test.ts  Real configs end to end + webview message consistency (env-gated)
 media/icon.svg              Activity Bar icon
 esbuild.mjs                 Builds dist/extension.js and dist/webview.js
 vitest.config.mts           Tests run with --throw-deprecation
 .vscode/launch.json         F5: test window with other extensions disabled, opens the police mod
 ```
 
-Modules planned but not written yet: `config`, `jbeam/resolve`, `jbeam/assemble`, `mesh`, `material`, `scene`. See DESIGN.md §3.1.
+Modules planned but not written yet: `mesh`, `material` (M3), props in `assemble` (M4). See DESIGN.md §3.1.

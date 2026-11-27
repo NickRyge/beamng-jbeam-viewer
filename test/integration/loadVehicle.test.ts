@@ -4,6 +4,7 @@ import { parsePc } from '../../src/config/PcFile';
 import { PartIndex } from '../../src/jbeam/index/PartIndex';
 import { loadVehicle, type LoadedVehicle } from '../../src/jbeam/loadVehicle';
 import type { SlotTreeNode } from '../../src/jbeam/resolve/SlotResolver';
+import { buildVehicleMessage } from '../../src/scene/buildWireframe';
 import { mountSources } from '../../src/vfs/mountSources';
 import type { VirtualFS } from '../../src/vfs/VirtualFS';
 
@@ -70,6 +71,26 @@ describe.skipIf(!GAME)('loadVehicle on real data', () => {
       const modNodes = [...v.assembled!.nodes.values()].filter((n) => n.partOrigin.includes('politi')).length;
       console.log(`  nodes from politi parts: ${modNodes}`);
       expect(v.assembled!.nodes.size).toBeGreaterThan(100);
+
+      // the message the webview receives is self-consistent
+      const msg = buildVehicleMessage(v);
+      const wf = msg.wireframe!;
+      const n = wf.nodeIds.length;
+      expect(wf.nodePos.length).toBe(3 * n);
+      expect(wf.beamA.every((i) => i >= 0 && i < n) && wf.beamB.every((i) => i >= 0 && i < n)).toBe(true);
+      expect(wf.nodeSrc.every((i) => i >= 0 && i < wf.srcs.length)).toBe(true);
+      expect(wf.nodePart.every((i) => i >= 0 && i < wf.partPaths.length)).toBe(true);
+      // every part with geometry appears in the slot tree
+      const treeParts = new Set<string>();
+      const walk = (t: typeof msg.tree) => {
+        if (!t) return;
+        if (t.partPath) treeParts.add(t.partPath);
+        t.children.forEach(walk);
+      };
+      walk(msg.tree);
+      const orphanParts = wf.partPaths.filter((p) => !treeParts.has(p));
+      console.log(`  message ${(JSON.stringify(msg).length / 1024).toFixed(0)} KB, ${wf.partPaths.length} parts with nodes, orphans: ${orphanParts.join(', ') || 'none'}`);
+      expect(orphanParts).toEqual([]);
     } finally {
       r.vfs.dispose();
     }

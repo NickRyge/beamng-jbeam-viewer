@@ -5,47 +5,41 @@ _Last updated: 2026-11-27_
 ## Milestones
 | | Milestone | State |
 |---|---|---|
-| M0 | Skeleton: extension, build, webview test cube, settings, VFS + vehicle picker | ✅ done |
+| M0 | Skeleton: extension, build, webview, settings, VFS + vehicle picker | ✅ done |
 | M1 | SJSON parser with source maps, part index + disk cache, Problems integration | ✅ done |
-| M2 | .pc → slot tree → nodes/beams wireframe, click-to-source | ⏭ next |
-| M3 | Flexbodies (cdae) + textures (DDS incl. BC7) | |
+| M2 | .pc → slot tree → variables → unify → nodes/beams wireframe, part tree, click-to-source | ✅ done (awaiting user's visual check) |
+| M3 | Flexbodies (cdae) + textures (DDS incl. BC7) | ⏭ next |
 | M4 | Props, light gizmos, per-PBR-layer views | |
 | M5 | Paints, DAE fallback, live reload, diagnostics | |
 
 ## What works now
-**UI**
-- The Activity Bar **BeamNG Viewer** shows a **Vehicles** tree (mod vehicles starred and first). Click a `.pc` to open a viewer panel.
-- A **▶ Render** button sits on `.pc` files.
-- Commands: Pick Vehicle, Reload Sources, Show Loaded Sources.
+**Viewer panel**
+- Opens from a `.pc` in the Vehicles tree, the ▶ Render button, or Pick Vehicle.
+- **3D:**
+  - The real node/beam wireframe, unlit, coloured per part.
+  - Toggles for nodes, beams and colour-by-part.
+  - Hover shows the node/beam id, position and part. Clicking selects the part and opens the jbeam line (zip files open as read-only `beamng-vfs:` docs).
+- **Parts tab:** the full slot tree with the chosen part per slot (default, user or empty), node counts and a show/hide checkbox per slot subtree. Click a part name to open its definition, or a slot label to open the slot declaration.
+- **Problems tab:** loader diagnostics (missing parts, wrong slot types, failed expressions, dangling beams). Click one to jump to its source.
 
-**Viewer panel (still a test cube)**
-- The HUD shows the part index for the vehicle dir and common: parts, files, rejected parts, errors, warnings, time and cache hits.
-
-**Parser (M1)**
-- Matches the game's SJSON reader (`lua/common/ljson.lua`): commas as whitespace, comments, unquoted keys, `=`, implicit root, the game's number and escape quirks, `null` deleting keys.
-- Any syntax error rejects the file, as in the game.
-
-**Index (M1)**
-- The skim index records part → file + byte span + slotType per namespace. A vehicle's own dir wins over common. Duplicates are resolved by source priority, with a warning.
-- The skim cache lives in the extension's global storage (`skim-cache.json`).
-- Measured: etk800 + common (947 files, 4,533 parts) takes ~3 s cold and ~30 ms warm.
-- Verified: every jbeam/.pc/materials.json in etk800 + common parses, and the skim spans equal a full parse for every part.
-
-**Problems panel**
-- When a workspace opens, every vehicle the mod touches (+ common) is indexed in the background. Errors and warnings in the mod's jbeam files appear in the **Problems** panel and in the "BeamNG Viewer" output.
-- Saving a `.jbeam` re-indexes its namespace. Creating or deleting one remounts.
-
-## Findings in danish_police_live
-- `vehicles/vivace/vivace_politi_skins copy.jbeam` duplicates `vivace_skin_politi_patrol` and `vivace_skin_politi_dog` from `vivace_politi_skins.jbeam`. Which one the game uses is unpredictable.
+**Loader (M2)**
+- A port of the game's pipeline. See DESIGN.md §2.3 "Resolution as built".
+- Vanilla etk800 configs and `854_politi_patrol_A.pc` resolve with **0 errors** in ~200 ms once the index is warm.
+- Index: ~3 s cold for common on first use, then cached.
 
 ## Known gaps / notes
+- `$>>` component redirects are not supported (value dropped, with a warning).
+- Wheels are not generated yet (pressureWheels create nodes at load). Wheel hubs show only their declared nodes.
+- Only `nodes` and `beams` are assembled. Triangles, flexbodies and props are still to come.
 - The catalog includes non-car "vehicles" (props, trailers).
 - Mods in the user `mods/` folder are not auto-mounted (workspace + `extraMods` only).
-- The skim cache file grows and is never pruned (small: metadata only). Prune it later if needed.
 - The UI is not covered by automated tests; it needs a manual F5 check.
 
-## Next step (M2)
-1. `PcFile`: format 1/2, `parts`, `vars`, `paints`, `mainPartName`.
-2. Port `slotSystem.fillSlots_rec`/`partFitsSlot`: `slots` v1 + `slots2`, defaults, the `.pc` choice. First check how `.pc` keys map to slots (`getChildNodeForSlotId`).
-3. `VariableScope` + `ExpressionEvaluator` (`$var`, `$=expr`), then `TableReader` (header rows, scope/row modifiers, `disable`).
-4. Assemble nodes and beams (with nodeOffset/nodeMove), render the node cloud + beam lines + a part tree, and click to jump to source.
+## Findings in danish_police_live
+- `vehicles/vivace/vivace_politi_skins copy.jbeam` duplicates `vivace_skin_politi_patrol` and `vivace_skin_politi_dog`. Which one the game uses is unpredictable.
+
+## Next step (M3)
+1. Fetch and summarise the `.cdae` spec (go.beamng.com/shapeMessagepackFileformat) into `docs/cdae.md`.
+2. `MeshIndex` (object name → mesh file, using the cdae `objectNames` header) and `CdaeLoader`.
+3. Flexbody assembly: rows → mesh + pos/rot/scale + node ops.
+4. `MaterialIndex` (`*.materials.json`), `DdsParser` + BC1/3/4/5/7 decode or upload, unlit textured rendering.

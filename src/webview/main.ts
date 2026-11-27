@@ -1,22 +1,38 @@
-// Webview entry: rendering only. No BeamNG logic here (see docs/DESIGN.md §3).
+// Webview entry: rendering + UI only. No BeamNG logic here (see docs/DESIGN.md §3).
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { PROTOCOL_VERSION, type HostToWebview, type WebviewToHost } from '../protocol/messages';
+import {
+  PROTOCOL_VERSION,
+  type DiagnosticMsg,
+  type HostToWebview,
+  type SrcRef,
+  type TreeNode,
+  type VehicleLoadedMsg,
+  type VehicleSummary,
+  type WebviewToHost,
+} from '../protocol/messages';
 
 declare function acquireVsCodeApi(): { postMessage(msg: unknown): void };
 const vscode = acquireVsCodeApi();
 const send = (m: WebviewToHost) => vscode.postMessage(m);
 
-const canvas = document.getElementById('view') as HTMLCanvasElement;
-const hud = document.getElementById('hud') as HTMLDivElement;
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const canvas = $<HTMLCanvasElement>('view');
+const hud = $<HTMLDivElement>('hud');
+const hover = $<HTMLDivElement>('hover');
+const tabbody = $<HTMLDivElement>('tabbody');
+const showNodes = $<HTMLInputElement>('showNodes');
+const showBeams = $<HTMLInputElement>('showBeams');
+const colorByPart = $<HTMLInputElement>('colorByPart');
 
+// ---------------------------------------------------------------- three.js setup
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
 renderer.setPixelRatio(window.devicePixelRatio);
-
+const css = getComputedStyle(document.body);
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(getComputedStyle(document.body).backgroundColor || '#1e1e1e');
+scene.background = new THREE.Color(css.backgroundColor || '#1e1e1e');
 
-// BeamNG is Z-up; everything vehicle-related goes under this root (DESIGN.md §4).
+// BeamNG is Z-up; everything vehicle-related lives under this root (DESIGN.md §4).
 const vehicleRoot = new THREE.Group();
 vehicleRoot.rotation.x = -Math.PI / 2;
 scene.add(vehicleRoot);
@@ -25,18 +41,8 @@ const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 1000);
 camera.position.set(4, 2.5, 4);
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
-
-scene.add(new THREE.GridHelper(10, 20, 0x555555, 0x333333));
-
-// M0 placeholder: an unlit cube with vertex-ish face colours (no lights in this renderer, ever).
-const cube = new THREE.Mesh(
-  new THREE.BoxGeometry(1, 1, 1),
-  [0xd04040, 0x40d040, 0x4040d0, 0xd0d040, 0x40d0d0, 0xd040d0].map(
-    (c) => new THREE.MeshBasicMaterial({ color: c }),
-  ),
-);
-cube.position.y = 0.5;
-scene.add(cube);
+const grid = new THREE.GridHelper(10, 20, 0x555555, 0x333333);
+scene.add(grid);
 
 function resize(): void {
   const w = canvas.clientWidth;
@@ -47,32 +53,357 @@ function resize(): void {
 }
 window.addEventListener('resize', resize);
 resize();
-
 renderer.setAnimationLoop(() => {
-  cube.rotation.y += 0.01;
   controls.update();
   renderer.render(scene, camera);
 });
 
+// ---------------------------------------------------------------- state
+let summary: VehicleSummary | undefined;
+let data: VehicleLoadedMsg | undefined;
+/** Hidden slot paths ("/" hides everything). An item is hidden if its partPath starts with one. */
+const hidden = new Set<string>();
+let selectedPart: string | undefined;
+let activeTab: 'parts' | 'problems' = 'parts';
+
+let points: THREE.Points | undefined;
+let lines: THREE.LineSegments | undefined;
+/** Visible item -> index into wireframe arrays (for picking). */
+let visibleNodes: number[] = [];
+let visibleBeams: number[] = [];
+const partColors: THREE.Color[] = [];
+let modelSize = 1;
+
+function partColor(i: number): THREE.Color {
+  // golden-angle hues: distinct, stable per part index
+  return new THREE.Color().setHSL(((i * 137.508) % 360) / 360, 0.65, 0.58);
+}
+
+function isHidden(partPath: string): boolean {
+  for (const h of hidden) if (partPath.startsWith(h)) return true;
+  return false;
+}
+
+// ---------------------------------------------------------------- geometry
+const NODE_COLOR = new THREE.Color(0xff9a3c);
+const BEAM_COLOR = new THREE.Color(0x7fa7d9);
+const SELECT_COLOR = new THREE.Color(0xffffff);
+
+function rebuildGeometry(): void {
+  const wf = data?.wireframe;
+  for (const o of [points, lines]) {
+    if (o) {
+      vehicleRoot.remove(o);
+      o.geometry.dispose();
+      (o.material as THREE.Material).dispose();
+    }
+  }
+  points = lines = undefined;
+  visibleNodes = [];
+  visibleBeams = [];
+  if (!wf) return;
+
+  const partHidden = wf.partPaths.map(isHidden);
+  const color = (part: number, base: THREE.Color): THREE.Color => {
+    if (selectedPart !== undefined && wf.partPaths[part] === selectedPart) return SELECT_COLOR;
+    return colorByPart.checked ? partColors[part]! : base;
+  };
+
+  if (showNodes.checked) {
+    const pos: number[] = [];
+    const col: number[] = [];
+    for (let i = 0; i < wf.nodeIds.length; i++) {
+      if (partHidden[wf.nodePart[i]!]) continue;
+      visibleNodes.push(i);
+      pos.push(wf.nodePos[3 * i]!, wf.nodePos[3 * i + 1]!, wf.nodePos[3 * i + 2]!);
+      const c = color(wf.nodePart[i]!, NODE_COLOR);
+      col.push(c.r, c.g, c.b);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    points = new THREE.Points(g, new THREE.PointsMaterial({ size: 6, sizeAttenuation: false, vertexColors: true }));
+    vehicleRoot.add(points);
+  }
+
+  if (showBeams.checked) {
+    const pos: number[] = [];
+    const col: number[] = [];
+    for (let i = 0; i < wf.beamA.length; i++) {
+      if (partHidden[wf.beamPart[i]!]) continue;
+      const a = wf.beamA[i]!;
+      const b = wf.beamB[i]!;
+      visibleBeams.push(i);
+      pos.push(wf.nodePos[3 * a]!, wf.nodePos[3 * a + 1]!, wf.nodePos[3 * a + 2]!);
+      pos.push(wf.nodePos[3 * b]!, wf.nodePos[3 * b + 1]!, wf.nodePos[3 * b + 2]!);
+      const c = color(wf.beamPart[i]!, BEAM_COLOR);
+      col.push(c.r, c.g, c.b, c.r, c.g, c.b);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    lines = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.55 }));
+    vehicleRoot.add(lines);
+  }
+}
+
+function fitCamera(): void {
+  const wf = data?.wireframe;
+  if (!wf || wf.nodeIds.length === 0) return;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(wf.nodePos, 3));
+  g.computeBoundingBox();
+  const box = g.boundingBox!.clone().applyMatrix4(vehicleRoot.matrixWorld);
+  g.dispose();
+  const center = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
+  modelSize = Math.max(size.x, size.y, size.z, 0.1);
+  grid.position.y = box.min.y;
+  controls.target.copy(center);
+  // front-three-quarter view (BeamNG front is -Y, which maps to +Z here)
+  camera.position.copy(center).add(new THREE.Vector3(1, 0.6, 1.2).normalize().multiplyScalar(modelSize * 1.4));
+  camera.near = modelSize / 1000;
+  camera.far = modelSize * 100;
+  camera.updateProjectionMatrix();
+}
+
+// ---------------------------------------------------------------- picking
+const raycaster = new THREE.Raycaster();
+const mouse = new THREE.Vector2();
+
+type Hit = { kind: 'node'; i: number } | { kind: 'beam'; i: number };
+
+function pick(ev: MouseEvent): Hit | undefined {
+  const rect = canvas.getBoundingClientRect();
+  mouse.set(((ev.clientX - rect.left) / rect.width) * 2 - 1, -((ev.clientY - rect.top) / rect.height) * 2 + 1);
+  raycaster.setFromCamera(mouse, camera);
+  // thresholds in world units, scaled with distance to the target so picking feels constant on screen
+  const dist = camera.position.distanceTo(controls.target);
+  raycaster.params.Points = { threshold: dist * 0.008 };
+  raycaster.params.Line = { threshold: dist * 0.004 };
+  if (points) {
+    const h = raycaster.intersectObject(points)[0];
+    if (h?.index !== undefined) return { kind: 'node', i: visibleNodes[h.index]! };
+  }
+  if (lines) {
+    const h = raycaster.intersectObject(lines)[0];
+    if (h?.index !== undefined) return { kind: 'beam', i: visibleBeams[Math.floor(h.index / 2)]! };
+  }
+  return undefined;
+}
+
+function describe(hit: Hit): { text: string; src?: SrcRef; part: string } {
+  const wf = data!.wireframe!;
+  if (hit.kind === 'node') {
+    const p = wf.nodePos.slice(3 * hit.i, 3 * hit.i + 3).map((v) => v.toFixed(3));
+    const part = wf.partPaths[wf.nodePart[hit.i]!]!;
+    return { text: `node ${wf.nodeIds[hit.i]}  (${p.join(', ')})\n${part}`, src: wf.srcs[wf.nodeSrc[hit.i]!], part };
+  }
+  const part = wf.partPaths[wf.beamPart[hit.i]!]!;
+  return {
+    text: `beam ${wf.nodeIds[wf.beamA[hit.i]!]} – ${wf.nodeIds[wf.beamB[hit.i]!]}\n${part}`,
+    src: wf.srcs[wf.beamSrc[hit.i]!],
+    part,
+  };
+}
+
+let downAt: { x: number; y: number } | undefined;
+canvas.addEventListener('pointerdown', (ev) => (downAt = { x: ev.clientX, y: ev.clientY }));
+canvas.addEventListener('pointerup', (ev) => {
+  if (!downAt || Math.hypot(ev.clientX - downAt.x, ev.clientY - downAt.y) > 4) return; // it was a drag
+  const hit = data?.wireframe ? pick(ev) : undefined;
+  if (!hit) {
+    select(undefined);
+    return;
+  }
+  const d = describe(hit);
+  select(d.part);
+  if (d.src) send({ type: 'reveal', src: d.src });
+});
+
+let hoverQueued = false;
+canvas.addEventListener('pointermove', (ev) => {
+  if (hoverQueued || !data?.wireframe) return;
+  hoverQueued = true;
+  requestAnimationFrame(() => {
+    hoverQueued = false;
+    const hit = ev.buttons ? undefined : pick(ev);
+    if (!hit) {
+      hover.style.display = 'none';
+      return;
+    }
+    hover.textContent = describe(hit).text;
+    hover.style.display = 'block';
+    hover.style.left = `${ev.clientX + 12}px`;
+    hover.style.top = `${ev.clientY + 12}px`;
+  });
+});
+canvas.addEventListener('pointerleave', () => (hover.style.display = 'none'));
+
+function select(part: string | undefined): void {
+  selectedPart = part;
+  rebuildGeometry();
+  renderSide();
+}
+
+// ---------------------------------------------------------------- side panel
+for (const b of document.querySelectorAll<HTMLButtonElement>('#tabs button')) {
+  b.addEventListener('click', () => {
+    activeTab = b.dataset.tab as 'parts' | 'problems';
+    for (const o of document.querySelectorAll('#tabs button')) o.classList.toggle('active', o === b);
+    renderSide();
+  });
+}
+
+const collapsed = new Set<string>();
+
+function el(tag: string, cls?: string, text?: string): HTMLElement {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function renderTree(node: TreeNode, depth: number, counts: Map<string, number>, partIndex: Map<string, number>, out: HTMLElement): void {
+  const row = el('div', 'row');
+  row.style.paddingLeft = `${6 + depth * 12}px`;
+  if (node.partPath && node.partPath === selectedPart) row.classList.add('sel');
+
+  const twisty = el('span', 'twisty', node.children.length ? (collapsed.has(node.path) ? '▸' : '▾') : '');
+  twisty.addEventListener('click', () => {
+    if (collapsed.has(node.path)) collapsed.delete(node.path);
+    else collapsed.add(node.path);
+    renderSide();
+  });
+  row.append(twisty);
+
+  const vis = document.createElement('input');
+  vis.type = 'checkbox';
+  vis.checked = !hidden.has(node.path);
+  vis.title = 'Show/hide this slot and everything under it';
+  vis.addEventListener('change', () => {
+    if (vis.checked) hidden.delete(node.path);
+    else hidden.add(node.path);
+    rebuildGeometry();
+  });
+  row.append(vis);
+
+  const pi = partIndex.get(node.partPath);
+  const sw = el('span', 'swatch');
+  sw.style.background = pi !== undefined ? `#${partColors[pi]!.getHexString()}` : 'transparent';
+  row.append(sw);
+
+  if (depth > 0) {
+    const slot = el('span', 'slot', `${node.id}:`);
+    slot.title = node.description ? `${node.description} (click: slot definition)` : 'click: slot definition';
+    if (node.slotSrc) slot.addEventListener('click', () => send({ type: 'reveal', src: node.slotSrc! }));
+    row.append(slot);
+  }
+  if (node.chosenPartName) {
+    const part = el('span', 'part', node.chosenPartName);
+    part.title = 'Click: select + open part definition';
+    part.addEventListener('click', () => {
+      select(node.partPath);
+      if (node.partSrc) send({ type: 'reveal', src: node.partSrc });
+    });
+    row.append(part);
+    const n = counts.get(node.partPath);
+    const tag = node.decisionMethod === 'default' ? 'default' : node.decisionMethod === 'user' ? '' : node.decisionMethod;
+    row.append(el('span', 'tag', [n ? `${n} nodes` : '', tag].filter(Boolean).join(' · ')));
+  } else {
+    row.append(el('span', 'empty', node.decisionMethod === 'missing' ? 'missing part' : 'empty'));
+  }
+  out.append(row);
+
+  if (!collapsed.has(node.path)) {
+    for (const c of node.children) renderTree(c, depth + 1, counts, partIndex, out);
+  }
+}
+
+function renderProblems(diags: DiagnosticMsg[], out: HTMLElement): void {
+  const list = diags.filter((d) => d.severity !== 'info');
+  if (!list.length) {
+    out.append(el('div', 'muted', 'No problems found.'));
+    return;
+  }
+  for (const d of list) {
+    const row = el('div', 'diag');
+    row.append(el('span', `sev-${d.severity}`, d.severity === 'error' ? '✖ ' : '⚠ '));
+    row.append(document.createTextNode(d.message));
+    if (d.src) {
+      row.append(el('div', 'tag', `${d.src.vpath}:${d.src.line + 1}`));
+      row.addEventListener('click', () => send({ type: 'reveal', src: d.src! }));
+    }
+    out.append(row);
+  }
+}
+
+function renderSide(): void {
+  tabbody.replaceChildren();
+  if (!data) {
+    tabbody.append(el('div', 'muted', 'Loading…'));
+    return;
+  }
+  const problems = data.diagnostics.filter((d) => d.severity !== 'info').length;
+  document.querySelector('#tabs button[data-tab="problems"]')!.textContent = problems ? `Problems (${problems})` : 'Problems';
+  if (activeTab === 'problems') {
+    renderProblems(data.diagnostics, tabbody);
+    return;
+  }
+  if (!data.tree) {
+    tabbody.append(el('div', 'muted', 'No slot tree (see Problems).'));
+    return;
+  }
+  const wf = data.wireframe;
+  const counts = new Map<string, number>();
+  const partIndex = new Map<string, number>();
+  if (wf) {
+    wf.partPaths.forEach((p, i) => partIndex.set(p, i));
+    for (const p of wf.nodePart) counts.set(wf.partPaths[p]!, (counts.get(wf.partPaths[p]!) ?? 0) + 1);
+  }
+  renderTree(data.tree, 0, counts, partIndex, tabbody);
+}
+
+function renderHud(): void {
+  const lines: string[] = [];
+  if (summary) {
+    lines.push(`${summary.model}  ·  ${summary.config ?? '(slot defaults)'}`);
+    lines.push(`sources: ${summary.sources.join(', ')}`);
+  }
+  if (data?.wireframe) {
+    lines.push(`${data.wireframe.nodeIds.length} nodes · ${data.wireframe.beamA.length} beams · ${data.wireframe.partPaths.length} parts with nodes`);
+  }
+  if (data) {
+    const t = data.timings;
+    lines.push(`load: ${Object.entries(t).map(([k, v]) => `${k} ${v}ms`).join(', ')}`);
+  } else lines.push('resolving…');
+  hud.textContent = lines.join('\n');
+}
+
+for (const cb of [showNodes, showBeams, colorByPart]) cb.addEventListener('change', rebuildGeometry);
+
+// ---------------------------------------------------------------- messages
 window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
   const m = ev.data;
   switch (m.type) {
-    case 'vehicle/show': {
-      const v = m.vehicle;
-      hud.textContent = [
-        `model:   ${v.model}`,
-        `config:  ${v.config ?? '(defaults)'}`,
-        `jbeam:   ${v.jbeamCount} files, ${v.configCount} configs`,
-        `sources: ${v.sources.join(', ')}`,
-        ...(v.index ?? []).map(
-          (n) =>
-            `index:   ${n.namespace}  ${n.parts} parts / ${n.files} files` +
-            `${n.rejected ? `, ${n.rejected} rejected` : ''}, ${n.errors} errors, ${n.warnings} warnings` +
-            `  (${n.millis} ms${n.cacheHits ? `, ${n.cacheHits} cached` : ''})`,
-        ),
-      ].join('\n');
+    case 'vehicle/show':
+      summary = m.vehicle;
+      renderHud();
       break;
-    }
+    case 'vehicle/loaded':
+      data = m.data;
+      partColors.length = 0;
+      for (let i = 0; i < (data.wireframe?.partPaths.length ?? 0); i++) partColors.push(partColor(i));
+      vehicleRoot.updateMatrixWorld(true);
+      rebuildGeometry();
+      fitCamera();
+      renderSide();
+      renderHud();
+      break;
+    case 'vehicle/error':
+      hud.textContent = `Error: ${m.message}`;
+      tabbody.replaceChildren(el('div', 'muted', m.message));
+      break;
   }
 });
 

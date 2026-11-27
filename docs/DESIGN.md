@@ -84,6 +84,24 @@ Non-goals for now:
 
 **Optimisation over the game.** The index records each part's **byte span** in its file. Resolving then fully parses only the parts that were chosen, not every part in common.
 
+**Resolution as built (M2) [verified, ported from `slotSystem.lua`, `variables.lua`, `tableSchema.lua`, `utils.lua`, `loader.lua`]:**
+- **Pipeline order:** `findParts` → `getAllVariables` → `processComponents` (pre-order journal) → `processParts` → `unifyPartJournal` (post-order) → `tableSchema` → `nodeBeam`.
+- **Slots:** `slots` (v1) are converted to slots2 (`name = type`, `allowTypes = [type]`).
+  - The game iterates slot rows with Lua `ipairs`, so rows after a modifier dict or a disabled row are silently dropped. We copy that and warn.
+- **`.pc` lookup:** `parts[slotId]`, then `parts[slotPath]`. `"none"` or `""` leaves the slot empty. `partsTree` (nested `children`) is also supported.
+  - If the chosen part has the wrong slot type, or is missing, the slot falls back to its default.
+- **slotOptions:** every key of a slot row except name/type/allowTypes/denyTypes/default/description/maxRecursion. They accumulate down the tree; `coreSlot` and `variables` are removed once a part is chosen.
+- **unifyParts:** puts `{...slotOptions, partOrigin, partPath}` before a child's rows and a `""` reset after them. That's how `nodeOffset` reaches node rows and how each row knows its part.
+- **Variables:**
+  - All declared variables are global (`.pc vars` override defaults; values are clamped).
+  - Slot `variables` add per-subtree scope.
+  - A missing variable becomes nil, which cuts a table row short (Lua ipairs).
+- **`$components`:** dicts merged from all parts into the root and readable in expressions (`$components.x`). `$>>` redirects are not supported yet.
+- **Expressions:** Lua 5.1 with math.* flattened (`floor`, not `math.floor`), plus round/clamp/case/… We interpret them ourselves (`expression.ts`); there is no eval.
+- **Node ops:** `nodeRotate##`/`nodeOffset##`/`nodeMove##` run in index order. `nodeOffset.x` is mirrored by `sign(posX)`, so centre nodes get no X offset. BeamNG's `vec:setRotate(q)` rotates by the **conjugate** of q; ported as is.
+- **Vanilla data has dangling beams.** For example, `etk800_body_sedan` has beams to node `f11`, which is commented out. The game drops these with a warning, and so do we.
+- **Measured:** the ETK800 patrol config resolves in ~200 ms after indexing (597 nodes, 4,198 beams, 165 slots).
+
 **Index rules as built (M1):**
 - The game ignores parts without a valid `slotType`. We do the same and add a diagnostic.
 - A file with a syntax error loses all its parts. We list them under `rejected` (shown, never used).
@@ -259,14 +277,14 @@ There are two runtimes.
 ## 7. Milestones (each one is committed and shown to the user)
 - **M0 ✅. Skeleton.** Extension scaffold, build, a webview with a spinning three.js test cube, settings, and a `VirtualFS` that lists game vehicles from the zips. *Done when:* `F5`, then "Pick vehicle", lists the models.
 - **M1 ✅. Parse and index.** `LaxJsonParser` with source maps, `SkimScanner` and `PartIndex` with a disk cache. *Done when:* every jbeam in `common.zip` and `etk800.zip` parses, and the duplicates/errors report matches the game log behaviour.
-- **M2. Resolve and wireframe.** `PcFile`, `SlotResolver`, `VariableScope`, `ExpressionEvaluator`, `TableReader`, and the nodes+beams part of `Assembler`. The webview shows the node cloud, beam lines and part tree, and clicking jumps to source. *Done when:* `854_politi_patrol_A.pc` renders the whole ETK800 node/beam structure, mod parts included.
+- **M2 ✅. Resolve and wireframe.** `PcFile`, `SlotResolver`, `VariableScope`, `ExpressionEvaluator`, `TableReader`, and the nodes+beams part of `Assembler`. The webview shows the node cloud, beam lines and part tree, and clicking jumps to source. *Done when:* `854_politi_patrol_A.pc` renders the whole ETK800 node/beam structure, mod parts included.
 - **M3. Flexbodies and textures.** `CdaeLoader` (after summarising the spec), `MeshIndex`, `MaterialIndex`, `DdsParser` plus BC decode/upload, unlit `full` mode. *Done when:* the patrol ETK800 shows with its body textures, including mod skin materials.
 - **M4. Props and layer views.** `PropInst` placement, light gizmos, the per-layer shader modes and the UV checker.
 - **M5. Paints, DAE fallback and live reload.** `.pc` paints, `DaeLoader` for mod meshes, file watchers with incremental updates, and a diagnostics panel.
 - Later: wheels (generated geometry), triangles, a `func` slider for props, maybe an integration with the prop hijacker, and editing.
 
 ## 8. Open questions and risks
-1. `.pc` `parts` keys: flat slot id or slot path? Read `slotSystem.lua:253` onward (`getChildNodeForSlotId`) and copy it exactly.
+1. ~~`.pc` `parts` keys~~: resolved. Slot id first, then slot path, plus `partsTree` (see §2.3).
 2. The cdae spec details (compression field, vertex layout, multiple LODs). Fetch go.beamng.com/shapeMessagepackFileformat.
 3. Mesh lookup when two files define the same object name: which one wins?
 4. Whether props really are modelled in place (section 2.6).
