@@ -1,0 +1,64 @@
+{
+  "name": "beamng-jbeam-viewer",
+  "displayName": "BeamNG JBeam Viewer",
+  "description": "Render full BeamNG vehicles (nodes, beams, flexbodies, props) from parts configs, with textures.",
+  "version": "0.0.1",
+  "publisher": "local",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": ["Visualization", "Other"],
+  "main": "./dist/extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "commands": [
+      {
+        "command": "beamngViewer.pickVehicle",
+        "title": "Pick Vehicle",
+        "category": "BeamNG Viewer"
+      },
+      {
+        "command": "beamngViewer.showSources",
+        "title": "Show Loaded Sources",
+        "category": "BeamNG Viewer"
+      }
+    ],
+    "configuration": {
+      "title": "BeamNG Viewer",
+      "properties": {
+        "beamngViewer.gamePath": {
+          "type": "string",
+          "default": "",
+          "description": "BeamNG.drive install folder (contains content/vehicles). Empty = try common Steam locations."
+        },
+        "beamngViewer.extraMods": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Extra mod folders or .zip files to layer on top of the game (below the workspace)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "three": "0.187.0",
+    "yauzl": "3.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "20.14.15",
+    "@types/three": "0.187.0",
+    "@types/vscode": "1.90.0",
+    "@types/yauzl": "2.10.3",
+    "esbuild": "0.28.2",
+    "typescript": "5.6.3",
+    "vitest": "1.6.1"
+  }
+}

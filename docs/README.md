@@ -1,0 +1,18 @@
+# Docs
+
+Start here, whether you are a human or an agent.
+
+| Doc | What it's for |
+|---|---|
+| [status.md](status.md) | **What works right now and what's next.** Read first. |
+| [getting-started.md](getting-started.md) | Install, build, run, test. |
+| [code-map.md](code-map.md) | Where each piece of code lives and what it does. |
+| [DESIGN.md](DESIGN.md) | The full design: the BeamNG domain primer, architecture, milestones and open questions. |
+
+## Keeping docs current (rule)
+
+Any change that alters behaviour, structure or plans updates the docs **in the same commit**:
+- Finished or started something: update `status.md`.
+- Added, moved or renamed a module: update `code-map.md`.
+- Changed setup, commands or settings: update `getting-started.md`.
+- Learned or verified a BeamNG fact, or changed the plan: update `DESIGN.md`, and flip `[assumed]` to `[verified]` where that applies.

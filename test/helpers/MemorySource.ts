@@ -1,0 +1,37 @@
+import type { IFileSource, SourceKind } from '../../src/vfs/types';
+import { normalizeVPath, vkey } from '../../src/vfs/vpath';
+
+/** In-memory IFileSource for unit tests. */
+export class MemorySource implements IFileSource {
+  readonly id: string;
+  private files = new Map<string, { vpath: string; data: Buffer }>();
+
+  constructor(
+    readonly label: string,
+    readonly kind: SourceKind,
+    readonly priority: number,
+    files: Record<string, string>,
+  ) {
+    this.id = `mem:${label}`;
+    for (const [p, c] of Object.entries(files)) {
+      const vpath = normalizeVPath(p);
+      this.files.set(vkey(vpath), { vpath, data: Buffer.from(c) });
+    }
+  }
+
+  get fileCount() {
+    return this.files.size;
+  }
+  list(prefixKey: string) {
+    return [...this.files.entries()].filter(([k]) => k.startsWith(prefixKey)).map(([, f]) => f.vpath);
+  }
+  has(vpath: string) {
+    return this.files.has(vkey(vpath));
+  }
+  async read(vpath: string) {
+    const f = this.files.get(vkey(vpath));
+    if (!f) throw new Error(`missing ${vpath}`);
+    return f.data;
+  }
+  dispose() {}
+}
