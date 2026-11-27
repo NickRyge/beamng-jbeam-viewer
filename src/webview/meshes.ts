@@ -228,7 +228,8 @@ export class MeshLayer {
       color.set(color.x * p[0], color.y * p[1], color.z * p[2], color.w);
     }
     if (def?.opacityFactor !== undefined) color.w *= def.opacityFactor;
-    const transparent = !!def && (def.translucent || color.w < 0.999);
+    // only materials that actually blend are transparent (see MaterialIndex.translucent)
+    const transparent = !!def?.translucent;
     const decal = !!def?.decal;
     return new THREE.ShaderMaterial({
       vertexShader: VERT,
@@ -243,7 +244,8 @@ export class MeshLayer {
         opaque: { value: transparent ? 0 : 1 },
       },
       transparent,
-      depthWrite: !transparent,
+      // blended materials don't write depth (unless translucentZWrite), opaque ones always do
+      depthWrite: !transparent || !!def?.zWrite,
       // decals sit exactly on other surfaces; pull them forward instead of z-fighting
       polygonOffset: decal,
       polygonOffsetFactor: decal ? -1 : 0,
@@ -364,6 +366,13 @@ export class MeshLayer {
       obj.add(o);
       this.overlays.push(o);
     }
+  }
+
+  /** Render flags per material slot (for tests). */
+  materialFlags(): Record<string, { transparent: boolean; depthWrite: boolean }> {
+    const out: Record<string, { transparent: boolean; depthWrite: boolean }> = {};
+    for (const [slot, m] of this.materials) out[slot] = { transparent: m.transparent, depthWrite: m.depthWrite };
+    return out;
   }
 
   pickables(): THREE.Object3D[] {

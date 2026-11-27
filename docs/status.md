@@ -51,6 +51,13 @@ _Last updated: 2026-11-27_
 - *"Missing" mesh:* all of the mod's meshes resolve and have geometry (`test/integration/modmesh.probe.test.ts`). The spotlight's lamp parts were inside the roof because of the orientation bug above. If another mesh is still missing, ask the user which one.
 - Fixture e2e made deterministic (awaits texture replies and rendered frames instead of a fixed sleep).
 
+**User feedback round 4 (2026-11-27)**
+- *Meshes partly vanishing at certain angles ("like bad culling"):*
+  - Cause: BeamNG flags 200+ opaque materials `translucent: true` with `translucentBlendOp: "None"`, including the ETK800 body and light housings. These were drawn as blended without depth writes, so three.js's centre-sorted transparent pass let meshes behind paint over meshes in front, depending on the view.
+  - Now only real blending counts as transparent, and `translucentZWrite` is honoured.
+  - Tests: `test/material.test.ts` (flag rules); the fixture e2e asserts the render flags per material.
+- *Spotlight angled weirdly:* the prop hijacker (`intelligent_lights_live/.../controller/test.lua` → `obj:propUpdate`) only adds rotation on top of the jbeam pose (0 at rest), so the rest pose was our bug. The relocated-prop formula is corrected (DESIGN §2.6) and the stand is now upright (`test-output/etk800-spotlight-*.png`).
+
 ## Known gaps / notes
 - Generated wheel/tire *nodes* are not built (pressureWheels geometry), only their flexbodies.
 - `baseRotationGlobal` orientation is an assumption (no vanilla ground truth yet).

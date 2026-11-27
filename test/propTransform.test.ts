@@ -20,6 +20,13 @@ describe('relocated prop rotation (derived from vanilla steering wheels)', () =>
     expect(spoke[0] * -0.01 + spoke[1] * 0.34 + spoke[2] * -0.94).toBeGreaterThan(0.999);
   });
 
+  it('stands the police spotlight upright (frame Y vertical, baseRotation {0,-177.109,-45})', () => {
+    // real ref nodes polSpot3low, polSpot2l, polSpot3 from the patrol ETK800
+    const S = relocatedPropRotation([0, 0.075, 1.385], [0.07, 0.005, 1.38], [0, 0.075, 1.55], { x: 0, y: -177.109, z: -45 });
+    const stand = apply3(S, [0, 0, -1]); // the stand mesh hangs below its origin
+    expect(stand[2]).toBeGreaterThan(0.998);
+  });
+
   it('is a proper rotation (no mirroring)', () => {
     const m = new THREE.Matrix3().fromArray(toColumnMajor(M));
     expect(m.determinant()).toBeCloseTo(1, 6);

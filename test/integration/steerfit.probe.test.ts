@@ -139,6 +139,17 @@ describe.skipIf(!GAME)('steering wheel orientation fit', () => {
           );
         }
       }
+      // hypothesis 2: M = F_R · Rx(-90) · Rx(-bx)·Rz(-bz)·Ry(by)  (axis swap frame-side, Euler in mesh axes)
+      {
+        const Z = norm(cross(X, Yr));
+        const F = cols(X, cross(Z, X), Z);
+        const M = mul(mul(mul(F, rot('X', -90)), mul(rot('X', 5), rot('Z', -180))), rot('Y', 0));
+        for (const c of commons) {
+          const d = apply(M, c.f.dish);
+          const s = apply(M, c.f.spoke);
+          console.log(`HYP2 ${c.name}: dish dot ${dot(d, target.dish).toFixed(4)}, spoke dot ${dot(s, target.spoke).toFixed(4)}`);
+        }
+      }
       res.sort((a, b2) => a.e - b2.e);
       console.log('best (0 = perfect, 4 = opposite):');
       for (const x of res.slice(0, 12)) console.log(`  ${x.e.toFixed(3)}  ${x.label}`);

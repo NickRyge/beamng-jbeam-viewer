@@ -137,7 +137,10 @@ export interface MaterialMsg {
   emissiveFactor?: [number, number, number];
   alphaTest: boolean;
   alphaRef: number;
+  /** Blended (translucent with a blend op other than "None"). */
   translucent: boolean;
+  /** translucentZWrite */
+  zWrite: boolean;
   doubleSided: boolean;
   usesPaint: boolean;
   /** Tagged "decal": drawn on top of coplanar surfaces (polygon offset). */

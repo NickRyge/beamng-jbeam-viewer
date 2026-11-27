@@ -42,7 +42,14 @@ export interface MaterialDef {
   emissiveFactor?: [number, number, number];
   alphaTest: boolean;
   alphaRef: number;
+  /**
+   * Effectively blended. BeamNG flags many opaque materials `translucent` with
+   * `translucentBlendOp: "None"` (the ETK800 body, light housings: 200+ in etk800+common). That means
+   * no blending, so they are opaque here. Only a blend op (PreMulAlpha, LerpAlpha, …, default LerpAlpha) blends.
+   */
   translucent: boolean;
+  /** translucentZWrite: blended but still writes depth. */
+  zWrite: boolean;
   doubleSided: boolean;
   /** Colour comes from the vehicle paint (instanceDiffuse / colour palette). */
   usesPaint: boolean;
@@ -122,7 +129,8 @@ function parseMaterial(vfs: VirtualFS, key: string, raw: Record<string, unknown>
     emissiveFactor: emissive ? [emissive[0], emissive[1], emissive[2]] : undefined,
     alphaTest: raw.alphaTest === true,
     alphaRef: num(raw.alphaRef, 0),
-    translucent: raw.translucent === true,
+    translucent: raw.translucent === true && raw.translucentBlendOp !== 'None',
+    zWrite: raw.translucentZWrite === true,
     doubleSided: raw.doubleSided === true,
     usesPaint: s0.instanceDiffuse === true || raw.instanceDiffuse === true || typeof s0.colorPaletteMap === 'string',
     decal: Object.keys(raw).some((k) => /^materialTag\d+$/.test(k) && raw[k] === 'decal'),

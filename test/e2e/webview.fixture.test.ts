@@ -51,6 +51,8 @@ const MESSAGES: HostToWebview[] = [
       flexbodies: [
         { mesh: 'body', meshKey: 'f.cdae#body', matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], partPath: '/car', materialOverride: [], shownInGame: true },
         { mesh: 'ghost', meshKey: 'f.cdae#body', matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1], partPath: '/car', materialOverride: [['paint', 'glass']], shownInGame: false },
+        { mesh: 'lit', meshKey: 'f.cdae#body', matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1], partPath: '/car', materialOverride: [['paint', 'lightsmat']], shownInGame: true },
+        { mesh: 'zg', meshKey: 'f.cdae#body', matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1], partPath: '/car', materialOverride: [['paint', 'zglass']], shownInGame: true },
         { mesh: 'missing', matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], partPath: '/car', materialOverride: [], shownInGame: true },
       ],
       props: [
@@ -70,8 +72,11 @@ const MESSAGES: HostToWebview[] = [
   {
     type: 'materials',
     materials: {
-      paint: { name: 'paint', maps: { baseColor: '/vehicles/fixture/paint.dds' }, baseColorFactor: [1, 1, 1, 1], alphaTest: false, alphaRef: 0, translucent: false, doubleSided: false, usesPaint: true, decal: false },
-      glass: { name: 'glass', maps: { opacity: '/vehicles/fixture/glass_o.png' }, baseColorFactor: [0.5, 0.6, 0.7, 0.4], alphaTest: false, alphaRef: 0, translucent: true, doubleSided: true, usesPaint: false, decal: true },
+      paint: { name: 'paint', maps: { baseColor: '/vehicles/fixture/paint.dds' }, baseColorFactor: [1, 1, 1, 1], alphaTest: false, alphaRef: 0, translucent: false, zWrite: false, doubleSided: false, usesPaint: true, decal: false },
+      glass: { name: 'glass', maps: { opacity: '/vehicles/fixture/glass_o.png' }, baseColorFactor: [0.5, 0.6, 0.7, 0.4], alphaTest: false, alphaRef: 0, translucent: true, zWrite: false, doubleSided: true, usesPaint: false, decal: true },
+      // BeamNG "translucent" + blendOp None (e.g. the etk800 body): the host reports translucent=false; alpha<1 must NOT make it transparent
+      lightsmat: { name: 'lightsmat', maps: {}, baseColorFactor: [1, 1, 1, 0.5], alphaTest: false, alphaRef: 0, translucent: false, zWrite: false, doubleSided: false, usesPaint: false, decal: false },
+      zglass: { name: 'zglass', maps: {}, baseColorFactor: [0.5, 0.6, 0.7, 0.4], alphaTest: false, alphaRef: 0, translucent: true, zWrite: true, doubleSided: false, usesPaint: false, decal: false },
       unknown_mat: null,
     },
   },
@@ -113,17 +118,17 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(h.problems(), `webview problems (screenshot: ${file})`).toEqual([]);
     expect(s.loaded).toBe(true);
     expect(s.visibleNodes).toBe(4);
-    expect(s.counts).toEqual({ flexbodies: 2, props: 3, lights: 1 });
+    expect(s.counts).toEqual({ flexbodies: 4, props: 3, lights: 1 });
+    // only blending materials are transparent; opaque ones always write depth (else meshes 'vanish' at some angles)
+    expect(s.materials.paint).toEqual({ transparent: false, depthWrite: true });
+    expect(s.materials.lightsmat).toEqual({ transparent: false, depthWrite: true });
+    expect(s.materials.glass).toEqual({ transparent: true, depthWrite: false });
+    expect(s.materials.zglass).toEqual({ transparent: true, depthWrite: true });
     expect(s.treeRows).toBe(2);
     // every pixel of the framebuffer must stay opaque, or the page shows through ("see-through" meshes)
-    const alphas = await h.page.evaluate(() => {
-      const api = (window as unknown as { __beamngViewer: { alphaAt(x: number, y: number): number } }).__beamngViewer;
-      const out: number[] = [];
-      for (let i = 1; i < 20; i++) for (let j = 1; j < 20; j++) out.push(api.alphaAt(i / 20, j / 20));
-      return out;
-    });
+    const alphas = await h.page.evaluate(() => (window as unknown as { __beamngViewer: { alphaGrid(n: number): number[] } }).__beamngViewer.alphaGrid(40));
     expect(alphas.filter((a) => a !== 255).length, 'pixels with alpha < 255').toBe(0);
-  });
+  }, 60_000);
 
   it('toolbar toggles, part visibility, tabs and picking do not throw', async () => {
     for (const id of ['showBeams', 'showHidden', 'colorByPart', 'showProps', 'showLights', 'showMeshes', 'showNodes']) {
@@ -148,5 +153,5 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.page.waitForTimeout(200);
     expect(h.problems()).toEqual([]);
     expect(h.fromWebview.some((m) => m.type === 'reveal')).toBe(true);
-  });
+  }, 60_000);
 });

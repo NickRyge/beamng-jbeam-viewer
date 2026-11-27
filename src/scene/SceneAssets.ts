@@ -146,6 +146,7 @@ export class SceneAssets {
       alphaTest: m.alphaTest,
       alphaRef: m.alphaRef,
       translucent: m.translucent,
+      zWrite: m.zWrite,
       doubleSided: m.doubleSided,
       usesPaint: m.usesPaint,
       decal: m.decal,

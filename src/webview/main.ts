@@ -468,6 +468,7 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
     meshStatus,
     diagnostics: data?.diagnostics.length ?? 0,
     treeRows: document.querySelectorAll('#tabbody .row').length,
+    materials: meshes.materialFlags(),
   }),
   /** Point the camera at a BeamNG-space position from a direction (BeamNG space), at a distance. */
   focus: (p: [number, number, number], from: [number, number, number], dist: number): void => {
@@ -478,6 +479,18 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
     camera.position.copy(target).addScaledVector(dir, dist);
     controls.update();
     updateClipPlanes();
+  },
+  /** Render once, read the whole framebuffer once, return alpha (0-255) on an n×n grid. */
+  alphaGrid: (n: number): number[] => {
+    renderer.render(scene, camera);
+    const gl = renderer.getContext();
+    const w = gl.drawingBufferWidth;
+    const h = gl.drawingBufferHeight;
+    const px = new Uint8Array(w * h * 4);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    const out: number[] = [];
+    for (let i = 1; i < n; i++) for (let j = 1; j < n; j++) out.push(px[(Math.floor((h * j) / n) * w + Math.floor((w * i) / n)) * 4 + 3]!);
+    return out;
   },
   /** Render now and read back the framebuffer alpha (0-255) at a point of the canvas. */
   alphaAt: (fx: number, fy: number): number => {

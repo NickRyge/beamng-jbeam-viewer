@@ -1,18 +1,24 @@
 /**
- * Rest orientation of RELOCATED props (baseTranslation), derived from vanilla data
- * (test/integration/steerfit.probe.test.ts):
+ * Rest orientation of RELOCATED props (baseTranslation), fitted to two independent ground truths:
  *
- * etk800 uses the same ref nodes (f5l, f5r, dsh5) and baseRotation {-5,0,180} for its in-place
- * wheel (modelled in place) and for common wheels steer_01a..05a (modelled flat at the origin,
- * placed with baseTranslation). In game they face the driver identically. This formula reproduces
- * the in-place wheel for all 6 common wheels to within ~2°:
- *
- *   M = F · Rx(-bx) · Rz(-bz) · Ry(+by) · Rx(+90°)
+ *   M = F · Rx(-90°) · Rx(-bx) · Rz(-bz) · Ry(-by)
  *
  * - F = [X, Y⊥, X×Y] (right-handed): X towards idX, Y towards idY (orthogonalised to X).
- * - Rx/Ry/Rz are standard right-handed active rotations. The angle signs follow the docs'
- *   "intrinsic Euler -X -Z +Y". The sign of y is unverified (vanilla data had y = 0).
- * - Rx(90°) is a fixed axis swap: the mesh's +Z (e.g. a wheel's face) points along the frame's Y.
+ * - Rx(-90°) is a fixed axis swap: the mesh's +Z maps onto the frame's +Y. The Euler rotations
+ *   then act in the MESH's axes. So bz is a spin about the mesh's own Z (a yaw when the frame's Y
+ *   is vertical), not about the frame's Z.
+ * - Rx/Ry/Rz are standard right-handed active rotations.
+ *
+ * Evidence:
+ * 1. Vanilla steering wheels (test/integration/steerfit.probe.test.ts). etk800 uses the same ref
+ *    nodes (f5l, f5r, dsh5) and baseRotation {-5,0,180} for its in-place wheel and for the common
+ *    wheels steer_01a..05a (modelled flat at the origin). All 6 land within ~2° of the in-place
+ *    wheel (dish and spokes).
+ * 2. The police spotlight (test/integration/spotfit.probe.test.ts). Its frame's Y is vertical and
+ *    baseRotation is {0, -177.109, -45}. The stand mesh hangs below its origin, yet stands up in
+ *    game. Only this form stands it upright (up·M(-Z) = 0.999). With Ry(-by), the 2.89° short of
+ *    180° cancels the 2.9° slope of the ref nodes, so the author's tuned value only makes sense
+ *    with this sign. The previous form (swap on the mesh side) tilted it ~42°.
  *
  * M applies to the mesh's object-local geometry (its own pivot), not to the modelled placement.
  */
@@ -75,14 +81,14 @@ export function propRotationFrame(ref: Vec3, xp: Vec3, yp: Vec3): M3 {
 /** Rest orientation of a relocated prop (row-major). */
 export function relocatedPropRotation(ref: Vec3, xp: Vec3, yp: Vec3, base: { x: number; y: number; z: number } | undefined): M3 {
   const b = base ?? { x: 0, y: 0, z: 0 };
-  const R = mul3(mul3(rotX(-b.x), rotZ(-b.z)), rotY(b.y));
-  return mul3(mul3(propRotationFrame(ref, xp, yp), R), rotX(90));
+  const R = mul3(mul3(rotX(-b.x), rotZ(-b.z)), rotY(-b.y));
+  return mul3(mul3(propRotationFrame(ref, xp, yp), rotX(-90)), R);
 }
 
 /**
- * baseRotationGlobal (docs: "intrinsic Euler +Y +Z +X", world space). Assumed to use the same
- * fixed Rx(90°) axis swap as the local form. Not yet verified against vanilla data.
+ * baseRotationGlobal (docs: "intrinsic Euler +Y +Z +X", world space): Ry · Rz · Rx, no axis swap.
+ * ASSUMPTION, not verified against vanilla data (no ground truth found yet).
  */
 export function globalPropRotation(g: { x: number; y: number; z: number }): M3 {
-  return mul3(mul3(mul3(rotY(g.y), rotZ(g.z)), rotX(g.x)), rotX(90));
+  return mul3(mul3(rotY(g.y), rotZ(g.z)), rotX(g.x));
 }

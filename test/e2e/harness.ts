@@ -65,6 +65,7 @@ export interface ViewerState {
   meshStatus: string;
   diagnostics: number;
   treeRows: number;
+  materials: Record<string, { transparent: boolean; depthWrite: boolean }>;
 }
 
 export class WebviewHarness {
