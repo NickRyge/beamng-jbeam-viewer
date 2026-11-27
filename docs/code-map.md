@@ -39,12 +39,15 @@ src/
   material/MaterialIndex.ts *.materials.json by mapTo/name; v1.5 + legacy keys; .png->.dds texture resolution
   texture/dds.ts            DDS parser (BC1-5, BC7, RGBA), size cap by dropping top mips
   scene/SceneAssets.ts      Per-view assets: resolve flexbody meshes, stream geometry, glowMap-aware materials, textures
+  scene/runVehicleView.ts   Host pipeline for one view (no vscode import): load -> post all messages; used by
+                            the extension and the e2e tests
   scene/buildWireframe.ts   LoadedVehicle -> compact WireframeMsg + flexbody instances + TreeNode for the webview
   util/pmap.ts              Promise map with a concurrency limit
   protocol/
     messages.ts             Typed host <-> webview messages (PROTOCOL_VERSION)
   viewer/
-    ViewerPanel.ts          Webview panel: HTML/CSP, message queue until 'ready'
+    ViewerPanel.ts          Webview panel: message queue until 'ready', records webview errors (openPanels)
+    html.ts                 The page HTML (pure function; shared with the e2e harness)
     problems.ts             Index diagnostics -> Problems panel (files on disk only)
     reveal.ts               Click-to-source: open file (disk) or beamng-vfs: read-only doc (zip) at the line
   webview/
@@ -66,6 +69,12 @@ test/
   integration/cdae.probe.test.ts   Prints etk800.cdae structure (incl. prop node pivots)
   integration/propfit.probe.test.ts  Evidence that props keep their modelled pose at rest (no frame×baseRotation fit)
   dds.test.ts               Synthetic DDS headers (DXT1, DX10 BC7 sRGB, ATI2, size cap)
+  e2e/harness.ts            Real webview bundle + page HTML in headless Chrome/Edge (playwright-core, no download);
+                            plays host messages, records page/console errors, state(), screenshots
+  e2e/webview.fixture.test.ts   Always-on: synthetic vehicle through every message type and UI path
+  e2e/webview.real.test.ts      runVehicleView on real vehicles -> real webview, textures; screenshots (env-gated)
+  vscode/suite.ts           Runs inside a real VS Code extension host via the extension's exported testApi
+  vscode/run.mjs            npm run test:vscode: downloads/uses VS Code, throwaway profile, opens the mod
 media/icon.svg              Activity Bar icon
 esbuild.mjs                 Builds dist/extension.js and dist/webview.js
 vitest.config.mts           Tests run with --throw-deprecation

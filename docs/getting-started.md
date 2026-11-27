@@ -40,10 +40,19 @@ To use a different mod, edit the last entry of `args` in `.vscode/launch.json`, 
 Layer priority: workspace folder(s) that contain `vehicles/` (100) > `extraMods` (50) > game zips (0).
 
 ## Tests
-```sh
-npm test                       # unit tests (no game needed)
-```
-Tests run with `--throw-deprecation`, so any deprecated Node API use fails the suite.
+There are four layers, from fastest to most real:
+
+| Layer | Command | Needs | Catches |
+|---|---|---|---|
+| Unit | `npm test` | nothing | parser, resolver, expressions, DDS, VFS logic |
+| Webview e2e (fixture) | `npm test` | Chrome or Edge installed | **any crash in the webview code**: the real `dist/webview.js` + real page HTML in headless Chrome, fed every message type; toolbar, tree, tabs, picking, orbit |
+| Integration (real data) | `npm test` + env vars below | game install (+ mod) | the whole host pipeline on real vehicles; webview e2e with real meshes and textures (screenshots in `test-output/`) |
+| VS Code | `npm run test:vscode` | network once (downloads VS Code into `.vscode-test/`) | **extension host crashes**, activation, sidebar, background indexing, opening real vehicles inside actual VS Code, webview errors |
+
+- Tests run with `--throw-deprecation`, so any deprecated Node API use fails the suite.
+- `npm run test:vscode` opens a VS Code window for ~30 s with a throwaway profile and other extensions disabled. `VSCODE_PATH` tests a specific `Code.exe` instead of the downloaded one.
+- The webview reports its own errors: uncaught exceptions and rejected promises go to the "BeamNG Viewer" output channel and show in red in the viewer HUD.
+- Run `npm run test:vscode` before telling the user a UI change works.
 
 Integration tests run only when these env vars are set (PowerShell):
 ```powershell
@@ -54,5 +63,6 @@ npm test
 Never commit game assets (`.dds`, `.dae` and `.cdae` are gitignored).
 
 ## Troubleshooting
+- **The test window closes/crashes right away (extension host "crashed with code 134"):** check whether VS Code is mid-update (`main.log` says "Code is currently being updated", or an update is pending). Close **all** VS Code windows so the update can finish, restart, then press F5. Confirm the extension itself is fine with `npm run test:vscode`, which runs on a clean VS Code.
 - **No "BeamNG Viewer" icon:** you are looking at the original window, not the **[Extension Development Host]** window. Or the build failed: check the Terminal panel in the original window.
 - **Deprecation warnings (e.g. DEP0005) in the debug console:** the test window disables other extensions so they can't cause it. If one still shows, run `npm test`. If tests pass, the warning comes from VS Code itself, not this extension.

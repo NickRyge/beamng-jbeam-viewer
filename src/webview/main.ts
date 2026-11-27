@@ -17,6 +17,20 @@ declare function acquireVsCodeApi(): { postMessage(msg: unknown): void };
 const vscode = acquireVsCodeApi();
 const send = (m: WebviewToHost) => vscode.postMessage(m);
 
+// ---------------------------------------------------------------- error reporting (first, so nothing fails silently)
+const errors: string[] = [];
+function reportError(message: string): void {
+  errors.push(message);
+  send({ type: 'log', level: 'error', message });
+  const h = document.getElementById('hud');
+  if (h) h.textContent = `⚠ Viewer error (see Output → BeamNG Viewer):\n${message.split('\n')[0]}\n\n${h.textContent ?? ''}`;
+}
+window.addEventListener('error', (e) => reportError(`${e.message} @ ${e.filename}:${e.lineno}:${e.colno}\n${(e.error as Error | undefined)?.stack ?? ''}`));
+window.addEventListener('unhandledrejection', (e) => {
+  const r = e.reason as Error | undefined;
+  reportError(`Unhandled promise rejection: ${r?.stack ?? String(e.reason)}`);
+});
+
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const canvas = $<HTMLCanvasElement>('view');
 const hud = $<HTMLDivElement>('hud');
@@ -426,6 +440,7 @@ function renderHud(): void {
     const t = data.timings;
     lines.push(`load: ${Object.entries(t).map(([k, v]) => `${k} ${v}ms`).join(', ')}`);
   } else lines.push('resolving…');
+  if (errors.length) lines.unshift(`⚠ ${errors.length} viewer error(s), see Output → BeamNG Viewer: ${errors[errors.length - 1]!.split('\n')[0]}`);
   hud.textContent = lines.join('\n');
 }
 
@@ -433,7 +448,28 @@ for (const cb of [showNodes, showBeams, colorByPart, showMeshes, showHidden, sho
 
 // ---------------------------------------------------------------- messages
 window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
-  const m = ev.data;
+  try {
+    handleMessage(ev.data);
+  } catch (e) {
+    reportError(`While handling "${ev.data?.type}": ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
+  }
+});
+
+/** Read-only state for automated tests (test/e2e). */
+(window as unknown as { __beamngViewer: unknown }).__beamngViewer = {
+  state: () => ({
+    errors: [...errors],
+    loaded: !!data,
+    visibleNodes: visibleNodes.length,
+    visibleBeams: visibleBeams.length,
+    counts: meshes.counts(),
+    meshStatus,
+    diagnostics: data?.diagnostics.length ?? 0,
+    treeRows: document.querySelectorAll('#tabbody .row').length,
+  }),
+};
+
+function handleMessage(m: HostToWebview): void {
   switch (m.type) {
     case 'vehicle/show':
       summary = m.vehicle;
@@ -470,9 +506,9 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
       renderHud();
       break;
     case 'texture/data':
-      void meshes.onTexture(m.texture);
+      meshes.onTexture(m.texture).catch((e: unknown) => reportError(`Texture ${m.texture.vpath}: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`));
       break;
   }
-});
+}
 
 send({ type: 'ready', version: PROTOCOL_VERSION });

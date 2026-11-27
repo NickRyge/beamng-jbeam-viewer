@@ -31,6 +31,17 @@ _Last updated: 2026-11-27_
 - *Tires missing:* tire flexbodies bind to nodes that `pressureWheels` generates at load. Their groups are now recognised, so the 4 tires draw.
 - *No props:* props are implemented. Patrol ETK800: 25 prop meshes (steering wheel, needles, pedals, shifter, sun visors, police spotlight parts) and 33 light props as coloured markers. New toolbar toggles: Flexbodies / Props / Lights.
 
+**User feedback round 2: "crashes on load" (2026-11-27)**
+- Cause: the **extension host** aborted (exit code 134) ~1 s after the test window started, before any extension log was written (`%APPDATA%/Code/logs/.../main.log`).
+  - At the same time, the user's VS Code install was mid-update: the updater lock was held ("Code is currently being updated"), and the installed Code.exe refused to start.
+  - The same build passes in a clean VS Code (`npm run test:vscode`) and in the browser e2e tests. So the crash is environmental.
+  - Fix for the user: close all VS Code windows so the update completes, then F5.
+- Added test layers so crashes surface in tests, not in the user's window (see getting-started.md "Tests"):
+  - Browser e2e of the real webview bundle: fixture data always, real vehicles with textures when env-gated.
+  - A VS Code integration test that activates the extension, runs the sidebar + background indexing, and opens the patrol ETK800 and the vivace.
+  - The webview now reports its own uncaught errors to the output channel and the HUD.
+- Refactor: the host pipeline moved to `scene/runVehicleView.ts` and the page HTML to `viewer/html.ts` (both vscode-free and testable).
+
 ## Known gaps / notes
 - Generated wheel/tire *nodes* are not built (pressureWheels geometry), only their flexbodies.
 - Relocated props (`baseTranslation*`) keep their modelled orientation. This is an assumption; check it against the in-game spotlight.

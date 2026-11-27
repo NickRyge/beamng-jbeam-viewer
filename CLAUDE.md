@@ -8,4 +8,6 @@
 - Prefer `.cdae` meshes over `.dae`.
 - The game's Lua in `<game>/lua/common/jbeam/` is the source of truth for loader behaviour.
 - Never commit game assets.
-- Before committing: `npm run typecheck && npm run build && npm test`.
+- Before committing: `npm run typecheck && npm run build && npm test`. Set `BEAMNG_GAME_PATH` / `BEAMNG_MOD_PATH` so the real-data and e2e tests run. For UI/extension changes, also run `npm run test:vscode`, which runs inside a real VS Code.
+- Every new webview message type or UI path gets covered in `test/e2e/webview.fixture.test.ts`.
+- If the user reports a crash, check VS Code's logs first (`%APPDATA%/Code/logs/<latest>/main.log`, `window*/exthost/`), then reproduce with the e2e or VS Code tests before guessing.

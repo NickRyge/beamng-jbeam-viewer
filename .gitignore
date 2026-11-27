@@ -7,3 +7,6 @@ out/
 *.dds
 *.cdae
 *.dae
+
+test-output/
+dist-test/

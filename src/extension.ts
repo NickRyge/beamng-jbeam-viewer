@@ -17,8 +17,9 @@ import { JsonFileCache, type KeyedCache } from './jbeam/index/SkimCache';
 import { MeshIndex, MESH_CACHE_VERSION } from './mesh/MeshIndex';
 import { MaterialIndex } from './material/MaterialIndex';
 import { SceneAssets } from './scene/SceneAssets';
+import { runVehicleView } from './scene/runVehicleView';
 import type { DiagnosticMsg, MaterialMsg } from './protocol/messages';
-import { ViewerPanel } from './viewer/ViewerPanel';
+import { openPanels, ViewerPanel } from './viewer/ViewerPanel';
 
 interface Mounted extends MountResult {
   catalog: VehicleEntry[];
@@ -44,7 +45,9 @@ async function openShapeCache(): Promise<LooseDirSource | undefined> {
   }
 }
 
-let log: vscode.OutputChannel;
+/** Output channel wrapper (also records lines for tests). */
+export type Log = { appendLine(line: string): void; show(preserveFocus?: boolean): void };
+let log: Log;
 let problems: IndexProblems;
 let tree: VehiclesTree;
 let skimCache: Promise<SkimCache>;
@@ -166,53 +169,7 @@ async function openViewer(context: vscode.ExtensionContext, model: string, confi
           sources: v.sources,
           index: index.map(summarize),
         });
-        let pc: VehicleConfig = {};
-        if (config) {
-          const parsed = parsePc((await m.vfs.read(config)).toString('utf8'));
-          for (const e of parsed.errors) log.appendLine(`WARN ${config}: ${e}`);
-          pc = parsed.config;
-        }
-        const loaded = await loadVehicle(m.index, v.model, pc);
-        const counts = loaded.assembled ? `${loaded.assembled.nodes.size} nodes, ${loaded.assembled.beams.length} beams` : 'nothing assembled';
-        log.appendLine(`Loaded ${v.model} ${config ?? '(defaults)'}: ${counts} ${JSON.stringify(loaded.timings)}`);
-        for (const d of loaded.diagnostics.list) {
-          if (d.severity === 'info') continue;
-          log.appendLine(`  ${d.severity.toUpperCase()} ${d.message}${d.src ? ` @ ${d.src.vpath}:${d.src.line + 1}` : ''}`);
-        }
-        // flexbody meshes: resolve names, send the vehicle, then stream geometry + materials
-        const flexbodies = loaded.assembled?.flexbodies ?? [];
-        const prepDiags = await assets.prepare(v.model);
-        if (loaded.assembled) assets.setGlowMap(loaded.assembled.glowMap);
-        const props = loaded.assembled?.props ?? [];
-        const resolved = assets.resolveFlexbodies(flexbodies);
-        const resolvedProps = assets.resolveFlexbodies(props);
-        for (const [k, r] of resolvedProps.refs) resolved.refs.set(k, r);
-        panel.loaded(
-          buildVehicleMessage(loaded, {
-            meshKeys: resolved.keys,
-            propMeshKeys: resolvedProps.keys,
-            paints: pc.paints,
-            extraDiagnostics: [...prepDiags, ...resolved.diagnostics, ...resolvedProps.diagnostics],
-          }),
-        );
-
-        const t0 = Date.now();
-        const diags: DiagnosticMsg[] = [];
-        const slots = await assets.loadMeshes(resolved.refs, (mesh) => panel.post({ type: 'mesh/data', mesh }), diags);
-        for (const fb of [...flexbodies, ...props]) for (const [, to] of fb.materialOverride) slots.add(to);
-        const materials: Record<string, MaterialMsg | null> = {};
-        for (const s of slots) materials[s] = assets.material(s);
-        panel.post({ type: 'materials', materials });
-        diags.push(...assets.materialDiagnostics(slots));
-        const millis = Date.now() - t0;
-        panel.post({ type: 'meshes/done', diagnostics: diags, millis });
-        log.appendLine(
-          `Meshes: ${resolved.refs.size} unique for ${flexbodies.length} flexbodies + ${props.length} props, ${slots.size} material slots, ${millis} ms`,
-        );
-        for (const d of [...prepDiags, ...resolved.diagnostics, ...resolvedProps.diagnostics, ...diags]) {
-          if (d.severity !== 'info') log.appendLine(`  ${d.severity.toUpperCase()} ${d.message}`);
-        }
-        await m.meshIndex.saveCache().catch(() => undefined);
+        await runVehicleView(m, v.model, config, { post: (msg) => panel.post(msg), log: (line) => log.appendLine(line) }, assets);
       },
     );
   } catch (e) {
@@ -279,8 +236,26 @@ async function onJbeamChanged(uri: vscode.Uri): Promise<void> {
   }
 }
 
-export function activate(context: vscode.ExtensionContext): void {
-  log = vscode.window.createOutputChannel('BeamNG Viewer');
+/** Exported from activate() for the VS Code integration tests (test/vscode). */
+export interface TestApi {
+  logLines: string[];
+  panels(): Array<{ ready: boolean; disposed: boolean; webviewErrors: string[] }>;
+  openViewer(model: string, config?: string): Promise<void>;
+  closeViewers(): void;
+}
+
+export function activate(context: vscode.ExtensionContext): { testApi: TestApi } {
+  const channel = vscode.window.createOutputChannel('BeamNG Viewer');
+  const logLines: string[] = [];
+  // keep a copy of everything logged so tests can assert on it
+  log = {
+    appendLine: (line: string) => {
+      logLines.push(line);
+      if (logLines.length > 5000) logLines.shift();
+      channel.appendLine(line);
+    },
+    show: (preserveFocus?: boolean) => channel.show(preserveFocus),
+  };
   log.appendLine('BeamNG Viewer activated');
   problems = new IndexProblems();
   const cacheFile = path.join(context.globalStorageUri.fsPath, 'skim-cache.json');
@@ -296,7 +271,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const watcher = vscode.workspace.createFileSystemWatcher('**/*.jbeam');
   context.subscriptions.push(
-    log,
+    channel,
     problems,
     watcher,
     watcher.onDidChange((u) => void onJbeamChanged(u)),
@@ -321,6 +296,17 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.workspace.onDidChangeWorkspaceFolders(() => resetMount()),
     { dispose: () => void mounted?.then((r) => r.vfs.dispose()) },
   );
+
+  return {
+    testApi: {
+      logLines,
+      panels: () => [...openPanels].map((p) => ({ ready: p.ready, disposed: p.disposed, webviewErrors: [...p.webviewErrors] })),
+      openViewer: (model, config) => openViewer(context, model, config),
+      closeViewers: () => {
+        for (const p of [...openPanels]) p.dispose();
+      },
+    },
+  };
 }
 
 export function deactivate(): void {

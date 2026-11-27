@@ -1,0 +1,73 @@
+// End to end on real data: the extension's host pipeline (runVehicleView) feeding the real webview
+// bundle in a browser, textures included. Skipped unless BEAMNG_GAME_PATH is set (+ a browser).
+import * as path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { PartIndex } from '../../src/jbeam/index/PartIndex';
+import { MaterialIndex } from '../../src/material/MaterialIndex';
+import { MeshIndex } from '../../src/mesh/MeshIndex';
+import { PROTOCOL_VERSION, type HostToWebview } from '../../src/protocol/messages';
+import { runVehicleView } from '../../src/scene/runVehicleView';
+import { SceneAssets } from '../../src/scene/SceneAssets';
+import { LooseDirSource } from '../../src/vfs/LooseDirSource';
+import { mountSources, type MountResult } from '../../src/vfs/mountSources';
+import { findBrowser, WebviewHarness } from './harness';
+
+const GAME = process.env.BEAMNG_GAME_PATH;
+const MOD = process.env.BEAMNG_MOD_PATH;
+
+const CASES: Array<{ model: string; config?: string; needsMod?: boolean }> = [
+  { model: 'etk800', config: '/vehicles/etk800/854_politi_patrol_A.pc', needsMod: true },
+  { model: 'etk800' },
+  { model: 'vivace', needsMod: true },
+];
+
+describe.skipIf(!GAME || !findBrowser())('webview with real vehicles', () => {
+  let r: MountResult;
+  let ctx: { vfs: MountResult['vfs']; index: PartIndex; meshIndex: MeshIndex; materialIndex: MaterialIndex };
+  beforeAll(async () => {
+    r = await mountSources({ gamePath: GAME, extraMods: [], workspaceFolders: MOD ? [MOD] : [] });
+    const temp = MOD ? path.resolve(MOD, '../../../temp') : undefined;
+    const shapeCache = temp ? await LooseDirSource.open(temp, 'cache', -1, 'vehicles') : undefined;
+    ctx = { vfs: r.vfs, index: new PartIndex(r.vfs), meshIndex: new MeshIndex(r.vfs, shapeCache), materialIndex: new MaterialIndex(r.vfs) };
+  }, 60_000);
+  afterAll(() => r?.vfs.dispose());
+
+  for (const c of CASES) {
+    it.skipIf(c.needsMod && !MOD)(`${c.model} ${c.config ?? '(defaults)'}`, async () => {
+      const h = await WebviewHarness.open();
+      try {
+        const assets = new SceneAssets(ctx.vfs, ctx.meshIndex, ctx.materialIndex);
+        const pending: Promise<void>[] = [];
+        h.handle((m) => {
+          if (m.type === 'texture/request') {
+            pending.push(assets.texture(m.vpath).then((texture) => h.send({ type: 'texture/data', texture })));
+          }
+        });
+        const msgs: HostToWebview[] = [
+          { type: 'vehicle/show', version: PROTOCOL_VERSION, vehicle: { model: c.model, config: c.config, configCount: 0, jbeamCount: 0, sources: [] } },
+        ];
+        const hostLog: string[] = [];
+        await runVehicleView(ctx, c.model, c.config, { post: (m) => msgs.push(m), log: (l) => hostLog.push(l) }, assets);
+        for (const m of msgs) await h.send(m);
+        await h.waitFor('s.meshStatus !== ""', 60_000);
+        // wait for texture round trips to settle
+        for (let i = 0; i < 20 && pending.length; i++) {
+          const n = pending.length;
+          await Promise.all(pending);
+          await h.page.waitForTimeout(250);
+          if (pending.length === n) break;
+        }
+        const s = await h.state();
+        const shot = await h.screenshot(`${c.model}-${path.basename(c.config ?? 'defaults')}.png`);
+        console.log(`${c.model} ${c.config ?? '(defaults)'}: ${JSON.stringify(s.counts)} nodes ${s.visibleNodes}; textures ${pending.length}; screenshot ${shot}`);
+        const warns = h.fromWebview.filter((m) => m.type === 'log' && m.level === 'warn').map((m) => (m as { message: string }).message);
+        if (warns.length) console.log('  webview warnings:', warns.slice(0, 5));
+        expect(h.problems()).toEqual([]);
+        expect(s.loaded).toBe(true);
+        expect(s.counts.flexbodies).toBeGreaterThan(20);
+      } finally {
+        await h.close();
+      }
+    }, 180_000);
+  }
+});
