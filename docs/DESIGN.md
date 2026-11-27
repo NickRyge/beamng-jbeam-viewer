@@ -162,6 +162,11 @@ Non-goals for now:
   - Transform: `v' = rotateBeam(scale·v, quatFromEuler(-rot)) + pos`, with node ops composed via `getFlexbodyPosRotAfterNodeRotateOffsetMove`. Its `nodeOffset.x` is mirrored by `sign(flexbody pos.x)`.
   - The rotation direction for non-trivial flexbody `rot` is [assumed], following the nodeRotate math; check it on a mirrored wheel.
 - **glowMap:** light meshes use placeholder material slots (`etk800_signal_R`, `hansch_politi_light_1`, …). The jbeam `glowMap` section maps each slot to real materials, and we render the `off` material.
+- **Skins [verified, `sections/licenseplatesSkins.lua` + vanilla/mod materials]:**
+  - A part whose slotType contains `skin_` or is `paint_design` sets a skin (`skinName` or `globalSkin`; slot = `skinType`, else the slot type, with paint_design meaning `skin`).
+  - Each mesh material `M` is replaced by `M.<slot>.<name>` if any materials.json defines it, e.g. `etk800.skin.politi_patrol` or `etk800_gauges.skin_gauges.metric`. Skin materials live wherever modders put them (`politi/skin/skin.materials.json`); all `*materials.json` under the vehicle dir and common are indexed.
+  - Skins are collected from the individual parts before unify, and a paint_design skin wins over the main part's `globalSkin` (e.g. `dynamicTextures`).
+- **Layered materials:** `activeLayers >= 2` means stage 1 (e.g. a skin livery) is composited over stage 0 by its base-colour alpha × opacity map. `<map>UseUV` (`diffuseMapUseUV` for base colour) selects the second UV set (cdae `tverts2`). The viewer composites base colour, roughness and metallic for up to 2 layers.
 - **Render targets:** texture paths starting with `@` (`@etk800_screen`, license plates) are runtime textures and are skipped.
 
 ### 2.8 Materials and textures

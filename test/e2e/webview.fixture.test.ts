@@ -13,6 +13,7 @@ function cube(key: string, material: string, origin: [number, number, number]): 
     positions: Float32Array.from(p),
     normals: new Float32Array(0), // exercise computeVertexNormals
     uvs: Float32Array.from({ length: 16 }, (_, i) => (i % 2 ? 0 : 1)),
+    uvs2: Float32Array.from({ length: 16 }, (_, i) => (i % 3 ? 0.25 : 0.75)),
     indices: Uint32Array.from(idx),
     groups: [{ start: 0, count: idx.length, material }],
     origin,
@@ -53,6 +54,7 @@ const MESSAGES: HostToWebview[] = [
         { mesh: 'ghost', meshKey: 'f.cdae#body', matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1], partPath: '/car', materialOverride: [['paint', 'glass']], shownInGame: false },
         { mesh: 'lit', meshKey: 'f.cdae#body', matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1], partPath: '/car', materialOverride: [['paint', 'lightsmat']], shownInGame: true },
         { mesh: 'zg', meshKey: 'f.cdae#body', matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1], partPath: '/car', materialOverride: [['paint', 'zglass']], shownInGame: true },
+        { mesh: 'skinned', meshKey: 'f.cdae#body', matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 1, 0, 1], partPath: '/car', materialOverride: [['paint', 'livery']], shownInGame: true },
         { mesh: 'missing', matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], partPath: '/car', materialOverride: [], shownInGame: true },
       ],
       props: [
@@ -82,13 +84,34 @@ const MESSAGES: HostToWebview[] = [
           ao: '/vehicles/fixture/paint_ao.dds',
           emissive: '/vehicles/fixture/paint_e.dds',
         },
+        uv: { emissive: 1 },
         roughnessFactor: 0.5,
         metallicFactor: 1,
         src: { vpath: '/vehicles/fixture/main.materials.json', line: 2, col: 2 }, baseColorFactor: [1, 1, 1, 1], alphaTest: false, alphaRef: 0, translucent: false, zWrite: false, doubleSided: false, usesPaint: true, decal: false },
-      glass: { name: 'glass', maps: { opacity: '/vehicles/fixture/glass_o.png' }, baseColorFactor: [0.5, 0.6, 0.7, 0.4], alphaTest: false, alphaRef: 0, translucent: true, zWrite: false, doubleSided: true, usesPaint: false, decal: true },
+      glass: { name: 'glass', uv: {}, maps: { opacity: '/vehicles/fixture/glass_o.png' }, baseColorFactor: [0.5, 0.6, 0.7, 0.4], alphaTest: false, alphaRef: 0, translucent: true, zWrite: false, doubleSided: true, usesPaint: false, decal: true },
       // BeamNG "translucent" + blendOp None (e.g. the etk800 body): the host reports translucent=false; alpha<1 must NOT make it transparent
-      lightsmat: { name: 'lightsmat', maps: {}, baseColorFactor: [1, 1, 1, 0.5], alphaTest: false, alphaRef: 0, translucent: false, zWrite: false, doubleSided: false, usesPaint: false, decal: false },
-      zglass: { name: 'zglass', maps: {}, baseColorFactor: [0.5, 0.6, 0.7, 0.4], alphaTest: false, alphaRef: 0, translucent: true, zWrite: true, doubleSided: false, usesPaint: false, decal: false },
+      lightsmat: { name: 'lightsmat', uv: {}, maps: {}, baseColorFactor: [1, 1, 1, 0.5], alphaTest: false, alphaRef: 0, translucent: false, zWrite: false, doubleSided: false, usesPaint: false, decal: false },
+      zglass: { name: 'zglass', uv: {}, maps: {}, baseColorFactor: [0.5, 0.6, 0.7, 0.4], alphaTest: false, alphaRef: 0, translucent: true, zWrite: true, doubleSided: false, usesPaint: false, decal: false },
+      // layered skin material: stage 1 (livery) on the second UV set, masked by an opacity map
+      livery: {
+        name: 'car.skin.politi',
+        uv: {},
+        maps: { baseColor: '/vehicles/fixture/paint.dds' },
+        baseColorFactor: [1, 1, 1, 1],
+        layer2: {
+          maps: { baseColor: '/vehicles/fixture/livery.dds', opacity: '/vehicles/fixture/mask.dds', roughness: '/vehicles/fixture/livery_r.dds' },
+          uv: { baseColor: 1 },
+          baseColorFactor: [1, 1, 1, 1],
+          roughnessFactor: 0.7,
+        },
+        alphaTest: false,
+        alphaRef: 0,
+        translucent: false,
+        zWrite: false,
+        doubleSided: false,
+        usesPaint: false,
+        decal: false,
+      },
       unknown_mat: null,
     },
   },
@@ -130,7 +153,7 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(h.problems(), `webview problems (screenshot: ${file})`).toEqual([]);
     expect(s.loaded).toBe(true);
     expect(s.visibleNodes).toBe(4);
-    expect(s.counts).toEqual({ flexbodies: 4, props: 3, lights: 1 });
+    expect(s.counts).toEqual({ flexbodies: 5, props: 3, lights: 1 });
     // only blending materials are transparent; opaque ones always write depth (else meshes 'vanish' at some angles)
     expect(s.materials.paint).toEqual({ transparent: false, depthWrite: true });
     expect(s.materials.lightsmat).toEqual({ transparent: false, depthWrite: true });
@@ -173,6 +196,10 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
       await Promise.all(replies);
       await h.nextFrames(2);
     };
+    // layered material: the full view already needs the stage-1 livery + its mask; its roughness only in the roughness view
+    expect(requested().has('/vehicles/fixture/livery.dds')).toBe(true);
+    expect(requested().has('/vehicles/fixture/mask.dds')).toBe(true);
+    expect(requested().has('/vehicles/fixture/livery_r.dds')).toBe(false);
     // the full view only needs base colour (+ opacity)
     expect(requested().has('/vehicles/fixture/paint_nm.dds')).toBe(false);
     const expectMap: Record<string, string> = { normal: 'paint_nm', roughness: 'paint_r', metallic: 'paint_m', ao: 'paint_ao', emissive: 'paint_e' };
@@ -182,6 +209,7 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
       const s = await h.state();
       expect(s.layer).toBe(layer);
       if (expectMap[layer]) expect(requested().has(`/vehicles/fixture/${expectMap[layer]}.dds`), `${layer} map requested`).toBe(true);
+      if (layer === 'roughness') expect(requested().has('/vehicles/fixture/livery_r.dds'), 'stage-1 roughness requested').toBe(true);
       if (layer !== 'full') expect(s.materials.glass, `${layer}: no blending in layer views`).toEqual({ transparent: false, depthWrite: true });
       await h.screenshot(`fixture-layer-${layer}.png`);
     }

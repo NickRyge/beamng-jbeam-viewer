@@ -4,6 +4,7 @@
  */
 import type { VehicleConfig } from '../config/PcFile';
 import { assemble, type AssembledVehicle } from './assemble/assemble';
+import { collectSkins, type Skin } from './assemble/skins';
 import { Diagnostics } from './Diagnostics';
 import type { NamespaceIndex, PartIndex } from './index/PartIndex';
 import { PartStore } from './resolve/PartStore';
@@ -17,6 +18,8 @@ export interface LoadedVehicle {
   tree?: SlotTreeNode;
   assembled?: AssembledVehicle;
   variables: Record<string, VariableRecord>;
+  /** Active skins (paint_design / skin_* parts). */
+  skins: Skin[];
   namespaces: NamespaceIndex[];
   diagnostics: Diagnostics;
   timings: Record<string, number>;
@@ -43,7 +46,7 @@ export async function loadVehicle(index: PartIndex, model: string, config: Vehic
 
   const namespaces = await index.forVehicle(model);
   lap('index');
-  const out: LoadedVehicle = { model, variables: {}, namespaces, diagnostics: diag, timings };
+  const out: LoadedVehicle = { model, variables: {}, skins: [], namespaces, diagnostics: diag, timings };
 
   const mainPartName = config.mainPartName ?? findMainPartName(namespaces);
   out.mainPartName = mainPartName;
@@ -60,6 +63,9 @@ export async function loadVehicle(index: PartIndex, model: string, config: Vehic
 
   out.variables = processVariables(found.root, found.journal, found.journalC, config.vars ?? {}, diag).all;
   lap('variables');
+
+  // skins come from individual parts (unify would let scalar fields like globalSkin overwrite each other)
+  out.skins = collectSkins([found.root, ...found.journal.map((j) => j.part)]);
 
   found.root.partOrigin = found.root.partName;
   found.root.partPath = '/' + found.root.partName;

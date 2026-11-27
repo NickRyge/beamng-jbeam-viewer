@@ -21,6 +21,8 @@ export interface MeshGeometry {
   /** Empty when the shape has none (the webview computes them). */
   normals: Float32Array;
   uvs: Float32Array;
+  /** Second UV set (tverts2), empty if the mesh has none. */
+  uvs2: Float32Array;
   indices: Uint32Array;
   groups: MeshGroup[];
   /** World position of the object's origin (its node chain). Props relocate meshes relative to this. */
@@ -113,10 +115,11 @@ export function extractObject(shape: CdaeShape, objectName: string): MeshGeometr
     }
   }
   const uvs = mesh.tverts.length >= vcount * 2 ? mesh.tverts.slice(0, vcount * 2) : new Float32Array(vcount * 2);
+  const uvs2 = mesh.tverts2.length >= vcount * 2 ? mesh.tverts2.slice(0, vcount * 2) : new Float32Array(0);
   const origin = applyChain([0, 0, 0], chain, true);
   const ex = applyChain([1, 0, 0], chain, false);
   const ey = applyChain([0, 1, 0], chain, false);
   const ez = applyChain([0, 0, 1], chain, false);
   const nodeMatrix = [...ex, 0, ...ey, 0, ...ez, 0, ...origin, 1];
-  return { positions, normals, uvs, indices: Uint32Array.from(indices), groups, origin, nodeMatrix };
+  return { positions, normals, uvs, uvs2, indices: Uint32Array.from(indices), groups, origin, nodeMatrix };
 }

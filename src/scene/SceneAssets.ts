@@ -6,6 +6,7 @@ import { decodeCdae, type CdaeShape } from '../mesh/cdae';
 import { extractObject } from '../mesh/geometry';
 import { MeshIndex, type MeshNamespace, type ShapeFileRef } from '../mesh/MeshIndex';
 import { MaterialIndex, type MaterialNamespace } from '../material/MaterialIndex';
+import { skinCandidates, type Skin } from '../jbeam/assemble/skins';
 import type { JFlexbody } from '../jbeam/assemble/assemble';
 import type { DiagnosticMsg, MaterialMsg, MeshDataMsg, TextureMsg } from '../protocol/messages';
 import { parseDds } from '../texture/dds';
@@ -130,8 +131,25 @@ export class SceneAssets {
   }
 
   /** The material a mesh slot actually uses (glowMap redirect, or itself). */
+  private skins: Skin[] = [];
+
+  /** Active skins of the vehicle (see jbeam/assemble/skins.ts). */
+  setSkins(skins: Skin[]): void {
+    this.skins = skins;
+  }
+
+  /** Skinned variant of a material, if the vehicle's skins define one ("M.skin.name", "M.skin_x.name"). */
+  private skinned(name: string): string | undefined {
+    return skinCandidates(name, this.skins).find((c) => MaterialIndex.find(c, this.matNs));
+  }
+
+  /** The material a mesh slot actually uses: skin variant, else glowMap redirect (also skinned), else itself. */
   effectiveName(slot: string): string {
-    return this.glowMap.get(slot)?.off ?? slot;
+    const direct = this.skinned(slot);
+    if (direct) return direct;
+    const glow = this.glowMap.get(slot)?.off;
+    if (glow) return this.skinned(glow) ?? glow;
+    return slot;
   }
 
   material(slot: string): MaterialMsg | null {
@@ -140,6 +158,8 @@ export class SceneAssets {
     return {
       name: m.name,
       maps: m.maps,
+      uv: m.uv,
+      layer2: m.layer2,
       baseColorFactor: m.baseColorFactor,
       roughnessFactor: m.roughnessFactor,
       metallicFactor: m.metallicFactor,

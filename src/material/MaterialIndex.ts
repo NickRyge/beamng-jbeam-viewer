@@ -41,6 +41,13 @@ export interface MaterialDef {
   metallicFactor?: number;
   opacityFactor?: number;
   emissiveFactor?: [number, number, number];
+  /** UV set per map of stage 0 (`<map>UseUV`, `diffuseMapUseUV` for base colour); absent = 0. */
+  uv: Partial<Record<LayerKind, number>>;
+  /**
+   * Stage 1 of a layered material ("activeLayers" >= 2), e.g. a skin livery: blended over stage 0 by
+   * its base-colour alpha × opacity map. Only colour, roughness and metallic are composited here.
+   */
+  layer2?: StageDef;
   alphaTest: boolean;
   alphaRef: number;
   /**
@@ -59,6 +66,15 @@ export interface MaterialDef {
   file: string;
   /** Where the material is defined (its key in the materials.json). */
   src?: { vpath: string; line: number; col: number };
+}
+
+/** One material stage (layer). */
+export interface StageDef {
+  maps: Partial<Record<LayerKind, string>>;
+  uv: Partial<Record<LayerKind, number>>;
+  baseColorFactor: [number, number, number, number];
+  roughnessFactor?: number;
+  metallicFactor?: number;
 }
 
 export interface MaterialNamespace {
@@ -96,17 +112,29 @@ export function resolveTexture(vfs: VirtualFS, ref: string, materialFile: string
   return candidates.find((c) => vfs.resolve(c));
 }
 
-function parseMaterial(vfs: VirtualFS, key: string, raw: Record<string, unknown>, file: string, missing: MaterialNamespace['missingTextures']): MaterialDef | undefined {
-  if (raw.class !== undefined && raw.class !== 'Material') return undefined;
-  const stages = Array.isArray(raw.Stages) ? raw.Stages : [];
-  const s0 = (stages[0] && typeof stages[0] === 'object' ? stages[0] : {}) as Record<string, unknown>;
-  const name = typeof raw.name === 'string' ? raw.name : key;
-  const mapTo = typeof raw.mapTo === 'string' ? raw.mapTo : name;
-  const maps: MaterialDef['maps'] = {};
-  const rawMaps: MaterialDef['rawMaps'] = {};
+/** UV-set keys per layer (BeamNG: `<map>UseUV`; base colour also as the legacy `diffuseMapUseUV`/`colorMapUseUV`). */
+const UV_KEYS: Record<LayerKind, string[]> = {
+  baseColor: ['baseColorMapUseUV', 'diffuseMapUseUV', 'colorMapUseUV'],
+  normal: ['normalMapUseUV'],
+  roughness: ['roughnessMapUseUV'],
+  metallic: ['metallicMapUseUV'],
+  ao: ['ambientOcclusionMapUseUV'],
+  opacity: ['opacityMapUseUV'],
+  emissive: ['emissiveMapUseUV'],
+};
+
+interface ParsedStage extends StageDef {
+  rawMaps: Partial<Record<LayerKind, string>>;
+  hasAnyMap: boolean;
+}
+
+function parseStage(vfs: VirtualFS, s: Record<string, unknown>, name: string, file: string, missing: MaterialNamespace['missingTextures']): ParsedStage {
+  const maps: StageDef['maps'] = {};
+  const rawMaps: ParsedStage['rawMaps'] = {};
+  const uv: StageDef['uv'] = {};
   for (const layer of Object.keys(LAYER_KEYS) as LayerKind[]) {
     for (const k of LAYER_KEYS[layer]) {
-      const ref = s0[k];
+      const ref = s[k];
       if (typeof ref !== 'string' || !ref) continue;
       rawMaps[layer] = ref;
       if (ref.startsWith('@')) break; // render target (screens, license plates): generated at runtime
@@ -115,19 +143,45 @@ function parseMaterial(vfs: VirtualFS, key: string, raw: Record<string, unknown>
       else missing.push({ material: name, path: ref, file });
       break;
     }
+    const uvKey = UV_KEYS[layer].find((k) => typeof s[k] === 'number');
+    if (uvKey && (s[uvKey] as number) > 0) uv[layer] = s[uvKey] as number;
   }
+  return {
+    maps,
+    rawMaps,
+    uv,
+    baseColorFactor: color4(s.baseColorFactor) ?? color4(s.diffuseColor) ?? [1, 1, 1, 1],
+    roughnessFactor: typeof s.roughnessFactor === 'number' ? s.roughnessFactor : undefined,
+    metallicFactor: typeof s.metallicFactor === 'number' ? s.metallicFactor : undefined,
+    hasAnyMap: Object.keys(rawMaps).length > 0,
+  };
+}
+
+function parseMaterial(vfs: VirtualFS, key: string, raw: Record<string, unknown>, file: string, missing: MaterialNamespace['missingTextures']): MaterialDef | undefined {
+  if (raw.class !== undefined && raw.class !== 'Material') return undefined;
+  const stages = Array.isArray(raw.Stages) ? raw.Stages : [];
+  const stageObj = (i: number) => (stages[i] && typeof stages[i] === 'object' && !Array.isArray(stages[i]) ? stages[i] : {}) as Record<string, unknown>;
+  const s0 = stageObj(0);
+  const name = typeof raw.name === 'string' ? raw.name : key;
+  const mapTo = typeof raw.mapTo === 'string' ? raw.mapTo : name;
+  const st0 = parseStage(vfs, s0, name, file, missing);
+  const activeLayers = num(raw.activeLayers, 1);
+  const st1 = activeLayers >= 2 ? parseStage(vfs, stageObj(1), name, file, missing) : undefined;
   const version = num(raw.version, 0);
-  const base = color4(s0.baseColorFactor) ?? color4(s0.diffuseColor) ?? [1, 1, 1, 1];
   const emissive = color4(s0.emissiveFactor);
   return {
     name,
     mapTo,
     version,
-    maps,
-    rawMaps,
-    baseColorFactor: base,
-    roughnessFactor: typeof s0.roughnessFactor === 'number' ? s0.roughnessFactor : undefined,
-    metallicFactor: typeof s0.metallicFactor === 'number' ? s0.metallicFactor : undefined,
+    maps: st0.maps,
+    rawMaps: st0.rawMaps,
+    uv: st0.uv,
+    layer2: st1?.hasAnyMap
+      ? { maps: st1.maps, uv: st1.uv, baseColorFactor: st1.baseColorFactor, roughnessFactor: st1.roughnessFactor, metallicFactor: st1.metallicFactor }
+      : undefined,
+    baseColorFactor: st0.baseColorFactor,
+    roughnessFactor: st0.roughnessFactor,
+    metallicFactor: st0.metallicFactor,
     opacityFactor: typeof s0.opacityFactor === 'number' ? s0.opacityFactor : undefined,
     emissiveFactor: emissive ? [emissive[0], emissive[1], emissive[2]] : undefined,
     alphaTest: raw.alphaTest === true,

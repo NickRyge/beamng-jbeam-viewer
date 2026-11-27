@@ -23,6 +23,7 @@ _Last updated: 2026-11-27_
   - Flexbodies / Props / Lights / Cones / Nodes / Beams / Colour by part / Unbound.
 - **Hover a mesh:** shows its material and the map shown in the current layer.
 - **Shift+click:** opens the material definition in materials.json.
+- **Skins:** `paint_design` / `skin_*` parts pick `M.skin.<name>` / `M.<skinType>.<name>` materials from any materials.json (e.g. the police livery). Layered materials (stage 1 on UV set 2, masked by an opacity map) are composited.
 - **Light cones:** spotlights point along local +Y of their rest rotation (verified on 220 vanilla lights).
 - Clicking a mesh selects its part (yellow wire overlay) and opens its `flexbodies` row in the jbeam. Hover shows the mesh name.
 - Part-tree visibility checkboxes hide meshes too.

@@ -119,6 +119,8 @@ export interface MeshDataMsg {
   positions: Float32Array;
   normals: Float32Array;
   uvs: Float32Array;
+  /** Second UV set (cdae tverts2); empty when the mesh has none. */
+  uvs2: Float32Array;
   indices: Uint32Array;
   groups: Array<{ start: number; count: number; material: string }>;
   /** World position of the object's origin (props relocate meshes relative to it). */
@@ -133,6 +135,16 @@ export interface MaterialMsg {
   name: string;
   /** Texture VPaths per layer. */
   maps: Partial<Record<LayerKind, string>>;
+  /** UV set per map (absent = 0). */
+  uv: Partial<Record<LayerKind, number>>;
+  /** Stage 1 of a layered material (skin livery): composited over stage 0 by its alpha × opacity map. */
+  layer2?: {
+    maps: Partial<Record<LayerKind, string>>;
+    uv: Partial<Record<LayerKind, number>>;
+    baseColorFactor: [number, number, number, number];
+    roughnessFactor?: number;
+    metallicFactor?: number;
+  };
   baseColorFactor: [number, number, number, number];
   roughnessFactor?: number;
   metallicFactor?: number;

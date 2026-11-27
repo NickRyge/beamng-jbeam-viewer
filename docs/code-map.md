@@ -29,6 +29,7 @@ src/
     resolve/tableSchema.ts  Header rows, scope/row modifiers, disable, ids
     math/nodeTransform.ts   nodeRotate/Offset/Move with BeamNG quaternion conventions
     math/propTransform.ts   Relocated-prop orientation (ref frame + baseRotation + Rx(90)), derived from vanilla
+    assemble/skins.ts       Skins from paint_design / skin_* parts -> material name candidates M.<slot>.<name>
     assemble/assemble.ts    Unified root -> nodes, beams, flexbodies (+wheel-generated groups), props (ref frame,`n                            targetPos), glowMap
     loadVehicle.ts          The pipeline in loader.lua order; returns tree, assembled, variables, diagnostics, timings
     Diagnostics.ts          error/warning/info list with SrcRef

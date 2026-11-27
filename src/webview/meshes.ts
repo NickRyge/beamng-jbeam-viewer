@@ -39,15 +39,25 @@ const LAYER_TEX: Record<LayerKind, { uniform: string; srgb: boolean }> = {
   opacity: { uniform: 'opacityMap', srgb: false },
   emissive: { uniform: 'emissiveMap', srgb: true },
 };
+/** stage-1 (layer 2) texture uniforms; only these channels are composited */
+const LAYER2_TEX: Partial<Record<LayerKind, { uniform: string; srgb: boolean }>> = {
+  baseColor: { uniform: 'map2', srgb: true },
+  opacity: { uniform: 'opacityMap2', srgb: false },
+  roughness: { uniform: 'roughnessMap2', srgb: false },
+  metallic: { uniform: 'metallicMap2', srgb: false },
+};
 /** layers the full view needs */
 const FULL_VIEW_LAYERS: LayerKind[] = ['baseColor', 'opacity'];
 
 const VERT = /* glsl */ `
+attribute vec2 uvB;
 varying vec2 vUv;
+varying vec2 vUvB;
 varying vec3 vNormal;
 varying vec3 vViewPos;
 void main() {
   vUv = uv;
+  vUvB = uvB;
   vNormal = normalMatrix * normal;
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   vViewPos = mv.xyz;
@@ -55,13 +65,22 @@ void main() {
 }`;
 
 const FRAG = /* glsl */ `
-uniform sampler2D map; uniform float hasMap;
-uniform sampler2D normalMap; uniform float hasNormalMap;
-uniform sampler2D roughnessMap; uniform float hasRoughnessMap;
-uniform sampler2D metallicMap; uniform float hasMetallicMap;
-uniform sampler2D aoMap; uniform float hasAoMap;
-uniform sampler2D opacityMap; uniform float hasOpacityMap;
-uniform sampler2D emissiveMap; uniform float hasEmissiveMap;
+uniform sampler2D map; uniform float hasMap; uniform float mapUV;
+uniform sampler2D normalMap; uniform float hasNormalMap; uniform float normalMapUV;
+uniform sampler2D roughnessMap; uniform float hasRoughnessMap; uniform float roughnessMapUV;
+uniform sampler2D metallicMap; uniform float hasMetallicMap; uniform float metallicMapUV;
+uniform sampler2D aoMap; uniform float hasAoMap; uniform float aoMapUV;
+uniform sampler2D opacityMap; uniform float hasOpacityMap; uniform float opacityMapUV;
+uniform sampler2D emissiveMap; uniform float hasEmissiveMap; uniform float emissiveMapUV;
+// stage 1 of layered materials (skin livery)
+uniform float hasLayer2;
+uniform sampler2D map2; uniform float hasMap2; uniform float map2UV;
+uniform sampler2D opacityMap2; uniform float hasOpacityMap2; uniform float opacityMap2UV;
+uniform sampler2D roughnessMap2; uniform float hasRoughnessMap2; uniform float roughnessMap2UV;
+uniform sampler2D metallicMap2; uniform float hasMetallicMap2; uniform float metallicMap2UV;
+uniform vec4 color2;
+uniform float roughness2Factor;
+uniform float metallic2Factor;
 uniform vec4 color;
 uniform float roughnessFactor;
 uniform float metallicFactor;
@@ -70,8 +89,11 @@ uniform float cutoff;
 uniform float opaque;
 uniform float layer;
 varying vec2 vUv;
+varying vec2 vUvB;
 varying vec3 vNormal;
 varying vec3 vViewPos;
+
+vec2 uvSet(float s) { return s > 0.5 ? vUvB : vUv; }
 
 // diagonal hatch = "no map for this layer, showing the factor"
 vec3 noMap(vec3 c) {
@@ -95,21 +117,33 @@ void main() {
   }
 
   vec4 base = color;
-  if (hasMap > 0.5) base *= texture2D(map, vUv);
+  if (hasMap > 0.5) base *= texture2D(map, uvSet(mapUV));
   float opacity = base.a;
-  if (hasOpacityMap > 0.5) opacity *= texture2D(opacityMap, vUv).r;
+  if (hasOpacityMap > 0.5) opacity *= texture2D(opacityMap, uvSet(opacityMapUV)).r;
   if (layer < 0.5 && opacity < cutoff) discard; // alpha test only in the full view
+
+  // layered material: stage 1 over stage 0 by its alpha x opacity mask
+  float a2 = 0.0;
+  vec3 base2 = vec3(0.0);
+  if (hasLayer2 > 0.5) {
+    vec4 b2 = color2;
+    if (hasMap2 > 0.5) b2 *= texture2D(map2, uvSet(map2UV));
+    a2 = b2.a;
+    if (hasOpacityMap2 > 0.5) a2 *= texture2D(opacityMap2, uvSet(opacityMap2UV)).r;
+    base2 = b2.rgb;
+  }
+  vec3 albedo = mix(base.rgb, base2, a2);
 
   if (layer < 0.5) {
     // full view: base colour, unlit with a cheap view-angle term
-    base.a = opaque > 0.5 ? 1.0 : opacity;
-    gl_FragColor = linearToOutputTexel(vec4(base.rgb * (0.55 + 0.45 * facing), base.a));
+    float outA = opaque > 0.5 ? 1.0 : opacity;
+    gl_FragColor = linearToOutputTexel(vec4(albedo * (0.55 + 0.45 * facing), outA));
     return;
   }
 
   float shape = 0.85 + 0.15 * facing; // a hint of shape, keeps values readable
   if (layer < 1.5) {
-    vec3 c = hasMap > 0.5 ? base.rgb : noMap(base.rgb);
+    vec3 c = (hasMap > 0.5 || hasMap2 > 0.5) ? albedo : noMap(albedo);
     gl_FragColor = linearToOutputTexel(vec4(c * shape, 1.0));
     return;
   }
@@ -122,34 +156,39 @@ void main() {
     // normal map: tangent-space; BC5 stores only RG, so Z is rebuilt
     vec3 c = vec3(0.5, 0.5, 1.0);
     if (hasNormalMap > 0.5) {
-      vec2 rg = texture2D(normalMap, vUv).rg * 2.0 - 1.0;
+      vec2 rg = texture2D(normalMap, uvSet(normalMapUV)).rg * 2.0 - 1.0;
       c = vec3(rg, sqrt(max(0.0, 1.0 - dot(rg, rg)))) * 0.5 + 0.5;
       gl_FragColor = vec4(c * shape, 1.0);
     } else gl_FragColor = vec4(noMap(c) * shape, 1.0);
     return;
   }
   if (layer < 3.5) {
-    float v = roughnessFactor * (hasRoughnessMap > 0.5 ? texture2D(roughnessMap, vUv).r : 1.0);
-    gl_FragColor = vec4((hasRoughnessMap > 0.5 ? vec3(v) : noMap(vec3(v))) * shape, 1.0);
+    float v = roughnessFactor * (hasRoughnessMap > 0.5 ? texture2D(roughnessMap, uvSet(roughnessMapUV)).r : 1.0);
+    float v2 = roughness2Factor * (hasRoughnessMap2 > 0.5 ? texture2D(roughnessMap2, uvSet(roughnessMap2UV)).r : 1.0);
+    v = mix(v, v2, a2);
+    bool any = hasRoughnessMap > 0.5 || hasRoughnessMap2 > 0.5;
+    gl_FragColor = vec4((any ? vec3(v) : noMap(vec3(v))) * shape, 1.0);
     return;
   }
   if (layer < 4.5) {
-    float v = metallicFactor * (hasMetallicMap > 0.5 ? texture2D(metallicMap, vUv).r : 1.0);
-    gl_FragColor = vec4((hasMetallicMap > 0.5 ? vec3(v) : noMap(vec3(v))) * shape, 1.0);
+    float v = metallicFactor * (hasMetallicMap > 0.5 ? texture2D(metallicMap, uvSet(metallicMapUV)).r : 1.0);
+    float v2 = metallic2Factor * (hasMetallicMap2 > 0.5 ? texture2D(metallicMap2, uvSet(metallicMap2UV)).r : 1.0);
+    v = mix(v, v2, a2);
+    bool any = hasMetallicMap > 0.5 || hasMetallicMap2 > 0.5;
+    gl_FragColor = vec4((any ? vec3(v) : noMap(vec3(v))) * shape, 1.0);
     return;
   }
   if (layer < 5.5) {
-    float v = hasAoMap > 0.5 ? texture2D(aoMap, vUv).r : 1.0;
+    float v = hasAoMap > 0.5 ? texture2D(aoMap, uvSet(aoMapUV)).r : 1.0;
     gl_FragColor = vec4((hasAoMap > 0.5 ? vec3(v) : noMap(vec3(v))) * shape, 1.0);
     return;
   }
   // emissive
   vec3 e = emissiveFactor;
-  if (hasEmissiveMap > 0.5) e *= texture2D(emissiveMap, vUv).rgb;
+  if (hasEmissiveMap > 0.5) e *= texture2D(emissiveMap, uvSet(emissiveMapUV)).rgb;
   e = clamp(e, 0.0, 1.0);
   gl_FragColor = linearToOutputTexel(vec4(hasEmissiveMap > 0.5 ? e : noMap(e), 1.0));
 }`;
-
 const FORMATS: Record<string, { format: THREE.CompressedPixelFormat; ext: string }> = {
   bc1: { format: THREE.RGBA_S3TC_DXT1_Format, ext: 'WEBGL_compressed_texture_s3tc' },
   bc2: { format: THREE.RGBA_S3TC_DXT3_Format, ext: 'WEBGL_compressed_texture_s3tc' },
@@ -293,6 +332,8 @@ export class MeshLayer {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(m.positions, 3));
     g.setAttribute('uv', new THREE.BufferAttribute(m.uvs, 2));
+    // second UV set (layered skins sample liveries with it); falls back to the first set
+    g.setAttribute('uvB', new THREE.BufferAttribute(m.uvs2.length === m.uvs.length ? m.uvs2 : m.uvs, 2));
     g.setIndex(new THREE.BufferAttribute(m.indices, 1));
     if (m.normals.length === m.positions.length) g.setAttribute('normal', new THREE.BufferAttribute(m.normals, 3));
     else g.computeVertexNormals();
@@ -353,6 +394,19 @@ export class MeshLayer {
       const vpath = def.maps[kind];
       if (vpath) this.useTexture(vpath, { material: m, uniform: LAYER_TEX[kind].uniform, srgb: LAYER_TEX[kind].srgb });
     }
+    // layered materials: the stage-1 alpha (base colour × opacity) drives every composited channel
+    const l2 = def.layer2;
+    if (l2 && layer !== 'uv') {
+      const kinds2: LayerKind[] = ['baseColor', 'opacity', ...(layer === 'roughness' || layer === 'metallic' ? [layer as LayerKind] : [])];
+      for (const kind of kinds2) {
+        const key = `${slot}|L2|${kind}`;
+        const t = LAYER2_TEX[kind];
+        if (this.requested.has(key) || !t) continue;
+        this.requested.add(key);
+        const vpath = l2.maps[kind];
+        if (vpath) this.useTexture(vpath, { material: m, uniform: t.uniform, srgb: t.srgb });
+      }
+    }
   }
 
   /** Material for a slot name (created once; textures requested lazily). */
@@ -390,9 +444,22 @@ export class MeshLayer {
       opaque: { value: blended ? 0 : 1 },
       layer: { value: LAYER_INDEX[this.layer] },
     };
-    for (const t of Object.values(LAYER_TEX)) {
+    for (const [kind, t] of Object.entries(LAYER_TEX) as Array<[LayerKind, { uniform: string }]>) {
       uniforms[t.uniform] = { value: null };
       uniforms[hasName(t.uniform)] = { value: 0 };
+      uniforms[`${t.uniform}UV`] = { value: def?.uv?.[kind] ?? 0 };
+    }
+    // stage 1 (layered material)
+    const l2 = def?.layer2;
+    const c2 = l2?.baseColorFactor ?? [1, 1, 1, 1];
+    uniforms.hasLayer2 = { value: l2 ? 1 : 0 };
+    uniforms.color2 = { value: new THREE.Vector4(c2[0], c2[1], c2[2], c2[3]) };
+    uniforms.roughness2Factor = { value: l2?.roughnessFactor ?? 1 };
+    uniforms.metallic2Factor = { value: l2?.metallicFactor ?? 0 };
+    for (const [kind, t] of Object.entries(LAYER2_TEX) as Array<[LayerKind, { uniform: string }]>) {
+      uniforms[t.uniform] = { value: null };
+      uniforms[hasName(t.uniform)] = { value: 0 };
+      uniforms[`${t.uniform}UV`] = { value: l2?.uv?.[kind] ?? 0 };
     }
     const inLayerView = this.layer !== 'full';
     const m = new THREE.ShaderMaterial({

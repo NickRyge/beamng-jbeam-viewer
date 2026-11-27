@@ -52,6 +52,8 @@ export async function runVehicleView(
   const props = loaded.assembled?.props ?? [];
   const prepDiags = await assets.prepare(model);
   if (loaded.assembled) assets.setGlowMap(loaded.assembled.glowMap);
+  assets.setSkins(loaded.skins);
+  if (loaded.skins.length) sink.log(`Skins: ${loaded.skins.map((s) => `${s.slot}.${s.name} (${s.partName})`).join(', ')}`);
   const resolved = assets.resolveFlexbodies(flexbodies);
   const resolvedProps = assets.resolveFlexbodies(props);
   for (const [k, r] of resolvedProps.refs) resolved.refs.set(k, r);
