@@ -96,6 +96,28 @@ describe.skipIf(!GAME)('prop fit', () => {
           }
         }
       }
+      // per-sample: which candidates reproduce EACH prop on its own?
+      for (const s of samples) {
+        const per: Array<{ label: string; e: number }> = [];
+        for (const [fname, frame] of Object.entries(frames)) {
+          for (const order of orders) {
+            for (let signs = 0; signs < 8; signs++) {
+              const b = s.prop.baseRotation ?? { x: 0, y: 0, z: 0 };
+              const ang = { X: b.x, Y: b.y, Z: b.z };
+              let R: M3 = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+              order.forEach((a) => {
+                const sign = signs & (1 << axes.indexOf(a)) ? -1 : 1;
+                R = mul(R, rot(a, sign * ang[a]));
+              });
+              const M = mul(frame(s.prop), R);
+              const sg = axes.map((a, i) => (signs & (1 << i) ? '-' : '+') + a).join('');
+              per.push({ label: `${fname} ${order.join('')} ${sg}`, e: dist(M, s.target) });
+            }
+          }
+        }
+        per.sort((a, b) => a.e - b.e);
+        console.log(`  ${s.name}: best ${per.slice(0, 3).map((p) => `${p.e.toFixed(3)} [${p.label}]`).join(' | ')}`);
+      }
       results.sort((a, b) => a.score - b.score);
       console.log(`samples ${samples.length}; best fits:`);
       for (const r2 of results.slice(0, 8)) console.log(`  ${r2.score.toFixed(4)}  ${r2.label}`);

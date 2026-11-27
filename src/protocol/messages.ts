@@ -90,6 +90,11 @@ export interface PropMsg {
   meshKey?: string;
   /** Rest position of the mesh origin / light (BeamNG space). Undefined = modelled position. */
   targetPos?: [number, number, number];
+  /**
+   * Rest orientation (column-major 3x3) applied to the mesh's LOCAL geometry, for relocated props.
+   * Undefined = keep the modelled orientation.
+   */
+  targetRot?: number[];
   light?: { kind: 'spot' | 'point'; innerAngle: number; outerAngle: number; range: number; color: [number, number, number] };
   partPath: string;
   src?: SrcRef;
@@ -117,6 +122,8 @@ export interface MeshDataMsg {
   groups: Array<{ start: number; count: number; material: string }>;
   /** World position of the object's origin (props relocate meshes relative to it). */
   origin: [number, number, number];
+  /** Column-major 4x4: object-local -> shape space (the cdae node chain). */
+  nodeMatrix: number[];
 }
 
 export type LayerKind = 'baseColor' | 'normal' | 'roughness' | 'metallic' | 'ao' | 'opacity' | 'emissive';

@@ -16,6 +16,7 @@ function cube(key: string, material: string, origin: [number, number, number]): 
     indices: Uint32Array.from(idx),
     groups: [{ start: 0, count: idx.length, material }],
     origin,
+    nodeMatrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, origin[0], origin[1], origin[2], 1],
   };
 }
 
@@ -55,6 +56,8 @@ const MESSAGES: HostToWebview[] = [
       props: [
         { func: 'steering', mesh: 'steer', meshKey: 'f.cdae#steer', targetPos: [0.5, 0.5, 0.5], partPath: '/car_wheel/wheel', materialOverride: [] },
         { func: 'steering', mesh: 'steer', meshKey: 'f.cdae#steer', partPath: '/car', materialOverride: [] },
+        // relocated + re-oriented (baseTranslation + baseRotation)
+        { func: 'spot', mesh: 'steer', meshKey: 'f.cdae#steer', targetPos: [0, 0, 1], targetRot: [1, 0, 0, 0, 0, 1, 0, -1, 0], partPath: '/car', materialOverride: [] },
         { func: 'lowbeam', mesh: 'SPOTLIGHT', targetPos: [0, -1, 0.5], light: { kind: 'spot', innerAngle: 40, outerAngle: 45, range: 10, color: [1, 1, 0.8] }, partPath: '/car', materialOverride: [] },
       ],
       paints: [{ baseColor: [0.8, 0.1, 0.1, 1] }],
@@ -77,16 +80,21 @@ const MESSAGES: HostToWebview[] = [
 
 describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', () => {
   let h: WebviewHarness;
+  /** texture replies in flight; awaited instead of sleeping */
+  const replies: Promise<void>[] = [];
   beforeAll(async () => {
     h = await WebviewHarness.open();
     // answer texture requests like the host does: an uncompressed 4x4 texture, or an error
     h.handle((m) => {
       if (m.type !== 'texture/request') return;
       if (m.vpath.endsWith('.dds')) {
-        const mips = [new Uint8Array(4 * 4 * 4).fill(200), new Uint8Array(2 * 2 * 4).fill(150), new Uint8Array(4).fill(100)];
-        void h.send({ type: 'texture/data', texture: { vpath: m.vpath, kind: 'compressed', format: 'rgba8', srgb: true, width: 4, height: 4, mips, completeChain: true } });
+        // alpha 0 on an opaque material: BeamNG often packs non-opacity data in base-colour alpha.
+        // This used to make meshes see-through; the alpha check below guards it.
+        const rgba0 = (n: number) => Uint8Array.from({ length: n * 4 }, (_, i) => (i % 4 === 3 ? 0 : 200));
+        const mips = [rgba0(16), rgba0(4), rgba0(1)];
+        replies.push(h.send({ type: 'texture/data', texture: { vpath: m.vpath, kind: 'compressed', format: 'rgba8', srgb: true, width: 4, height: 4, mips, completeChain: true } }));
       } else {
-        void h.send({ type: 'texture/data', texture: { vpath: m.vpath, kind: 'error', message: 'not in fixture' } });
+        replies.push(h.send({ type: 'texture/data', texture: { vpath: m.vpath, kind: 'error', message: 'not in fixture' } }));
       }
     });
   }, 60_000);
@@ -95,14 +103,26 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
   it('loads every message type without errors', async () => {
     for (const m of MESSAGES) await h.send(m);
     await h.waitFor('s.meshStatus !== ""');
-    await h.page.waitForTimeout(300); // let textures arrive and a few frames render
+    // deterministic: every texture request answered, then two rendered frames
+    await h.page.waitForFunction(() => true);
+    for (let i = 0; i < 50 && h.fromWebview.filter((m) => m.type === 'texture/request').length > replies.length; i++) await h.page.waitForTimeout(50);
+    await Promise.all(replies);
+    await h.nextFrames(2);
     const s = await h.state();
     const file = await h.screenshot('fixture.png');
     expect(h.problems(), `webview problems (screenshot: ${file})`).toEqual([]);
     expect(s.loaded).toBe(true);
     expect(s.visibleNodes).toBe(4);
-    expect(s.counts).toEqual({ flexbodies: 2, props: 2, lights: 1 });
+    expect(s.counts).toEqual({ flexbodies: 2, props: 3, lights: 1 });
     expect(s.treeRows).toBe(2);
+    // every pixel of the framebuffer must stay opaque, or the page shows through ("see-through" meshes)
+    const alphas = await h.page.evaluate(() => {
+      const api = (window as unknown as { __beamngViewer: { alphaAt(x: number, y: number): number } }).__beamngViewer;
+      const out: number[] = [];
+      for (let i = 1; i < 20; i++) for (let j = 1; j < 20; j++) out.push(api.alphaAt(i / 20, j / 20));
+      return out;
+    });
+    expect(alphas.filter((a) => a !== 255).length, 'pixels with alpha < 255').toBe(0);
   });
 
   it('toolbar toggles, part visibility, tabs and picking do not throw', async () => {

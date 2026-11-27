@@ -4,6 +4,7 @@
  */
 import type { Diagnostics } from '../Diagnostics';
 import { flexbodyTransform, nodePosition, type MeshTransform, type Vec3 } from '../math/nodeTransform';
+import { globalPropRotation, relocatedPropRotation } from '../math/propTransform';
 import { processTable, type Row } from '../resolve/tableSchema';
 import { getSrc, isPlainObject, type JDict, type SrcRef } from '../util/jtable';
 
@@ -62,6 +63,8 @@ export interface JProp {
    * (verified: the game keeps the modelled pose of in-place props at func 0).
    */
   targetPos?: Vec3;
+  /** Row-major 3x3 rest orientation of the mesh's local geometry (relocated props only). */
+  targetRot?: number[];
   light?: { innerAngle: number; outerAngle: number; range: number; color: [number, number, number]; brightness: number };
   materialOverride: Array<[string, string]>;
   partOrigin: string;
@@ -256,6 +259,11 @@ export function assemble(vehicle: JDict, diag: Diagnostics): AssembledVehicle {
     let targetPos: Vec3 | undefined = btg ? nodePosition(row, btg.x, btg.y, btg.z) : undefined;
     if (!targetPos && bt) targetPos = propFramePoint(refPos, nn[1]!.pos, nn[2]!.pos, bt, isLight);
     if (!targetPos && isLight) targetPos = refPos;
+    // relocated props are oriented by the ref frame + baseRotation (see math/propTransform.ts)
+    let targetRot: number[] | undefined;
+    const brg = xyz(row.baseRotationGlobal);
+    if (btg && brg) targetRot = globalPropRotation(brg);
+    else if (bt) targetRot = relocatedPropRotation(refPos, nn[1]!.pos, nn[2]!.pos, xyz(row.baseRotation));
     let brightness = typeof row.lightBrightness === 'number' ? row.lightBrightness : 1;
     if (mesh === 'SPOTLIGHT' && typeof row.lightIntensityCd === 'number') brightness = row.lightIntensityCd / 5000;
     props.push({
@@ -272,6 +280,7 @@ export function assemble(vehicle: JDict, diag: Diagnostics): AssembledVehicle {
       baseTranslationGlobal: btg ? nodePosition(row, btg.x, btg.y, btg.z) : undefined,
       baseRotationGlobal: xyz(row.baseRotationGlobal),
       targetPos,
+      targetRot,
       light: isLight
         ? {
             innerAngle: typeof row.lightInnerAngle === 'number' ? row.lightInnerAngle : 40,

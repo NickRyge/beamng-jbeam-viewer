@@ -28,6 +28,7 @@ src/
     resolve/unify.ts        unifyParts: fold children into parents (slotOptions rows, $+ merges)
     resolve/tableSchema.ts  Header rows, scope/row modifiers, disable, ids
     math/nodeTransform.ts   nodeRotate/Offset/Move with BeamNG quaternion conventions
+    math/propTransform.ts   Relocated-prop orientation (ref frame + baseRotation + Rx(90)), derived from vanilla
     assemble/assemble.ts    Unified root -> nodes, beams, flexbodies (+wheel-generated groups), props (ref frame,`n                            targetPos), glowMap
     loadVehicle.ts          The pipeline in loader.lua order; returns tree, assembled, variables, diagnostics, timings
     Diagnostics.ts          error/warning/info list with SrcRef
@@ -67,7 +68,10 @@ test/
   integration/loadVehicle.test.ts  Real configs end to end + webview message consistency (env-gated)
   integration/assets.test.ts       Patrol ETK800: meshes found, bbox vs nodes, materials, every texture parses
   integration/cdae.probe.test.ts   Prints etk800.cdae structure (incl. prop node pivots)
-  integration/propfit.probe.test.ts  Evidence that props keep their modelled pose at rest (no frame×baseRotation fit)
+  integration/propfit.probe.test.ts  Evidence that in-place props keep their modelled pose at rest
+  integration/steerfit.probe.test.ts Derivation of the relocated-prop rotation from vanilla steering wheels
+  integration/modmesh.probe.test.ts  Lists every police-mod mesh used on the patrol ETK800 (file, node transform, bbox)
+  propTransform.test.ts     Relocated-prop rotation regression (steering wheel numbers), frame translation, placementMatrix
   dds.test.ts               Synthetic DDS headers (DXT1, DX10 BC7 sRGB, ATI2, size cap)
   e2e/harness.ts            Real webview bundle + page HTML in headless Chrome/Edge (playwright-core, no download);
                             plays host messages, records page/console errors, state(), screenshots

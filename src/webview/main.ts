@@ -45,6 +45,8 @@ const showProps = $<HTMLInputElement>('showProps');
 const showLights = $<HTMLInputElement>('showLights');
 
 // ---------------------------------------------------------------- three.js setup
+// Note: three.js always creates the context with alpha, so the framebuffer alpha must be kept at 1 by the
+// shaders themselves (see meshes.ts FRAG `opaque`), or meshes become see-through to the page.
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
 renderer.setPixelRatio(window.devicePixelRatio);
 const css = getComputedStyle(document.body);
@@ -467,6 +469,24 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
     diagnostics: data?.diagnostics.length ?? 0,
     treeRows: document.querySelectorAll('#tabbody .row').length,
   }),
+  /** Point the camera at a BeamNG-space position from a direction (BeamNG space), at a distance. */
+  focus: (p: [number, number, number], from: [number, number, number], dist: number): void => {
+    vehicleRoot.updateMatrixWorld(true);
+    const target = vehicleRoot.localToWorld(new THREE.Vector3(...p));
+    const dir = vehicleRoot.localToWorld(new THREE.Vector3(...from)).sub(vehicleRoot.localToWorld(new THREE.Vector3())).normalize();
+    controls.target.copy(target);
+    camera.position.copy(target).addScaledVector(dir, dist);
+    controls.update();
+    updateClipPlanes();
+  },
+  /** Render now and read back the framebuffer alpha (0-255) at a point of the canvas. */
+  alphaAt: (fx: number, fy: number): number => {
+    renderer.render(scene, camera);
+    const gl = renderer.getContext();
+    const px = new Uint8Array(4);
+    gl.readPixels(Math.floor(gl.drawingBufferWidth * fx), Math.floor(gl.drawingBufferHeight * (1 - fy)), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    return px[3]!;
+  },
 };
 
 function handleMessage(m: HostToWebview): void {

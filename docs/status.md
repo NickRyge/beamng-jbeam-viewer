@@ -42,9 +42,18 @@ _Last updated: 2026-11-27_
   - The webview now reports its own uncaught errors to the output channel and the HUD.
 - Refactor: the host pipeline moved to `scene/runVehicleView.ts` and the page HTML to `viewer/html.ts` (both vscode-free and testable).
 
+**User feedback round 3 (2026-11-27)**
+- *Meshes randomly see-through:*
+  - Cause: opaque materials wrote the texture's alpha to the framebuffer. BeamNG packs non-opacity data in the base-colour alpha, and three.js always creates the WebGL context with alpha, so the page showed through.
+  - Fix: opaque materials force alpha = 1.
+  - Regression test: the fixture e2e samples the rendered alpha on a 19×19 grid over a mesh whose texture alpha is 0. It fails without the fix.
+- *Prop orientation (spotlight; "inverted Z on export"):* relocated props are now oriented by the ref frame + baseRotation (formula derived from and checked against vanilla data; see DESIGN §2.6). Close-up screenshots in `test-output/etk800-spotlight-*.png`.
+- *"Missing" mesh:* all of the mod's meshes resolve and have geometry (`test/integration/modmesh.probe.test.ts`). The spotlight's lamp parts were inside the roof because of the orientation bug above. If another mesh is still missing, ask the user which one.
+- Fixture e2e made deterministic (awaits texture replies and rendered frames instead of a fixed sleep).
+
 ## Known gaps / notes
 - Generated wheel/tire *nodes* are not built (pressureWheels geometry), only their flexbodies.
-- Relocated props (`baseTranslation*`) keep their modelled orientation. This is an assumption; check it against the in-game spotlight.
+- `baseRotationGlobal` orientation is an assumption (no vanilla ground truth yet).
 - Light props show as markers only (no cone or direction yet).
 - Vanilla mesh `etkc_engbaycrap` (an ETK800 part) is not found in the etk800/common shapes; it is reported as an error.
 - All meshes are drawn double-sided (cheap without lighting, avoids winding issues).

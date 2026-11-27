@@ -25,6 +25,8 @@ export interface MeshGeometry {
   groups: MeshGroup[];
   /** World position of the object's origin (its node chain). Props relocate meshes relative to this. */
   origin: [number, number, number];
+  /** Column-major 4x4 of the node chain (object-local -> shape space). Relocated props undo it. */
+  nodeMatrix: number[];
 }
 
 /** Index into shape.meshes for the object's best visible LOD, or -1. */
@@ -112,5 +114,9 @@ export function extractObject(shape: CdaeShape, objectName: string): MeshGeometr
   }
   const uvs = mesh.tverts.length >= vcount * 2 ? mesh.tverts.slice(0, vcount * 2) : new Float32Array(vcount * 2);
   const origin = applyChain([0, 0, 0], chain, true);
-  return { positions, normals, uvs, indices: Uint32Array.from(indices), groups, origin };
+  const ex = applyChain([1, 0, 0], chain, false);
+  const ey = applyChain([0, 1, 0], chain, false);
+  const ez = applyChain([0, 0, 1], chain, false);
+  const nodeMatrix = [...ex, 0, ...ey, 0, ...ez, 0, ...origin, 1];
+  return { positions, normals, uvs, indices: Uint32Array.from(indices), groups, origin, nodeMatrix };
 }

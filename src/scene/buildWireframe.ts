@@ -1,5 +1,6 @@
 import type { LoadedVehicle } from '../jbeam/loadVehicle';
 import { transformMatrix } from '../jbeam/math/nodeTransform';
+import { toColumnMajor } from '../jbeam/math/propTransform';
 import type { SlotTreeNode } from '../jbeam/resolve/SlotResolver';
 import type { SrcRef } from '../jbeam/util/jtable';
 import type { DiagnosticMsg, TreeNode, VehicleLoadedMsg, WireframeMsg } from '../protocol/messages';
@@ -68,6 +69,7 @@ export function buildVehicleMessage(v: LoadedVehicle, opts: BuildOptions = {}): 
     mesh: p.mesh,
     meshKey: opts.propMeshKeys?.[i],
     targetPos: p.targetPos,
+    targetRot: p.targetRot ? toColumnMajor(p.targetRot) : undefined,
     light: p.light
       ? {
           kind: p.mesh === 'SPOTLIGHT' ? ('spot' as const) : ('point' as const),

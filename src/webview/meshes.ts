@@ -42,6 +42,7 @@ uniform sampler2D opacityMap;
 uniform float hasOpacityMap;
 uniform vec4 color;
 uniform float cutoff;
+uniform float opaque;
 varying vec2 vUv;
 varying vec3 vNormal;
 varying vec3 vViewPos;
@@ -50,6 +51,9 @@ void main() {
   if (hasMap > 0.5) base *= texture2D(map, vUv);
   if (hasOpacityMap > 0.5) base.a *= texture2D(opacityMap, vUv).r;
   if (base.a < cutoff) discard;
+  // Opaque materials: the texture's alpha is not opacity (BeamNG often packs other data there).
+  // Writing it out made meshes "see-through" to the page behind the canvas.
+  if (opaque > 0.5) base.a = 1.0;
   vec3 n = normalize(vNormal);
   // unlit: a cheap view-angle term so shapes stay readable without any lights
   float shade = 0.55 + 0.45 * abs(dot(n, normalize(-vViewPos)));
@@ -79,6 +83,8 @@ interface Pending {
   /** flexbody: full matrix; prop: target position for the mesh origin */
   matrix?: number[];
   targetPos?: [number, number, number];
+  /** column-major 3x3 orientation for the mesh's local geometry (relocated props) */
+  targetRot?: number[];
 }
 
 export class MeshLayer {
@@ -147,7 +153,7 @@ export class MeshLayer {
         continue;
       }
       if (!p.meshKey) continue;
-      this.pending.push({ inst: propInst(p), meshKey: p.meshKey, targetPos: p.targetPos });
+      this.pending.push({ inst: propInst(p), meshKey: p.meshKey, targetPos: p.targetPos, targetRot: p.targetRot });
     }
   }
 
@@ -184,8 +190,7 @@ export class MeshLayer {
       const mats = (g.userData.slots as string[]).map((slot) => this.materialFor(override(slot, p.inst)));
       const obj = new THREE.Mesh(g, mats);
       obj.matrixAutoUpdate = false;
-      if (p.matrix) obj.matrix.fromArray(p.matrix);
-      else if (p.targetPos) obj.matrix.makeTranslation(p.targetPos[0] - m.origin[0], p.targetPos[1] - m.origin[1], p.targetPos[2] - m.origin[2]);
+      obj.matrix.copy(placementMatrix(p, m));
       obj.matrixWorldNeedsUpdate = true;
       obj.userData.inst = p.inst;
       this.root.add(obj);
@@ -235,6 +240,7 @@ export class MeshLayer {
         hasOpacityMap: { value: 0 },
         color: { value: color },
         cutoff: { value: def?.alphaTest ? Math.max(def.alphaRef / 255, 0.01) : -1 },
+        opaque: { value: transparent ? 0 : 1 },
       },
       transparent,
       depthWrite: !transparent,
@@ -363,6 +369,26 @@ export class MeshLayer {
   pickables(): THREE.Object3D[] {
     return this.objects.filter((m) => m.obj.visible).map((m) => m.obj);
   }
+}
+
+/**
+ * Where a mesh instance goes. Geometry arrives in shape space (node chain applied).
+ * - flexbody: its jbeam transform
+ * - relocated prop with orientation: translate(pos) · rot · inverse(nodeMatrix), i.e. local geometry re-oriented
+ * - relocated prop without orientation: moved so its origin lands on pos
+ * - in-place prop: identity (modelled pose)
+ */
+export function placementMatrix(p: Pick<Pending, 'matrix' | 'targetPos' | 'targetRot'>, m: Pick<MeshDataMsg, 'origin' | 'nodeMatrix'>): THREE.Matrix4 {
+  const out = new THREE.Matrix4();
+  if (p.matrix) return out.fromArray(p.matrix);
+  if (p.targetPos && p.targetRot) {
+    const r = new THREE.Matrix4().setFromMatrix3(new THREE.Matrix3().fromArray(p.targetRot));
+    r.setPosition(p.targetPos[0], p.targetPos[1], p.targetPos[2]);
+    const inv = new THREE.Matrix4().fromArray(m.nodeMatrix).invert();
+    return out.multiplyMatrices(r, inv);
+  }
+  if (p.targetPos) return out.makeTranslation(p.targetPos[0] - m.origin[0], p.targetPos[1] - m.origin[1], p.targetPos[2] - m.origin[2]);
+  return out;
 }
 
 function override(slot: string, inst: Instance): string {

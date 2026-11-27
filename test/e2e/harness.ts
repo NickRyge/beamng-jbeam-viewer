@@ -127,6 +127,20 @@ export class WebviewHarness {
     }, encode(msg) as object);
   }
 
+  /** Wait until the page has rendered 
+ more animation frames (after all queued messages). */
+  async nextFrames(n: number): Promise<void> {
+    await this.page.evaluate(
+      (count) =>
+        new Promise<void>((resolve) => {
+          let left = count;
+          const tick = () => (--left <= 0 ? resolve() : requestAnimationFrame(tick));
+          requestAnimationFrame(tick);
+        }),
+      n,
+    );
+  }
+
   async state(): Promise<ViewerState> {
     return this.page.evaluate(() => (window as unknown as { __beamngViewer: { state(): ViewerState } }).__beamngViewer.state());
   }

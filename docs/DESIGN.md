@@ -139,7 +139,12 @@ Non-goals for now:
   - So at func = 0 the game keeps the modelled transform. `baseRotation` only sets the axes that `rotation` (per func unit) turns around.
 - **`baseTranslation`:** moves the mesh origin to idRef + offset in the ref frame (docs): X towards idX, Y towards idY (orthogonalised), Z = Y × X (as in `meshs.lua`; matches the docs' "Y down, Z backwards" example). Metres, except SPOTLIGHT x/y, which are fractions of the idX/idY distances.
 - **`baseTranslationGlobal`:** moves the mesh origin to that vehicle-space point, after node ops (`meshs.lua`).
-- **Relocated props keep their modelled orientation [assumed].** This is unverified; check it on the police spotlight.
+- **Relocated props (`baseTranslation`) are re-oriented [verified on vanilla]:** `M = F · Rx(−bx) · Rz(−bz) · Ry(+by) · Rx(+90°)`, applied to the mesh's **object-local** geometry.
+  - F = [X → idX, Y → idY orthogonalised, Z = X × Y]. It is right-handed, unlike the translation frame, which has Z = Y × X.
+  - Evidence (`test/integration/steerfit.probe.test.ts`): etk800 uses the same ref nodes and baseRotation for its in-place wheel and for the common wheels `steer_01a…05a` (modelled flat at the origin). M reproduces the in-place wheel's dish and spoke directions for all 6 to within ~2°. The sign of `y` is unverified (all vanilla samples have y = 0).
+  - `baseRotationGlobal` (with `baseTranslationGlobal`) is assumed to be `Ry·Rz·Rx · Rx(90°)` ("+Y +Z +X" per the docs); not yet verified.
+  - Implemented in `src/jbeam/math/propTransform.ts` (unit tests: `test/propTransform.test.ts`). The webview places the geometry as `translate(pos) · M · inverse(nodeMatrix)`.
+  - The police mod's spotlight meshes are modelled at the origin, partly below z = 0. Without this rotation, their lamp parts sat inside the roof.
 - **Lights** (SPOTLIGHT/POINTLIGHT) are drawn as coloured marker spheres at their position. Their direction convention is not documented, so no cone is drawn yet.
 
 **Wheels:** `pressureWheels` and the other wheel sections generate nodes at load. Those nodes take the row's `group`/`hubGroup`/`hubcapGroup`, so flexbodies on those groups (tires) count as bound even though we don't generate the nodes yet.

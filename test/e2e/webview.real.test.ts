@@ -59,6 +59,20 @@ describe.skipIf(!GAME || !findBrowser())('webview with real vehicles', () => {
         }
         const s = await h.state();
         const shot = await h.screenshot(`${c.model}-${path.basename(c.config ?? 'defaults')}.png`);
+        if (c.config?.includes('politi')) {
+          // close-ups for checking prop placement against the game
+          for (const [name, p, from, d] of [
+            ['spotlight-side', [0, 0.07, 1.45], [-1, 0.2, 0.3], 0.6],
+            ['spotlight-front', [0, 0.07, 1.45], [0, -1, 0.35], 0.6],
+          ] as const) {
+            await h.page.evaluate(
+              ([pp, ff, dd]) => (window as unknown as { __beamngViewer: { focus(a: unknown, b: unknown, c: unknown): void } }).__beamngViewer.focus(pp, ff, dd),
+              [p, from, d] as const,
+            );
+            await h.page.waitForTimeout(200);
+            await h.screenshot(`${c.model}-${name}.png`);
+          }
+        }
         console.log(`${c.model} ${c.config ?? '(defaults)'}: ${JSON.stringify(s.counts)} nodes ${s.visibleNodes}; textures ${pending.length}; screenshot ${shot}`);
         const warns = h.fromWebview.filter((m) => m.type === 'log' && m.level === 'warn').map((m) => (m as { message: string }).message);
         if (warns.length) console.log('  webview warnings:', warns.slice(0, 5));
