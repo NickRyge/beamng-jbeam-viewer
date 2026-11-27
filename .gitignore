@@ -1,0 +1,9 @@
+node_modules/
+dist/
+out/
+*.vsix
+.vscode-test/
+# never commit game assets
+*.dds
+*.cdae
+*.dae
