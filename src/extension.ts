@@ -1,26 +1,45 @@
+import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { buildVehicleCatalog, type VehicleEntry } from './catalog/VehicleCatalog';
 import { VehiclesTree } from './catalog/VehiclesTree';
+import { PartIndex, type NamespaceIndex } from './jbeam/index/PartIndex';
+import { JsonFileSkimCache, MemorySkimCache, type SkimCache } from './jbeam/index/SkimCache';
+import type { NamespaceSummary } from './protocol/messages';
+import { LooseDirSource } from './vfs/LooseDirSource';
 import { mountSources, type MountResult } from './vfs/mountSources';
+import { normalizeVPath } from './vfs/vpath';
+import { IndexProblems } from './viewer/problems';
 import { ViewerPanel } from './viewer/ViewerPanel';
 
-let log: vscode.OutputChannel;
-/** Mounted lazily on first use; reset when settings or workspace folders change. */
-let mounted: Promise<MountResult & { catalog: VehicleEntry[] }> | undefined;
-let tree: VehiclesTree;
+interface Mounted extends MountResult {
+  catalog: VehicleEntry[];
+  index: PartIndex;
+}
 
-function getMount(): Promise<MountResult & { catalog: VehicleEntry[] }> {
+let log: vscode.OutputChannel;
+let problems: IndexProblems;
+let tree: VehiclesTree;
+let skimCache: Promise<SkimCache>;
+/** Mounted lazily on first use; reset when settings, workspace folders or the file set change. */
+let mounted: Promise<Mounted> | undefined;
+
+function getMount(): Promise<Mounted> {
   if (!mounted) {
     const cfg = vscode.workspace.getConfiguration('beamngViewer');
-    mounted = mountSources({
-      gamePath: cfg.get<string>('gamePath') || undefined,
-      extraMods: cfg.get<string[]>('extraMods') ?? [],
-      workspaceFolders: (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath),
-    }).then((r) => {
+    mounted = Promise.all([
+      mountSources({
+        gamePath: cfg.get<string>('gamePath') || undefined,
+        extraMods: cfg.get<string[]>('extraMods') ?? [],
+        workspaceFolders: (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath),
+      }),
+      skimCache,
+    ]).then(([r, cache]) => {
       log.appendLine(`Mounted ${r.vfs.getSources().length} sources in ${r.millis} ms (game: ${r.gamePath ?? 'not found'})`);
       for (const w of r.warnings) log.appendLine(`WARN ${w}`);
       if (r.warnings.length) void vscode.window.showWarningMessage(`BeamNG Viewer: ${r.warnings[0]}`);
-      return { ...r, catalog: buildVehicleCatalog(r.vfs) };
+      const m: Mounted = { ...r, catalog: buildVehicleCatalog(r.vfs), index: new PartIndex(r.vfs, cache) };
+      void indexWorkspaceNamespaces(m);
+      return m;
     });
   }
   return mounted;
@@ -29,30 +48,85 @@ function getMount(): Promise<MountResult & { catalog: VehicleEntry[] }> {
 function resetMount(): void {
   void mounted?.then((r) => r.vfs.dispose());
   mounted = undefined;
+  problems?.clear();
   tree?.refresh();
+}
+
+function summarize(ns: NamespaceIndex): NamespaceSummary {
+  const errors = ns.diagnostics.filter((d) => d.severity === 'error').length;
+  return {
+    namespace: ns.namespace,
+    files: ns.fileCount,
+    parts: ns.parts.size,
+    rejected: ns.rejected.size,
+    errors,
+    warnings: ns.diagnostics.length - errors,
+    millis: ns.millis,
+    cacheHits: ns.cacheHits,
+  };
+}
+
+/** Index namespaces, log them, publish problems, persist the skim cache. */
+async function indexNamespaces(m: Mounted, names: string[]): Promise<NamespaceIndex[]> {
+  const result = await Promise.all(names.map((n) => m.index.namespace(n)));
+  for (const ns of result) {
+    const s = summarize(ns);
+    log.appendLine(
+      `Indexed ${s.namespace}: ${s.parts} parts in ${s.files} files, ${s.rejected} rejected, ${s.errors} errors, ${s.warnings} warnings (${s.millis} ms, ${s.cacheHits} cached)`,
+    );
+    for (const d of ns.diagnostics) {
+      log.appendLine(`  ${d.severity.toUpperCase()} ${d.vpath}:${d.line + 1}:${d.col + 1} [${d.source.label}] ${d.message}`);
+    }
+    problems.update(ns);
+  }
+  await m.index.saveCache().catch((e) => log.appendLine(`WARN could not save index cache: ${String(e)}`));
+  return result;
+}
+
+/** In the background, index every vehicle namespace the workspace mod touches (+ common) so Problems fills in. */
+async function indexWorkspaceNamespaces(m: Mounted): Promise<void> {
+  const wsLabels = new Set(m.vfs.getSources().filter((s) => s.kind === 'workspace').map((s) => s.label));
+  if (!wsLabels.size) return;
+  const models = m.catalog.filter((v) => v.sources.some((s) => wsLabels.has(s))).map((v) => v.model);
+  try {
+    await indexNamespaces(m, [...models, 'common']);
+  } catch (e) {
+    log.appendLine(`ERROR indexing workspace: ${String(e)}`);
+  }
 }
 
 /** Open a viewer panel for `model`, using parts config `config` (VPath) or slot defaults. */
 async function openViewer(context: vscode.ExtensionContext, model: string, config?: string): Promise<void> {
-  const r = await getMount();
-  const v = r.catalog.find((c) => c.model.toLowerCase() === model.toLowerCase());
+  const m = await getMount();
+  const v = m.catalog.find((c) => c.model.toLowerCase() === model.toLowerCase());
   if (!v) {
     void vscode.window.showErrorMessage(`BeamNG Viewer: vehicle "${model}" not found in any loaded source.`);
     return;
   }
   log.appendLine(`Open ${v.model} ${config ?? '(slot defaults)'}`);
   const panel = new ViewerPanel(context.extensionUri, log, v.model);
-  panel.show({ model: v.model, config, configCount: v.configs.length, jbeamCount: v.jbeamCount, sources: v.sources });
+  const index = await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Window, title: `BeamNG: indexing ${v.model}…` },
+    () => indexNamespaces(m, [v.model, 'common']),
+  );
+  panel.show({
+    model: v.model,
+    config,
+    configCount: v.configs.length,
+    jbeamCount: v.jbeamCount,
+    sources: v.sources,
+    index: index.map(summarize),
+  });
 }
 
 async function pickVehicle(context: vscode.ExtensionContext): Promise<void> {
-  const r = await vscode.window.withProgress(
-    { location: vscode.ProgressLocation.Window, title: 'BeamNG: indexing vehicles…' },
+  const m = await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Window, title: 'BeamNG: loading sources…' },
     () => getMount(),
   );
   const modelPick = await vscode.window.showQuickPick(
-    r.catalog.map((v) => ({ label: v.model, description: `${v.configs.length} configs`, detail: v.sources.join(', '), v })),
-    { placeHolder: `Pick a vehicle (${r.catalog.length} found)`, matchOnDetail: true },
+    m.catalog.map((v) => ({ label: v.model, description: `${v.configs.length} configs`, detail: v.sources.join(', '), v })),
+    { placeHolder: `Pick a vehicle (${m.catalog.length} found)`, matchOnDetail: true },
   );
   if (!modelPick) return;
   const v = modelPick.v;
@@ -79,25 +153,51 @@ async function renderPcFile(context: vscode.ExtensionContext, uri?: vscode.Uri):
 }
 
 async function showSources(): Promise<void> {
-  const r = await getMount();
+  const m = await getMount();
   log.appendLine('--- Sources (highest priority first) ---');
-  for (const s of r.vfs.getSources()) {
+  for (const s of m.vfs.getSources()) {
     log.appendLine(`[${s.kind} p=${s.priority}] ${s.label}  (${s.fileCount} files)  ${s.id}`);
   }
   log.show(true);
 }
 
+/** A jbeam on disk changed: re-index its namespace (content changes are picked up via fingerprints). */
+async function onJbeamChanged(uri: vscode.Uri): Promise<void> {
+  if (!mounted) return;
+  const m = await mounted;
+  for (const s of m.vfs.getSources()) {
+    if (!(s instanceof LooseDirSource)) continue;
+    const rel = path.relative(s.id, uri.fsPath);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) continue;
+    const vpath = normalizeVPath(rel);
+    if (!s.has(vpath) || !/^\/vehicles\/[^/]+\//i.test(vpath)) continue;
+    m.index.invalidate(vpath);
+    await indexNamespaces(m, [vpath]);
+    return;
+  }
+}
+
 export function activate(context: vscode.ExtensionContext): void {
   log = vscode.window.createOutputChannel('BeamNG Viewer');
   log.appendLine('BeamNG Viewer activated');
+  problems = new IndexProblems();
+  const cacheFile = path.join(context.globalStorageUri.fsPath, 'skim-cache.json');
+  skimCache = JsonFileSkimCache.load(cacheFile).catch(() => new MemorySkimCache());
   tree = new VehiclesTree(async () => {
-    const r = await getMount();
-    const workspaceLabels = new Set(r.vfs.getSources().filter((s) => s.kind === 'workspace').map((s) => s.label));
-    return { catalog: r.catalog, workspaceLabels };
+    const m = await getMount();
+    const workspaceLabels = new Set(m.vfs.getSources().filter((s) => s.kind === 'workspace').map((s) => s.label));
+    return { catalog: m.catalog, workspaceLabels };
   });
 
+  const watcher = vscode.workspace.createFileSystemWatcher('**/*.jbeam');
   context.subscriptions.push(
     log,
+    problems,
+    watcher,
+    watcher.onDidChange((u) => void onJbeamChanged(u)),
+    // file set changed: listings are stale, remount
+    watcher.onDidCreate(() => resetMount()),
+    watcher.onDidDelete(() => resetMount()),
     vscode.window.registerTreeDataProvider('beamngViewer.vehicles', tree),
     vscode.commands.registerCommand('beamngViewer.pickVehicle', () => pickVehicle(context)),
     vscode.commands.registerCommand('beamngViewer.open', (model: string, config?: string) =>

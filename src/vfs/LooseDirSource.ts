@@ -65,6 +65,13 @@ export class LooseDirSource implements IFileSource {
     return fs.promises.readFile(f.abs);
   }
 
+  async fingerprint(vpath: string): Promise<string> {
+    const f = this.files.get(vkey(vpath));
+    if (!f) throw new Error(`Not found in ${this.label}: ${vpath}`);
+    const st = await fs.promises.stat(f.abs);
+    return `f${Math.trunc(st.mtimeMs)}-${st.size}`;
+  }
+
   dispose(): void {
     this.files.clear();
   }

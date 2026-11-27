@@ -70,6 +70,12 @@ export class ZipSource implements IFileSource {
     });
   }
 
+  async fingerprint(vpath: string): Promise<string> {
+    const e = this.entries.get(vkey(vpath));
+    if (!e) throw new Error(`Not found in ${this.label}: ${vpath}`);
+    return `z${e.entry.crc32.toString(16)}-${e.entry.uncompressedSize}`;
+  }
+
   dispose(): void {
     this.entries.clear();
     this.zip.close();

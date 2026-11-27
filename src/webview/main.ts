@@ -64,6 +64,12 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
         `config:  ${v.config ?? '(defaults)'}`,
         `jbeam:   ${v.jbeamCount} files, ${v.configCount} configs`,
         `sources: ${v.sources.join(', ')}`,
+        ...(v.index ?? []).map(
+          (n) =>
+            `index:   ${n.namespace}  ${n.parts} parts / ${n.files} files` +
+            `${n.rejected ? `, ${n.rejected} rejected` : ''}, ${n.errors} errors, ${n.warnings} warnings` +
+            `  (${n.millis} ms${n.cacheHits ? `, ${n.cacheHits} cached` : ''})`,
+        ),
       ].join('\n');
       break;
     }

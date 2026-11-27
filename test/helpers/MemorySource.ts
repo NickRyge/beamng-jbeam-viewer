@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { IFileSource, SourceKind } from '../../src/vfs/types';
 import { normalizeVPath, vkey } from '../../src/vfs/vpath';
 
@@ -32,6 +33,16 @@ export class MemorySource implements IFileSource {
     const f = this.files.get(vkey(vpath));
     if (!f) throw new Error(`missing ${vpath}`);
     return f.data;
+  }
+  async fingerprint(vpath: string) {
+    const f = this.files.get(vkey(vpath));
+    if (!f) throw new Error(`missing ${vpath}`);
+    return 'm' + createHash('sha1').update(f.data).digest('hex');
+  }
+  /** Test helper: replace a file's content. */
+  write(p: string, content: string) {
+    const vpath = normalizeVPath(p);
+    this.files.set(vkey(vpath), { vpath, data: Buffer.from(content) });
   }
   dispose() {}
 }

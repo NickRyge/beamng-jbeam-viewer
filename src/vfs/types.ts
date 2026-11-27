@@ -20,5 +20,10 @@ export interface IFileSource {
   list(prefixKey: string): string[];
   has(vpath: string): boolean;
   read(vpath: string): Promise<Buffer>;
+  /**
+   * Cheap content fingerprint for cache keys. It changes whenever the file changes.
+   * Zip: crc32+size from the central directory (no read). Loose: mtime+size.
+   */
+  fingerprint(vpath: string): Promise<string>;
   dispose(): void;
 }

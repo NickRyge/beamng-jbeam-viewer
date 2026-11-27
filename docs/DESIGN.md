@@ -35,8 +35,17 @@ Non-goals for now:
 - **The game uses a layered virtual filesystem.** A mod file shadows a game file with the same virtual path. Paths are case-insensitive (Windows) [assumed for VFS lookups]. Normalise to lower case for keys, but keep the original casing for display.
 
 ### 2.2 JBeam
-- Lax JSON. It allows `//` and `/* */` comments, missing commas, and trailing commas. `ConvertFrom-Json` and standard JSON parsers reject it.
-- The game parses it with its own `jsonReadFile`. Our parser must accept everything that one accepts.
+- **SJSON [verified, `lua/common/json.lua` → LuaJIT string.buffer; reference grammar `lua/common/ljson.lua`].** The same reader handles `.jbeam`, `.pc` and `materials.json`. Standard JSON parsers (e.g. `ConvertFrom-Json`) reject it.
+  - Commas are whitespace, anywhere and in any number.
+  - `//` and `/* */` comments. A nested `/*` is an error; an unterminated block comment runs to EOF.
+  - Keys may be unquoted (`[A-Za-z0-9_]+`). The separator is `:` or `=`.
+  - The root may be implicit (bare `key: value` pairs).
+  - Numbers: a leading `+` is allowed, as are `-.5`, `1#INF00` and `Infinity`. A bare `.5` is not.
+  - Unknown string escapes (`\u`, `\/`) are kept literally.
+  - `null` deletes an object key. Duplicate keys: the last wins.
+  - Anything after the root value is ignored.
+  - **Any syntax error makes the game drop the whole file.**
+  - Implemented in `src/jbeam/parse/sjson.ts`, with tests in `test/sjson.test.ts`.
 - A `.jbeam` file is a dictionary of `"partName": { ... }`. Each part has `information`, `slotType` (string, or array), `slots` (v1) or `slots2` (v2), and sections: `nodes`, `beams`, `triangles`, `flexbodies`, `props`, `variables` and many more.
 - **A part fits slots of its `slotType`. The slots themselves are declared by some other part, usually in another file.** One file is never enough on its own.
 - **Table sections** (`nodes`, `beams`, `flexbodies`, `props`, `slots`, `variables`, ...) work like this:
@@ -74,6 +83,12 @@ Non-goals for now:
 **What "forward loading" means for us.** It does NOT mean skipping the index. Going down the tree needs `partName → file` lookups, and those need an index. The index is a single cheap pass, cached and invalidated per file. After that, resolving never searches backward: root, then slots, then children.
 
 **Optimisation over the game.** The index records each part's **byte span** in its file. Resolving then fully parses only the parts that were chosen, not every part in common.
+
+**Index rules as built (M1):**
+- The game ignores parts without a valid `slotType`. We do the same and add a diagnostic.
+- A file with a syntax error loses all its parts. We list them under `rejected` (shown, never used).
+- Duplicate part names in one namespace: the game's winner depends on Lua hash order. We pick the higher-priority source (mod over game) and warn.
+- Measured on etk800 + common: 4,533 parts, cold index ~3 s (common is 2.7 s of that), warm ~30 ms via the skim cache. Skim spans matched a full parse for every part.
 
 ### 2.4 `.pc` (parts config) [verified on `vehicles/etk800/854_politi_patrol_A.pc`]
 - Plain JSON (strict, so far).
@@ -242,8 +257,8 @@ There are two runtimes.
 - Webview memory: prefer compressed GPU textures, and cap mip levels if needed.
 
 ## 7. Milestones (each one is committed and shown to the user)
-- **M0. Skeleton.** Extension scaffold, build, a webview with a spinning three.js test cube, settings, and a `VirtualFS` that lists game vehicles from the zips. *Done when:* `F5`, then "Pick vehicle", lists the models.
-- **M1. Parse and index.** `LaxJsonParser` with source maps, `SkimScanner` and `PartIndex` with a disk cache. *Done when:* every jbeam in `common.zip` and `etk800.zip` parses, and the duplicates/errors report matches the game log behaviour.
+- **M0 ✅. Skeleton.** Extension scaffold, build, a webview with a spinning three.js test cube, settings, and a `VirtualFS` that lists game vehicles from the zips. *Done when:* `F5`, then "Pick vehicle", lists the models.
+- **M1 ✅. Parse and index.** `LaxJsonParser` with source maps, `SkimScanner` and `PartIndex` with a disk cache. *Done when:* every jbeam in `common.zip` and `etk800.zip` parses, and the duplicates/errors report matches the game log behaviour.
 - **M2. Resolve and wireframe.** `PcFile`, `SlotResolver`, `VariableScope`, `ExpressionEvaluator`, `TableReader`, and the nodes+beams part of `Assembler`. The webview shows the node cloud, beam lines and part tree, and clicking jumps to source. *Done when:* `854_politi_patrol_A.pc` renders the whole ETK800 node/beam structure, mod parts included.
 - **M3. Flexbodies and textures.** `CdaeLoader` (after summarising the spec), `MeshIndex`, `MaterialIndex`, `DdsParser` plus BC decode/upload, unlit `full` mode. *Done when:* the patrol ETK800 shows with its body textures, including mod skin materials.
 - **M4. Props and layer views.** `PropInst` placement, light gizmos, the per-layer shader modes and the UV checker.

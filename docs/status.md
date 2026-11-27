@@ -6,28 +6,46 @@ _Last updated: 2026-11-27_
 | | Milestone | State |
 |---|---|---|
 | M0 | Skeleton: extension, build, webview test cube, settings, VFS + vehicle picker | ✅ done |
-| M1 | Lax JSON parser with source maps, part index + disk cache | ⏭ next |
-| M2 | .pc → slot tree → nodes/beams wireframe, click-to-source | |
+| M1 | SJSON parser with source maps, part index + disk cache, Problems integration | ✅ done |
+| M2 | .pc → slot tree → nodes/beams wireframe, click-to-source | ⏭ next |
 | M3 | Flexbodies (cdae) + textures (DDS incl. BC7) | |
 | M4 | Props, light gizmos, per-PBR-layer views | |
 | M5 | Paints, DAE fallback, live reload, diagnostics | |
 
-## What works now (M0)
-- An Activity Bar icon **BeamNG Viewer** opens a **Vehicles** tree. Vehicles the mod touches are starred and listed first, each with its configs underneath. Clicking a config opens a viewer panel. The panel shows a spinning test cube and the vehicle summary; it does not render the vehicle yet.
-- A **▶ Render** button sits on any open `.pc` file. Right-clicking a `.pc` in the Explorer does the same.
-- Commands: Pick Vehicle (quick pick), Reload Sources, Show Loaded Sources.
-- Pressing F5 opens a test window with other extensions disabled and `danish_police_live` as the workspace.
-- Tests fail on any Node deprecation (`--throw-deprecation`). The DEP0005 the user saw did not come from our code: yauzl only falls back to `new Buffer` on Node < 4.5, and verified runs are clean.
-- Mounting all 126 game zips (central directories only) takes about 0.4 s. The catalog finds 125 models (it includes non-car "vehicles" such as barrels and the anticut).
-- The `danish_police_live` mod layers correctly over etk800, lansdale, roamer, sunburst2, van and vivace.
+## What works now
+**UI**
+- The Activity Bar **BeamNG Viewer** shows a **Vehicles** tree (mod vehicles starred and first). Click a `.pc` to open a viewer panel.
+- A **▶ Render** button sits on `.pc` files.
+- Commands: Pick Vehicle, Reload Sources, Show Loaded Sources.
+
+**Viewer panel (still a test cube)**
+- The HUD shows the part index for the vehicle dir and common: parts, files, rejected parts, errors, warnings, time and cache hits.
+
+**Parser (M1)**
+- Matches the game's SJSON reader (`lua/common/ljson.lua`): commas as whitespace, comments, unquoted keys, `=`, implicit root, the game's number and escape quirks, `null` deleting keys.
+- Any syntax error rejects the file, as in the game.
+
+**Index (M1)**
+- The skim index records part → file + byte span + slotType per namespace. A vehicle's own dir wins over common. Duplicates are resolved by source priority, with a warning.
+- The skim cache lives in the extension's global storage (`skim-cache.json`).
+- Measured: etk800 + common (947 files, 4,533 parts) takes ~3 s cold and ~30 ms warm.
+- Verified: every jbeam/.pc/materials.json in etk800 + common parses, and the skim spans equal a full parse for every part.
+
+**Problems panel**
+- When a workspace opens, every vehicle the mod touches (+ common) is indexed in the background. Errors and warnings in the mod's jbeam files appear in the **Problems** panel and in the "BeamNG Viewer" output.
+- Saving a `.jbeam` re-indexes its namespace. Creating or deleting one remounts.
+
+## Findings in danish_police_live
+- `vehicles/vivace/vivace_politi_skins copy.jbeam` duplicates `vivace_skin_politi_patrol` and `vivace_skin_politi_dog` from `vivace_politi_skins.jbeam`. Which one the game uses is unpredictable.
 
 ## Known gaps / notes
-- The catalog lists every folder under `/vehicles/` that has jbeam, including props and trailers. Filtering by `info.json` "Type" can come later.
-- Mods in the user `mods/` folder are not auto-mounted. Only the workspace and `extraMods` are, on purpose for now.
-- The UI is not checked by automated tests. It needs a manual F5 check (see getting-started.md, "Try it").
+- The catalog includes non-car "vehicles" (props, trailers).
+- Mods in the user `mods/` folder are not auto-mounted (workspace + `extraMods` only).
+- The skim cache file grows and is never pruned (small: metadata only). Prune it later if needed.
+- The UI is not covered by automated tests; it needs a manual F5 check.
 
-## Next step (M1)
-1. `LaxJsonParser`: comments, missing or trailing commas, a source map per value, error recovery.
-2. `SkimScanner`: top-level part names, `slotType` and byte span per part.
-3. `PartIndex` per namespace (`/vehicles/<model>/`, `/vehicles/common/`), with duplicate diagnostics and a disk cache.
-4. Integration test: every `.jbeam` in `common.zip` and `etk800.zip` parses, with timings.
+## Next step (M2)
+1. `PcFile`: format 1/2, `parts`, `vars`, `paints`, `mainPartName`.
+2. Port `slotSystem.fillSlots_rec`/`partFitsSlot`: `slots` v1 + `slots2`, defaults, the `.pc` choice. First check how `.pc` keys map to slots (`getChildNodeForSlotId`).
+3. `VariableScope` + `ExpressionEvaluator` (`$var`, `$=expr`), then `TableReader` (header rows, scope/row modifiers, `disable`).
+4. Assemble nodes and beams (with nodeOffset/nodeMove), render the node cloud + beam lines + a part tree, and click to jump to source.
