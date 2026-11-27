@@ -1,0 +1,183 @@
+/**
+ * Host-side asset service for one vehicle view: finds flexbody meshes in .cdae files, extracts
+ * their geometry, resolves materials, and loads textures on request.
+ */
+import { decodeCdae, type CdaeShape } from '../mesh/cdae';
+import { extractObject } from '../mesh/geometry';
+import { MeshIndex, type MeshNamespace, type ShapeFileRef } from '../mesh/MeshIndex';
+import { MaterialIndex, type MaterialNamespace } from '../material/MaterialIndex';
+import type { JFlexbody } from '../jbeam/assemble/assemble';
+import type { DiagnosticMsg, MaterialMsg, MeshDataMsg, TextureMsg } from '../protocol/messages';
+import { parseDds } from '../texture/dds';
+import type { VirtualFS } from '../vfs/VirtualFS';
+
+export function meshKeyOf(ref: ShapeFileRef, object: string): string {
+  return `${ref.vpath}#${object}`;
+}
+
+/** Small LRU of decoded shapes (etk800.cdae decodes in ~90 ms; avoid repeating it). */
+class ShapeCache {
+  private readonly map = new Map<string, Promise<CdaeShape>>();
+  constructor(private readonly max = 6) {}
+  get(ref: ShapeFileRef): Promise<CdaeShape> {
+    const key = `${ref.source.id}|${ref.vpath}`;
+    let p = this.map.get(key);
+    if (p) {
+      this.map.delete(key);
+      this.map.set(key, p);
+      return p;
+    }
+    p = ref.source.read(ref.vpath).then((b) => decodeCdae(b));
+    this.map.set(key, p);
+    p.catch(() => this.map.delete(key));
+    while (this.map.size > this.max) this.map.delete(this.map.keys().next().value!);
+    return p;
+  }
+}
+
+const shapeCache = new ShapeCache();
+
+export interface ResolvedFlexbodies {
+  /** flexbody index -> mesh key (undefined if not found) */
+  keys: Array<string | undefined>;
+  /** mesh key -> where to load it */
+  refs: Map<string, { ref: ShapeFileRef; object: string }>;
+  diagnostics: DiagnosticMsg[];
+}
+
+export class SceneAssets {
+  private meshNs: MeshNamespace[] = [];
+  private matNs: MaterialNamespace[] = [];
+
+  constructor(
+    private readonly vfs: VirtualFS,
+    private readonly meshIndex: MeshIndex,
+    private readonly materialIndex: MaterialIndex,
+  ) {}
+
+  async prepare(model: string): Promise<DiagnosticMsg[]> {
+    [this.meshNs, this.matNs] = await Promise.all([this.meshIndex.forVehicle(model), this.materialIndex.forVehicle(model)]);
+    const diags: DiagnosticMsg[] = [];
+    for (const ns of this.meshNs) {
+      for (const d of ns.diagnostics) diags.push({ severity: d.severity, message: d.message, src: { vpath: d.vpath, line: 0, col: 0 } });
+    }
+    return diags;
+  }
+
+  resolveFlexbodies(flexbodies: JFlexbody[]): ResolvedFlexbodies {
+    const out: ResolvedFlexbodies = { keys: [], refs: new Map(), diagnostics: [] };
+    const reported = new Set<string>();
+    for (const fb of flexbodies) {
+      const ref = MeshIndex.find(fb.mesh, this.meshNs);
+      if (!ref) {
+        out.keys.push(undefined);
+        if (!reported.has(fb.mesh)) {
+          reported.add(fb.mesh);
+          out.diagnostics.push({ severity: 'error', message: `Mesh "${fb.mesh}" not found in any shape file of the vehicle dir or common`, src: fb.src });
+        }
+        continue;
+      }
+      const key = meshKeyOf(ref, fb.mesh);
+      out.keys.push(key);
+      out.refs.set(key, { ref, object: fb.mesh });
+    }
+    return out;
+  }
+
+  /** Load all meshes, grouped by file so each shape decodes once. */
+  async loadMeshes(
+    refs: ResolvedFlexbodies['refs'],
+    onMesh: (m: MeshDataMsg) => void,
+    diags: DiagnosticMsg[],
+  ): Promise<Set<string>> {
+    const byFile = new Map<string, Array<{ key: string; ref: ShapeFileRef; object: string }>>();
+    for (const [key, r] of refs) {
+      const fk = `${r.ref.source.id}|${r.ref.vpath}`;
+      byFile.set(fk, [...(byFile.get(fk) ?? []), { key, ...r }]);
+    }
+    const materials = new Set<string>();
+    for (const items of byFile.values()) {
+      let shape: CdaeShape;
+      try {
+        shape = await shapeCache.get(items[0]!.ref);
+      } catch (e) {
+        diags.push({ severity: 'error', message: `Could not decode ${items[0]!.ref.vpath}: ${String(e)}`, src: { vpath: items[0]!.ref.vpath, line: 0, col: 0 } });
+        continue;
+      }
+      for (const it of items) {
+        const g = extractObject(shape, it.object);
+        if (!g) {
+          diags.push({ severity: 'warning', message: `Mesh "${it.object}" has no visible geometry in ${it.ref.vpath}` });
+          continue;
+        }
+        for (const grp of g.groups) materials.add(grp.material);
+        onMesh({ key: it.key, ...g });
+      }
+    }
+    return materials;
+  }
+
+  private glowMap = new Map<string, { off?: string }>();
+
+  /** Light slots: mesh material name -> real material (the "off" state). */
+  setGlowMap(glowMap: Map<string, { off?: string }>): void {
+    this.glowMap = glowMap;
+  }
+
+  /** The material a mesh slot actually uses (glowMap redirect, or itself). */
+  effectiveName(slot: string): string {
+    return this.glowMap.get(slot)?.off ?? slot;
+  }
+
+  material(slot: string): MaterialMsg | null {
+    const m = MaterialIndex.find(this.effectiveName(slot), this.matNs);
+    if (!m) return null;
+    return {
+      name: m.name,
+      maps: m.maps,
+      baseColorFactor: m.baseColorFactor,
+      opacityFactor: m.opacityFactor,
+      emissiveFactor: m.emissiveFactor,
+      alphaTest: m.alphaTest,
+      alphaRef: m.alphaRef,
+      translucent: m.translucent,
+      doubleSided: m.doubleSided,
+      usesPaint: m.usesPaint,
+    };
+  }
+
+  materialDiagnostics(slots: Iterable<string>): DiagnosticMsg[] {
+    const out: DiagnosticMsg[] = [];
+    const used = new Set<string>();
+    for (const slot of slots) {
+      if (!slot) continue;
+      const name = this.effectiveName(slot);
+      used.add(name);
+      if (!MaterialIndex.find(name, this.matNs)) {
+        const via = name !== slot ? ` (glowMap slot "${slot}")` : '';
+        out.push({ severity: 'warning', message: `Material "${name}"${via} is not defined in any materials.json of the vehicle dir or common (shown untextured)` });
+      }
+    }
+    for (const ns of this.matNs) {
+      for (const miss of ns.missingTextures) {
+        if (!used.has(miss.material)) continue;
+        out.push({ severity: 'warning', message: `Material "${miss.material}": texture "${miss.path}" not found`, src: { vpath: miss.file, line: 0, col: 0 } });
+      }
+    }
+    return out;
+  }
+
+  async texture(vpath: string): Promise<TextureMsg> {
+    try {
+      const buf = await this.vfs.read(vpath);
+      if (/\.dds$/i.test(vpath)) {
+        const t = parseDds(buf);
+        return { vpath, kind: 'compressed', format: t.format as 'rgba8', srgb: t.srgb, width: t.width, height: t.height, mips: t.mips.map((m) => Uint8Array.from(m)), completeChain: t.completeChain };
+      }
+      const mime = /\.png$/i.test(vpath) ? 'image/png' : 'image/jpeg';
+      return { vpath, kind: 'image', mime, bytes: Uint8Array.from(buf) };
+    } catch (e) {
+      return { vpath, kind: 'error', message: e instanceof Error ? e.message : String(e) };
+    }
+  }
+}

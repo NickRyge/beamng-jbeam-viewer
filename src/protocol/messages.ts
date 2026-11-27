@@ -70,20 +70,81 @@ export interface WireframeMsg {
   beamSrc: number[];
 }
 
+export interface FlexbodyMsg {
+  mesh: string;
+  /** Key of the geometry ("<cdae vpath>#<object>"); undefined when the mesh was not found. */
+  meshKey?: string;
+  /** Column-major 4x4 in BeamNG space. */
+  matrix: number[];
+  partPath: string;
+  src?: SrcRef;
+  materialOverride: Array<[string, string]>;
+  /** False when the game would not draw it (no nodes in its groups). */
+  shownInGame: boolean;
+}
+
 export interface VehicleLoadedMsg {
   mainPartName?: string;
   tree?: TreeNode;
   wireframe?: WireframeMsg;
+  flexbodies: FlexbodyMsg[];
+  /** .pc paints (baseColor RGBA 0..1), used by materials with instanceDiffuse. */
+  paints: Array<{ baseColor: [number, number, number, number] }>;
   diagnostics: DiagnosticMsg[];
   timings: Record<string, number>;
 }
 
+export interface MeshDataMsg {
+  key: string;
+  positions: Float32Array;
+  normals: Float32Array;
+  uvs: Float32Array;
+  indices: Uint32Array;
+  groups: Array<{ start: number; count: number; material: string }>;
+}
+
+export type LayerKind = 'baseColor' | 'normal' | 'roughness' | 'metallic' | 'ao' | 'opacity' | 'emissive';
+
+export interface MaterialMsg {
+  name: string;
+  /** Texture VPaths per layer. */
+  maps: Partial<Record<LayerKind, string>>;
+  baseColorFactor: [number, number, number, number];
+  opacityFactor?: number;
+  emissiveFactor?: [number, number, number];
+  alphaTest: boolean;
+  alphaRef: number;
+  translucent: boolean;
+  doubleSided: boolean;
+  usesPaint: boolean;
+}
+
+export type TextureMsg =
+  | {
+      vpath: string;
+      kind: 'compressed';
+      format: 'bc1' | 'bc2' | 'bc3' | 'bc4' | 'bc5' | 'bc7' | 'rgba8';
+      srgb: boolean;
+      width: number;
+      height: number;
+      mips: Uint8Array[];
+      completeChain: boolean;
+    }
+  | { vpath: string; kind: 'image'; mime: string; bytes: Uint8Array }
+  | { vpath: string; kind: 'error'; message: string };
+
 export type HostToWebview =
   | { type: 'vehicle/show'; version: number; vehicle: VehicleSummary }
   | { type: 'vehicle/loaded'; version: number; data: VehicleLoadedMsg }
-  | { type: 'vehicle/error'; version: number; message: string };
+  | { type: 'vehicle/error'; version: number; message: string }
+  | { type: 'mesh/data'; mesh: MeshDataMsg }
+  | { type: 'materials'; materials: Record<string, MaterialMsg | null> }
+  | { type: 'meshes/done'; diagnostics: DiagnosticMsg[]; millis: number }
+  | { type: 'texture/data'; texture: TextureMsg };
 
 export type WebviewToHost =
   | { type: 'ready'; version: number }
   | { type: 'reveal'; src: SrcRef }
+  | { type: 'texture/request'; vpath: string }
+  | { type: 'capabilities'; compressed: string[] }
   | { type: 'log'; level: 'info' | 'warn' | 'error'; message: string };

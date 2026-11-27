@@ -1,4 +1,4 @@
-export type SourceKind = 'workspace' | 'mod' | 'game';
+export type SourceKind = 'workspace' | 'mod' | 'game' | 'cache';
 
 /**
  * One layer of the virtual filesystem: a loose folder or a zip archive.
@@ -20,6 +20,8 @@ export interface IFileSource {
   list(prefixKey: string): string[];
   has(vpath: string): boolean;
   read(vpath: string): Promise<Buffer>;
+  /** First `bytes` bytes of a file (fewer if the file is shorter). Zip entries stop inflating early. */
+  readPrefix(vpath: string, bytes: number): Promise<Buffer>;
   /**
    * Cheap content fingerprint for cache keys. It changes whenever the file changes.
    * Zip: crc32+size from the central directory (no read). Loose: mtime+size.

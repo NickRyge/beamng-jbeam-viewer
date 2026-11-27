@@ -33,7 +33,13 @@ src/
     Diagnostics.ts          error/warning/info list with SrcRef
     util/jtable.ts          Lua-table helpers (deepcopy keeping SRC, isDict, tableMerge, sign)
   config/PcFile.ts          .pc parsing (format, parts, partsTree, vars, paints, mainPartName)
-  scene/buildWireframe.ts   LoadedVehicle -> compact WireframeMsg + TreeNode for the webview
+  mesh/cdae.ts              .cdae decoder (header-only read + full zstd/msgpack body); see docs/cdae.md
+  mesh/geometry.ts          Object -> triangles (best LOD, strips/fans, node transform chain, material groups)
+  mesh/MeshIndex.ts         Object name -> shape file per namespace; uses the game's temp/ cdae cache for mod .dae
+  material/MaterialIndex.ts *.materials.json by mapTo/name; v1.5 + legacy keys; .png->.dds texture resolution
+  texture/dds.ts            DDS parser (BC1-5, BC7, RGBA), size cap by dropping top mips
+  scene/SceneAssets.ts      Per-view assets: resolve flexbody meshes, stream geometry, glowMap-aware materials, textures
+  scene/buildWireframe.ts   LoadedVehicle -> compact WireframeMsg + flexbody instances + TreeNode for the webview
   util/pmap.ts              Promise map with a concurrency limit
   protocol/
     messages.ts             Typed host <-> webview messages (PROTOCOL_VERSION)
@@ -44,6 +50,8 @@ src/
   webview/
     main.ts                 three.js wireframe (Points + LineSegments, unlit), part tree with per-slot
                             visibility, Problems tab, hover/click picking -> 'reveal'
+    meshes.ts               Flexbody meshes: shared geometry, unlit ShaderMaterial per slot, compressed
+                            texture upload (S3TC/RGTC/BPTC), selection overlay, picking targets
 test/
   vfs.test.ts               Unit tests (vpath, layering, catalog)
   sjson.test.ts             Grammar cases from ljson.lua, spans, lines
@@ -53,10 +61,13 @@ test/
   integration/game.test.ts  Real install + mod: mounting, catalog (env-gated)
   integration/jbeam.test.ts Real install + mod: index all jbeam, skim vs full parse, .pc/materials (env-gated)
   integration/loadVehicle.test.ts  Real configs end to end + webview message consistency (env-gated)
+  integration/assets.test.ts       Patrol ETK800: meshes found, bbox vs nodes, materials, every texture parses
+  integration/cdae.probe.test.ts   Prints etk800.cdae structure
+  dds.test.ts               Synthetic DDS headers (DXT1, DX10 BC7 sRGB, ATI2, size cap)
 media/icon.svg              Activity Bar icon
 esbuild.mjs                 Builds dist/extension.js and dist/webview.js
 vitest.config.mts           Tests run with --throw-deprecation
 .vscode/launch.json         F5: test window with other extensions disabled, opens the police mod
 ```
 
-Modules planned but not written yet: `mesh`, `material` (M3), props in `assemble` (M4). See DESIGN.md §3.1.
+Planned next: props in `assemble` + per-layer shader modes (M4), DAE loader (M5). See DESIGN.md §3.1.

@@ -70,6 +70,35 @@ export class ZipSource implements IFileSource {
     });
   }
 
+  readPrefix(vpath: string, bytes: number): Promise<Buffer> {
+    const e = this.entries.get(vkey(vpath));
+    if (!e) return Promise.reject(new Error(`Not found in ${this.label}: ${vpath}`));
+    return new Promise((resolve, reject) => {
+      this.zip.openReadStream(e.entry, (err, stream) => {
+        if (err || !stream) return reject(err ?? new Error(`Cannot read ${vpath}`));
+        const chunks: Buffer[] = [];
+        let total = 0;
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          resolve(Buffer.concat(chunks).subarray(0, bytes));
+        };
+        stream.on('data', (c: Buffer) => {
+          chunks.push(c);
+          total += c.length;
+          if (total >= bytes) {
+            finish();
+            stream.destroy();
+          }
+        });
+        stream.on('end', finish);
+        stream.on('close', finish);
+        stream.on('error', (e2) => (done ? undefined : reject(e2)));
+      });
+    });
+  }
+
   async fingerprint(vpath: string): Promise<string> {
     const e = this.entries.get(vkey(vpath));
     if (!e) throw new Error(`Not found in ${this.label}: ${vpath}`);

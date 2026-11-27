@@ -2,50 +2,56 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { SkimResult } from '../parse/skim';
 
-/** Bump when SkimResult's shape or the skim rules change; old caches are then discarded. */
+/** Bump when a cached shape or its producing rules change; old caches are then discarded. */
 export const SKIM_CACHE_VERSION = 1;
 
-/** Cache of skim results keyed by file identity + content fingerprint. */
-export interface SkimCache {
-  get(key: string): SkimResult | undefined;
-  set(key: string, value: SkimResult): void;
+/** Cache of per-file results keyed by file identity + content fingerprint. */
+export interface KeyedCache<T> {
+  get(key: string): T | undefined;
+  set(key: string, value: T): void;
   save(): Promise<void>;
 }
 
-export class MemorySkimCache implements SkimCache {
-  readonly map = new Map<string, SkimResult>();
+export type SkimCache = KeyedCache<SkimResult>;
+
+export class MemoryCache<T> implements KeyedCache<T> {
+  readonly map = new Map<string, T>();
   get(key: string) {
     return this.map.get(key);
   }
-  set(key: string, value: SkimResult) {
+  set(key: string, value: T) {
     this.map.set(key, value);
   }
   async save() {}
 }
 
-interface CacheFile {
+/** @deprecated name kept for existing callers */
+export class MemorySkimCache extends MemoryCache<SkimResult> {}
+
+interface CacheFile<T> {
   version: number;
-  entries: Record<string, SkimResult>;
+  entries: Record<string, T>;
 }
 
 /** One JSON file on disk (in the extension's global storage). Loaded once, written on save() if changed. */
-export class JsonFileSkimCache implements SkimCache {
+export class JsonFileCache<T> implements KeyedCache<T> {
   private dirty = false;
 
   private constructor(
     private readonly file: string,
-    private readonly entries: Map<string, SkimResult>,
+    private readonly version: number,
+    private readonly entries: Map<string, T>,
   ) {}
 
-  static async load(file: string): Promise<JsonFileSkimCache> {
-    let entries = new Map<string, SkimResult>();
+  static async load<T>(file: string, version: number): Promise<JsonFileCache<T>> {
+    let entries = new Map<string, T>();
     try {
-      const data = JSON.parse(await fs.promises.readFile(file, 'utf8')) as CacheFile;
-      if (data.version === SKIM_CACHE_VERSION) entries = new Map(Object.entries(data.entries));
+      const data = JSON.parse(await fs.promises.readFile(file, 'utf8')) as CacheFile<T>;
+      if (data.version === version) entries = new Map(Object.entries(data.entries));
     } catch {
       // missing or corrupt: start empty
     }
-    return new JsonFileSkimCache(file, entries);
+    return new JsonFileCache<T>(file, version, entries);
   }
 
   get size(): number {
@@ -56,14 +62,14 @@ export class JsonFileSkimCache implements SkimCache {
     return this.entries.get(key);
   }
 
-  set(key: string, value: SkimResult) {
+  set(key: string, value: T) {
     this.entries.set(key, value);
     this.dirty = true;
   }
 
   async save(): Promise<void> {
     if (!this.dirty) return;
-    const data: CacheFile = { version: SKIM_CACHE_VERSION, entries: Object.fromEntries(this.entries) };
+    const data: CacheFile<T> = { version: this.version, entries: Object.fromEntries(this.entries) };
     await fs.promises.mkdir(path.dirname(this.file), { recursive: true });
     const tmp = `${this.file}.tmp`;
     await fs.promises.writeFile(tmp, JSON.stringify(data));
@@ -71,3 +77,8 @@ export class JsonFileSkimCache implements SkimCache {
     this.dirty = false;
   }
 }
+
+/** Skim cache file helper (kept for existing callers). */
+export const JsonFileSkimCache = {
+  load: (file: string) => JsonFileCache.load<SkimResult>(file, SKIM_CACHE_VERSION),
+};

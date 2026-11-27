@@ -34,6 +34,7 @@ To use a different mod, edit the last entry of `args` in `.vscode/launch.json`, 
 | Setting | Default | Meaning |
 |---|---|---|
 | `beamngViewer.gamePath` | `""` | Game install folder. When empty, the viewer tries common Steam paths (including `D:/Steam/...`). |
+| `beamngViewer.userFolder` | `""` | BeamNG user folder. When empty, uses `%LOCALAPPDATA%/BeamNG/BeamNG.drive/current`. Its `temp/vehicles` holds the game's compiled `.cdae` of mod meshes. |
 | `beamngViewer.extraMods` | `[]` | Extra mod folders or `.zip` files, layered above the game and below the workspace. Earlier entries win. |
 
 Layer priority: workspace folder(s) that contain `vehicles/` (100) > `extraMods` (50) > game zips (0).

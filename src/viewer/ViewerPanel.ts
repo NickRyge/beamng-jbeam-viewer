@@ -18,7 +18,10 @@ export class ViewerPanel {
     private readonly extensionUri: vscode.Uri,
     private readonly log: vscode.OutputChannel,
     title: string,
-    private readonly onReveal: (src: SrcRef) => void,
+    private readonly handlers: {
+      onReveal: (src: SrcRef) => void;
+      onTextureRequest?: (vpath: string) => void;
+    },
   ) {
     this.panel = vscode.window.createWebviewPanel('beamngViewer', title, vscode.ViewColumn.Active, {
       enableScripts: true,
@@ -43,7 +46,8 @@ export class ViewerPanel {
     this.post({ type: 'vehicle/error', version: PROTOCOL_VERSION, message });
   }
 
-  private post(msg: HostToWebview): void {
+  /** Send any host message (meshes, materials, textures). Queued until the webview is ready. */
+  post(msg: HostToWebview): void {
     if (this.ready) void this.panel.webview.postMessage(msg);
     else this.pending.push(msg);
   }
@@ -56,7 +60,13 @@ export class ViewerPanel {
         for (const p of this.pending.splice(0)) void this.panel.webview.postMessage(p);
         break;
       case 'reveal':
-        this.onReveal(m.src);
+        this.handlers.onReveal(m.src);
+        break;
+      case 'texture/request':
+        this.handlers.onTextureRequest?.(m.vpath);
+        break;
+      case 'capabilities':
+        this.log.appendLine(`[webview] compressed texture support: ${m.compressed.join(', ') || 'none'}`);
         break;
       case 'log':
         this.log.appendLine(`[webview:${m.level}] ${m.message}`);
@@ -111,9 +121,11 @@ export class ViewerPanel {
 </div>
 <canvas id="view"></canvas>
 <div id="toolbar">
+  <label><input type="checkbox" id="showMeshes" checked> Meshes</label>
   <label><input type="checkbox" id="showNodes" checked> Nodes</label>
-  <label><input type="checkbox" id="showBeams" checked> Beams</label>
+  <label><input type="checkbox" id="showBeams"> Beams</label>
   <label><input type="checkbox" id="colorByPart" checked> Colour by part</label>
+  <label title="Flexbodies whose node groups are empty (the game does not draw them)"><input type="checkbox" id="showHidden"> Unbound</label>
 </div>
 <div id="hud">Loading…</div>
 <div id="hover"></div>

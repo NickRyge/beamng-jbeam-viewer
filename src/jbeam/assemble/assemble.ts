@@ -3,9 +3,9 @@
  * steps of the game's loader, limited to the sections the viewer uses.
  */
 import type { Diagnostics } from '../Diagnostics';
-import { nodePosition, type Vec3 } from '../math/nodeTransform';
+import { flexbodyTransform, nodePosition, type MeshTransform, type Vec3 } from '../math/nodeTransform';
 import { processTable, type Row } from '../resolve/tableSchema';
-import { getSrc, type JDict, type SrcRef } from '../util/jtable';
+import { getSrc, isPlainObject, type JDict, type SrcRef } from '../util/jtable';
 
 export interface JNode {
   id: string;
@@ -24,9 +24,28 @@ export interface JBeam {
   src?: SrcRef;
 }
 
+export interface JFlexbody {
+  mesh: string;
+  groups: string[];
+  /** Number of nodes in those groups. The game skips flexbodies with 0 (they are listed but not drawn). */
+  nodeCount: number;
+  transform: MeshTransform;
+  /** [[from, to], …] material renames */
+  materialOverride: Array<[string, string]>;
+  partOrigin: string;
+  partPath: string;
+  src?: SrcRef;
+}
+
 export interface AssembledVehicle {
   nodes: Map<string, JNode>;
   beams: JBeam[];
+  flexbodies: JFlexbody[];
+  /**
+   * glowMap: mesh material slot -> material used when the light is off. Light meshes use
+   * placeholder material names that only the glowMap section maps to real materials.
+   */
+  glowMap: Map<string, { off?: string; on?: string; onIntense?: string }>;
   /** Vehicle-level scalar options (tableSchema moves top-level scalars here). */
   options: JDict;
 }
@@ -95,5 +114,49 @@ export function assemble(vehicle: JDict, diag: Diagnostics): AssembledVehicle {
   }
   if (missing > 50) diag.warn(`…and ${missing - 50} more beams with missing nodes`);
 
-  return { nodes, beams, options };
+  // group -> node count, for flexbody binding
+  const groupCount = new Map<string, number>();
+  for (const n of nodes.values()) for (const g of n.group) groupCount.set(g, (groupCount.get(g) ?? 0) + 1);
+
+  const flexbodies: JFlexbody[] = [];
+  for (const row of rowsOf(vehicle, 'flexbodies', options, diag)) {
+    const mesh = row.mesh;
+    if (typeof mesh !== 'string' || !mesh) continue;
+    const groupList = groups(row['[group]:']);
+    const nodeCount = groupList.reduce((s, g) => s + (groupCount.get(g) ?? 0), 0);
+    const src = getSrc(row);
+    if (nodeCount === 0) {
+      diag.info(`Flexbody "${mesh}" has no nodes in group(s) ${groupList.join(', ') || '(none)'}; the game does not show it`, src);
+    }
+    const mo: Array<[string, string]> = [];
+    if (Array.isArray(row.materialOverride)) {
+      for (const pair of row.materialOverride) {
+        if (Array.isArray(pair) && typeof pair[0] === 'string' && typeof pair[1] === 'string') mo.push([pair[0], pair[1]]);
+      }
+      if (mo.length === 0 && row.materialOverride.length === 2 && typeof row.materialOverride[0] === 'string') {
+        diag.error(`Flexbody "${mesh}": materialOverride must be an array of [from, to] pairs`, src);
+      }
+    }
+    flexbodies.push({
+      mesh,
+      groups: groupList,
+      nodeCount,
+      transform: flexbodyTransform(row),
+      materialOverride: mo,
+      partOrigin: str(row.partOrigin),
+      partPath: str(row.partPath),
+      src,
+    });
+  }
+
+  const glowMap: AssembledVehicle['glowMap'] = new Map();
+  if (isPlainObject(vehicle.glowMap)) {
+    for (const [slot, def] of Object.entries(vehicle.glowMap)) {
+      if (!isPlainObject(def)) continue;
+      const s = (k: string) => (typeof def[k] === 'string' && def[k] ? (def[k] as string) : undefined);
+      glowMap.set(slot, { off: s('off'), on: s('on'), onIntense: s('on_intense') });
+    }
+  }
+
+  return { nodes, beams, flexbodies, glowMap, options };
 }

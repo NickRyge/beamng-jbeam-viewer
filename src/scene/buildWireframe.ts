@@ -1,4 +1,5 @@
 import type { LoadedVehicle } from '../jbeam/loadVehicle';
+import { transformMatrix } from '../jbeam/math/nodeTransform';
 import type { SlotTreeNode } from '../jbeam/resolve/SlotResolver';
 import type { SrcRef } from '../jbeam/util/jtable';
 import type { DiagnosticMsg, TreeNode, VehicleLoadedMsg, WireframeMsg } from '../protocol/messages';
@@ -17,17 +18,48 @@ function toTree(n: SlotTreeNode): TreeNode {
   };
 }
 
+function paintsOf(paints: unknown[] | undefined): VehicleLoadedMsg['paints'] {
+  const out: VehicleLoadedMsg['paints'] = [];
+  for (const p of paints ?? []) {
+    const c = p && typeof p === 'object' ? (p as Record<string, unknown>).baseColor : undefined;
+    if (Array.isArray(c) && c.length >= 3 && c.every((x) => typeof x === 'number')) {
+      const n = c as number[];
+      out.push({ baseColor: [n[0]!, n[1]!, n[2]!, n[3] ?? 1] });
+    }
+  }
+  return out;
+}
+
+export interface BuildOptions {
+  /** flexbody index -> mesh key (from SceneAssets.resolveFlexbodies) */
+  meshKeys?: Array<string | undefined>;
+  paints?: unknown[];
+  extraDiagnostics?: DiagnosticMsg[];
+}
+
 /** Flatten a LoadedVehicle into the compact message the webview renders. */
-export function buildVehicleMessage(v: LoadedVehicle): VehicleLoadedMsg {
+export function buildVehicleMessage(v: LoadedVehicle, opts: BuildOptions = {}): VehicleLoadedMsg {
   const diagnostics: DiagnosticMsg[] = v.diagnostics.list.map((d) => ({ severity: d.severity, message: d.message, src: d.src }));
+  diagnostics.push(...(opts.extraDiagnostics ?? []));
   const msg: VehicleLoadedMsg = {
     mainPartName: v.mainPartName,
     tree: v.tree ? toTree(v.tree) : undefined,
+    flexbodies: [],
+    paints: paintsOf(opts.paints),
     diagnostics,
     timings: v.timings,
   };
   const a = v.assembled;
   if (!a) return msg;
+  msg.flexbodies = a.flexbodies.map((fb, i) => ({
+    mesh: fb.mesh,
+    meshKey: opts.meshKeys?.[i],
+    matrix: transformMatrix(fb.transform),
+    partPath: fb.partPath,
+    src: fb.src,
+    materialOverride: fb.materialOverride,
+    shownInGame: fb.nodeCount > 0,
+  }));
 
   const partIdx = new Map<string, number>();
   const srcIdx = new Map<string, number>();

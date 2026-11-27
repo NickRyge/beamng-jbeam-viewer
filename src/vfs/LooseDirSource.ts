@@ -20,9 +20,18 @@ export class LooseDirSource implements IFileSource {
     this.label = path.basename(root);
   }
 
-  static async open(root: string, kind: SourceKind, priority: number): Promise<LooseDirSource> {
+  /**
+   * @param onlySubdir index only this subfolder (VPaths stay relative to `root`), e.g. "vehicles"
+   *   for the game's temp cache.
+   */
+  static async open(root: string, kind: SourceKind, priority: number, onlySubdir?: string): Promise<LooseDirSource> {
     const src = new LooseDirSource(root, kind, priority);
-    await src.index(src.id, '');
+    if (onlySubdir) {
+      const abs = path.join(src.id, onlySubdir);
+      if (fs.existsSync(abs)) await src.index(abs, onlySubdir.replace(/\\/g, '/'));
+    } else {
+      await src.index(src.id, '');
+    }
     return src;
   }
 
@@ -63,6 +72,26 @@ export class LooseDirSource implements IFileSource {
     const f = this.files.get(vkey(vpath));
     if (!f) throw new Error(`Not found in ${this.label}: ${vpath}`);
     return fs.promises.readFile(f.abs);
+  }
+
+  async readPrefix(vpath: string, bytes: number): Promise<Buffer> {
+    const f = this.files.get(vkey(vpath));
+    if (!f) throw new Error(`Not found in ${this.label}: ${vpath}`);
+    const fh = await fs.promises.open(f.abs, 'r');
+    try {
+      const buf = Buffer.alloc(bytes);
+      const { bytesRead } = await fh.read(buf, 0, bytes, 0);
+      return buf.subarray(0, bytesRead);
+    } finally {
+      await fh.close();
+    }
+  }
+
+  /** Modification time in ms (loose files only). */
+  async mtime(vpath: string): Promise<number | undefined> {
+    const f = this.files.get(vkey(vpath));
+    if (!f) return undefined;
+    return (await fs.promises.stat(f.abs)).mtimeMs;
   }
 
   async fingerprint(vpath: string): Promise<string> {

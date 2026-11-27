@@ -3,7 +3,7 @@ import * as vscode from 'vscode';
 import { buildVehicleCatalog, type VehicleEntry } from './catalog/VehicleCatalog';
 import { VehiclesTree } from './catalog/VehiclesTree';
 import { PartIndex, type NamespaceIndex } from './jbeam/index/PartIndex';
-import { JsonFileSkimCache, MemorySkimCache, type SkimCache } from './jbeam/index/SkimCache';
+import { JsonFileSkimCache, MemoryCache, MemorySkimCache, type SkimCache } from './jbeam/index/SkimCache';
 import type { NamespaceSummary } from './protocol/messages';
 import { LooseDirSource } from './vfs/LooseDirSource';
 import { mountSources, type MountResult } from './vfs/mountSources';
@@ -13,11 +13,35 @@ import { loadVehicle } from './jbeam/loadVehicle';
 import { buildVehicleMessage } from './scene/buildWireframe';
 import { IndexProblems } from './viewer/problems';
 import { revealSrc, VFS_SCHEME, VfsDocumentProvider } from './viewer/reveal';
+import { JsonFileCache, type KeyedCache } from './jbeam/index/SkimCache';
+import { MeshIndex, MESH_CACHE_VERSION } from './mesh/MeshIndex';
+import { MaterialIndex } from './material/MaterialIndex';
+import { SceneAssets } from './scene/SceneAssets';
+import type { DiagnosticMsg, MaterialMsg } from './protocol/messages';
 import { ViewerPanel } from './viewer/ViewerPanel';
 
 interface Mounted extends MountResult {
   catalog: VehicleEntry[];
   index: PartIndex;
+  meshIndex: MeshIndex;
+  materialIndex: MaterialIndex;
+}
+
+let meshCache: Promise<KeyedCache<string[]>>;
+
+function userFolder(): string {
+  const configured = vscode.workspace.getConfiguration('beamngViewer').get<string>('userFolder');
+  return configured || path.join(process.env.LOCALAPPDATA ?? '', 'BeamNG', 'BeamNG.drive', 'current');
+}
+
+/** The game's compiled-shape cache (<userFolder>/temp/vehicles/**.cdae), used for mod .dae files. */
+async function openShapeCache(): Promise<LooseDirSource | undefined> {
+  const temp = path.join(userFolder(), 'temp');
+  try {
+    return await LooseDirSource.open(temp, 'cache', -1, 'vehicles');
+  } catch {
+    return undefined;
+  }
 }
 
 let log: vscode.OutputChannel;
@@ -37,11 +61,20 @@ function getMount(): Promise<Mounted> {
         workspaceFolders: (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath),
       }),
       skimCache,
-    ]).then(([r, cache]) => {
+      meshCache,
+      openShapeCache(),
+    ]).then(([r, cache, mcache, shapeCache]) => {
       log.appendLine(`Mounted ${r.vfs.getSources().length} sources in ${r.millis} ms (game: ${r.gamePath ?? 'not found'})`);
+      log.appendLine(`Shape cache: ${shapeCache ? `${shapeCache.id} (${shapeCache.fileCount} files)` : 'not found'}`);
       for (const w of r.warnings) log.appendLine(`WARN ${w}`);
       if (r.warnings.length) void vscode.window.showWarningMessage(`BeamNG Viewer: ${r.warnings[0]}`);
-      const m: Mounted = { ...r, catalog: buildVehicleCatalog(r.vfs), index: new PartIndex(r.vfs, cache) };
+      const m: Mounted = {
+        ...r,
+        catalog: buildVehicleCatalog(r.vfs),
+        index: new PartIndex(r.vfs, cache),
+        meshIndex: new MeshIndex(r.vfs, shapeCache, mcache),
+        materialIndex: new MaterialIndex(r.vfs),
+      };
       void indexWorkspaceNamespaces(m);
       return m;
     });
@@ -108,8 +141,17 @@ async function openViewer(context: vscode.ExtensionContext, model: string, confi
     return;
   }
   log.appendLine(`Open ${v.model} ${config ?? '(slot defaults)'}`);
-  const panel = new ViewerPanel(context.extensionUri, log, v.model, (src) => {
-    revealSrc(m.vfs, src).catch((e) => log.appendLine(`ERROR reveal: ${String(e)}`));
+  const assets = new SceneAssets(m.vfs, m.meshIndex, m.materialIndex);
+  const panel = new ViewerPanel(context.extensionUri, log, v.model, {
+    onReveal: (src) => {
+      revealSrc(m.vfs, src).catch((e) => log.appendLine(`ERROR reveal: ${String(e)}`));
+    },
+    onTextureRequest: (vpath) => {
+      void assets.texture(vpath).then((texture) => {
+        if (texture.kind === 'error') log.appendLine(`WARN texture ${vpath}: ${texture.message}`);
+        panel.post({ type: 'texture/data', texture });
+      });
+    },
   });
   try {
     await vscode.window.withProgress(
@@ -137,7 +179,34 @@ async function openViewer(context: vscode.ExtensionContext, model: string, confi
           if (d.severity === 'info') continue;
           log.appendLine(`  ${d.severity.toUpperCase()} ${d.message}${d.src ? ` @ ${d.src.vpath}:${d.src.line + 1}` : ''}`);
         }
-        panel.loaded(buildVehicleMessage(loaded));
+        // flexbody meshes: resolve names, send the vehicle, then stream geometry + materials
+        const flexbodies = loaded.assembled?.flexbodies ?? [];
+        const prepDiags = await assets.prepare(v.model);
+        if (loaded.assembled) assets.setGlowMap(loaded.assembled.glowMap);
+        const resolved = assets.resolveFlexbodies(flexbodies);
+        panel.loaded(
+          buildVehicleMessage(loaded, {
+            meshKeys: resolved.keys,
+            paints: pc.paints,
+            extraDiagnostics: [...prepDiags, ...resolved.diagnostics],
+          }),
+        );
+
+        const t0 = Date.now();
+        const diags: DiagnosticMsg[] = [];
+        const slots = await assets.loadMeshes(resolved.refs, (mesh) => panel.post({ type: 'mesh/data', mesh }), diags);
+        for (const fb of flexbodies) for (const [, to] of fb.materialOverride) slots.add(to);
+        const materials: Record<string, MaterialMsg | null> = {};
+        for (const s of slots) materials[s] = assets.material(s);
+        panel.post({ type: 'materials', materials });
+        diags.push(...assets.materialDiagnostics(slots));
+        const millis = Date.now() - t0;
+        panel.post({ type: 'meshes/done', diagnostics: diags, millis });
+        log.appendLine(`Meshes: ${resolved.refs.size} unique for ${flexbodies.length} flexbodies, ${slots.size} material slots, ${millis} ms`);
+        for (const d of [...prepDiags, ...resolved.diagnostics, ...diags]) {
+          if (d.severity !== 'info') log.appendLine(`  ${d.severity.toUpperCase()} ${d.message}`);
+        }
+        await m.meshIndex.saveCache().catch(() => undefined);
       },
     );
   } catch (e) {
@@ -210,6 +279,9 @@ export function activate(context: vscode.ExtensionContext): void {
   problems = new IndexProblems();
   const cacheFile = path.join(context.globalStorageUri.fsPath, 'skim-cache.json');
   skimCache = JsonFileSkimCache.load(cacheFile).catch(() => new MemorySkimCache());
+  meshCache = JsonFileCache.load<string[]>(path.join(context.globalStorageUri.fsPath, 'mesh-cache.json'), MESH_CACHE_VERSION).catch(
+    () => new MemoryCache<string[]>(),
+  );
   tree = new VehiclesTree(async () => {
     const m = await getMount();
     const workspaceLabels = new Set(m.vfs.getSources().filter((s) => s.kind === 'workspace').map((s) => s.label));

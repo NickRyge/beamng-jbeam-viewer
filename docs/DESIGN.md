@@ -138,6 +138,15 @@ Non-goals for now:
 - BeamNG is moving away from DAE: Blender has dropped official Collada support. **Design for cdae first. Treat DAE as legacy, used for mod-authored meshes.** Keep `IMeshLoader` pluggable for later formats (glTF/other) [assumed future].
 - Mesh lookup: object name → file, across `vehicleDir` then common (same order as parts).
 
+**As built (M3) [verified]:**
+- The format is summarised in `docs/cdae.md`.
+- **Flexbody placement** (`meshs.lua`):
+  - Only flexbodies whose node groups contain nodes are drawn (`_group_nodes`). Others show only with the "Unbound" toggle.
+  - Transform: `v' = rotateBeam(scale·v, quatFromEuler(-rot)) + pos`, with node ops composed via `getFlexbodyPosRotAfterNodeRotateOffsetMove`. Its `nodeOffset.x` is mirrored by `sign(flexbody pos.x)`.
+  - The rotation direction for non-trivial flexbody `rot` is [assumed], following the nodeRotate math; check it on a mirrored wheel.
+- **glowMap:** light meshes use placeholder material slots (`etk800_signal_R`, `hansch_politi_light_1`, …). The jbeam `glowMap` section maps each slot to real materials, and we render the `off` material.
+- **Render targets:** texture paths starting with `@` (`@etk800_screen`, license plates) are runtime textures and are skipped.
+
 ### 2.8 Materials and textures
 - Material files are `*.materials.json` (e.g. `main.materials.json`), in the vehicle dir and in common. Older content may use TorqueScript `materials.cs` [assumed, check].
 - Each entry: `"name"`, `"mapTo"`, `"class":"Material"`, `"version": 1.5`, and `"Stages": [4 stage objects]`.
@@ -278,14 +287,14 @@ There are two runtimes.
 - **M0 ✅. Skeleton.** Extension scaffold, build, a webview with a spinning three.js test cube, settings, and a `VirtualFS` that lists game vehicles from the zips. *Done when:* `F5`, then "Pick vehicle", lists the models.
 - **M1 ✅. Parse and index.** `LaxJsonParser` with source maps, `SkimScanner` and `PartIndex` with a disk cache. *Done when:* every jbeam in `common.zip` and `etk800.zip` parses, and the duplicates/errors report matches the game log behaviour.
 - **M2 ✅. Resolve and wireframe.** `PcFile`, `SlotResolver`, `VariableScope`, `ExpressionEvaluator`, `TableReader`, and the nodes+beams part of `Assembler`. The webview shows the node cloud, beam lines and part tree, and clicking jumps to source. *Done when:* `854_politi_patrol_A.pc` renders the whole ETK800 node/beam structure, mod parts included.
-- **M3. Flexbodies and textures.** `CdaeLoader` (after summarising the spec), `MeshIndex`, `MaterialIndex`, `DdsParser` plus BC decode/upload, unlit `full` mode. *Done when:* the patrol ETK800 shows with its body textures, including mod skin materials.
+- **M3 ✅. Flexbodies and textures.** `CdaeLoader` (after summarising the spec), `MeshIndex`, `MaterialIndex`, `DdsParser` plus BC decode/upload, unlit `full` mode. *Done when:* the patrol ETK800 shows with its body textures, including mod skin materials.
 - **M4. Props and layer views.** `PropInst` placement, light gizmos, the per-layer shader modes and the UV checker.
 - **M5. Paints, DAE fallback and live reload.** `.pc` paints, `DaeLoader` for mod meshes, file watchers with incremental updates, and a diagnostics panel.
 - Later: wheels (generated geometry), triangles, a `func` slider for props, maybe an integration with the prop hijacker, and editing.
 
 ## 8. Open questions and risks
 1. ~~`.pc` `parts` keys~~: resolved. Slot id first, then slot path, plus `partsTree` (see §2.3).
-2. The cdae spec details (compression field, vertex layout, multiple LODs). Fetch go.beamng.com/shapeMessagepackFileformat.
+2. ~~The cdae spec details~~: resolved, see docs/cdae.md.
 3. Mesh lookup when two files define the same object name: which one wins?
 4. Whether props really are modelled in place (section 2.6).
 5. How mod zips (not unpacked) get layered: does the VFS priority order match the game's mod order?

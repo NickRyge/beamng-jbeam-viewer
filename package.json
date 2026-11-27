@@ -9,42 +9,102 @@
   "engines": {
     "vscode": "^1.90.0"
   },
-  "categories": ["Visualization", "Other"],
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
   "main": "./dist/extension.js",
   "activationEvents": [],
   "contributes": {
     "viewsContainers": {
       "activitybar": [
-        { "id": "beamngViewer", "title": "BeamNG Viewer", "icon": "media/icon.svg" }
+        {
+          "id": "beamngViewer",
+          "title": "BeamNG Viewer",
+          "icon": "media/icon.svg"
+        }
       ]
     },
     "views": {
       "beamngViewer": [
-        { "id": "beamngViewer.vehicles", "name": "Vehicles" }
+        {
+          "id": "beamngViewer.vehicles",
+          "name": "Vehicles"
+        }
       ]
     },
     "commands": [
-      { "command": "beamngViewer.pickVehicle", "title": "Pick Vehicle", "category": "BeamNG Viewer", "icon": "$(search)" },
-      { "command": "beamngViewer.renderPcFile", "title": "Render in BeamNG Viewer", "category": "BeamNG Viewer", "icon": "$(play)" },
-      { "command": "beamngViewer.refresh", "title": "Reload Sources", "category": "BeamNG Viewer", "icon": "$(refresh)" },
-      { "command": "beamngViewer.showSources", "title": "Show Loaded Sources", "category": "BeamNG Viewer", "icon": "$(list-tree)" },
-      { "command": "beamngViewer.open", "title": "Open Vehicle", "category": "BeamNG Viewer" }
+      {
+        "command": "beamngViewer.pickVehicle",
+        "title": "Pick Vehicle",
+        "category": "BeamNG Viewer",
+        "icon": "$(search)"
+      },
+      {
+        "command": "beamngViewer.renderPcFile",
+        "title": "Render in BeamNG Viewer",
+        "category": "BeamNG Viewer",
+        "icon": "$(play)"
+      },
+      {
+        "command": "beamngViewer.refresh",
+        "title": "Reload Sources",
+        "category": "BeamNG Viewer",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "beamngViewer.showSources",
+        "title": "Show Loaded Sources",
+        "category": "BeamNG Viewer",
+        "icon": "$(list-tree)"
+      },
+      {
+        "command": "beamngViewer.open",
+        "title": "Open Vehicle",
+        "category": "BeamNG Viewer"
+      }
     ],
     "menus": {
       "view/title": [
-        { "command": "beamngViewer.pickVehicle", "when": "view == beamngViewer.vehicles", "group": "navigation@1" },
-        { "command": "beamngViewer.refresh", "when": "view == beamngViewer.vehicles", "group": "navigation@2" },
-        { "command": "beamngViewer.showSources", "when": "view == beamngViewer.vehicles", "group": "navigation@3" }
+        {
+          "command": "beamngViewer.pickVehicle",
+          "when": "view == beamngViewer.vehicles",
+          "group": "navigation@1"
+        },
+        {
+          "command": "beamngViewer.refresh",
+          "when": "view == beamngViewer.vehicles",
+          "group": "navigation@2"
+        },
+        {
+          "command": "beamngViewer.showSources",
+          "when": "view == beamngViewer.vehicles",
+          "group": "navigation@3"
+        }
       ],
       "editor/title": [
-        { "command": "beamngViewer.renderPcFile", "when": "resourceExtname == .pc", "group": "navigation" }
+        {
+          "command": "beamngViewer.renderPcFile",
+          "when": "resourceExtname == .pc",
+          "group": "navigation"
+        }
       ],
       "explorer/context": [
-        { "command": "beamngViewer.renderPcFile", "when": "resourceExtname == .pc", "group": "navigation" }
+        {
+          "command": "beamngViewer.renderPcFile",
+          "when": "resourceExtname == .pc",
+          "group": "navigation"
+        }
       ],
       "commandPalette": [
-        { "command": "beamngViewer.open", "when": "false" },
-        { "command": "beamngViewer.renderPcFile", "when": "resourceExtname == .pc" }
+        {
+          "command": "beamngViewer.open",
+          "when": "false"
+        },
+        {
+          "command": "beamngViewer.renderPcFile",
+          "when": "resourceExtname == .pc"
+        }
       ]
     },
     "configuration": {
@@ -55,9 +115,16 @@
           "default": "",
           "description": "BeamNG.drive install folder (contains content/vehicles). Empty = try common Steam locations."
         },
+        "beamngViewer.userFolder": {
+          "type": "string",
+          "default": "",
+          "description": "BeamNG user folder (contains mods/ and temp/). Empty = %LOCALAPPDATA%/BeamNG/BeamNG.drive/current. Its temp/vehicles holds the game's compiled .cdae of mod meshes."
+        },
         "beamngViewer.extraMods": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": {
+            "type": "string"
+          },
           "default": [],
           "description": "Extra mod folders or .zip files to layer on top of the game (below the workspace)."
         }
@@ -71,6 +138,8 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@msgpack/msgpack": "3.1.3",
+    "fzstd": "0.1.1",
     "three": "0.187.0",
     "yauzl": "3.4.0"
   },

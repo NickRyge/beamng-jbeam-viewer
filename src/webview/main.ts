@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
   PROTOCOL_VERSION,
   type DiagnosticMsg,
+  type FlexbodyMsg,
   type HostToWebview,
   type SrcRef,
   type TreeNode,
@@ -11,6 +12,7 @@ import {
   type VehicleSummary,
   type WebviewToHost,
 } from '../protocol/messages';
+import { MeshLayer } from './meshes';
 
 declare function acquireVsCodeApi(): { postMessage(msg: unknown): void };
 const vscode = acquireVsCodeApi();
@@ -24,6 +26,8 @@ const tabbody = $<HTMLDivElement>('tabbody');
 const showNodes = $<HTMLInputElement>('showNodes');
 const showBeams = $<HTMLInputElement>('showBeams');
 const colorByPart = $<HTMLInputElement>('colorByPart');
+const showMeshes = $<HTMLInputElement>('showMeshes');
+const showHidden = $<HTMLInputElement>('showHidden');
 
 // ---------------------------------------------------------------- three.js setup
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
@@ -43,6 +47,8 @@ const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
 const grid = new THREE.GridHelper(10, 20, 0x555555, 0x333333);
 scene.add(grid);
+const meshes = new MeshLayer(vehicleRoot, renderer, send);
+let meshStatus = '';
 
 function resize(): void {
   const w = canvas.clientWidth;
@@ -90,6 +96,7 @@ const BEAM_COLOR = new THREE.Color(0x7fa7d9);
 const SELECT_COLOR = new THREE.Color(0xffffff);
 
 function rebuildGeometry(): void {
+  meshes.updateVisibility(isHidden, showMeshes.checked, showHidden.checked);
   const wf = data?.wireframe;
   for (const o of [points, lines]) {
     if (o) {
@@ -171,7 +178,7 @@ function fitCamera(): void {
 const raycaster = new THREE.Raycaster();
 const mouse = new THREE.Vector2();
 
-type Hit = { kind: 'node'; i: number } | { kind: 'beam'; i: number };
+type Hit = { kind: 'node'; i: number } | { kind: 'beam'; i: number } | { kind: 'mesh'; fb: FlexbodyMsg };
 
 function pick(ev: MouseEvent): Hit | undefined {
   const rect = canvas.getBoundingClientRect();
@@ -181,18 +188,25 @@ function pick(ev: MouseEvent): Hit | undefined {
   const dist = camera.position.distanceTo(controls.target);
   raycaster.params.Points = { threshold: dist * 0.008 };
   raycaster.params.Line = { threshold: dist * 0.004 };
+  // nodes win (they are small targets); otherwise the nearer of mesh and beam
   if (points) {
     const h = raycaster.intersectObject(points)[0];
     if (h?.index !== undefined) return { kind: 'node', i: visibleNodes[h.index]! };
   }
-  if (lines) {
-    const h = raycaster.intersectObject(lines)[0];
-    if (h?.index !== undefined) return { kind: 'beam', i: visibleBeams[Math.floor(h.index / 2)]! };
+  const meshHit = raycaster.intersectObjects(meshes.pickables(), false)[0];
+  const beamHit = lines ? raycaster.intersectObject(lines)[0] : undefined;
+  if (beamHit?.index !== undefined && (!meshHit || beamHit.distance <= meshHit.distance)) {
+    return { kind: 'beam', i: visibleBeams[Math.floor(beamHit.index / 2)]! };
   }
+  if (meshHit) return { kind: 'mesh', fb: meshHit.object.userData.fb as FlexbodyMsg };
   return undefined;
 }
 
 function describe(hit: Hit): { text: string; src?: SrcRef; part: string } {
+  if (hit.kind === 'mesh') {
+    const fb = hit.fb;
+    return { text: `flexbody ${fb.mesh}${fb.shownInGame ? '' : '  (not drawn in game: no nodes)'}\n${fb.partPath}`, src: fb.src, part: fb.partPath };
+  }
   const wf = data!.wireframe!;
   if (hit.kind === 'node') {
     const p = wf.nodePos.slice(3 * hit.i, 3 * hit.i + 3).map((v) => v.toFixed(3));
@@ -242,6 +256,7 @@ canvas.addEventListener('pointerleave', () => (hover.style.display = 'none'));
 
 function select(part: string | undefined): void {
   selectedPart = part;
+  meshes.setSelected(part);
   rebuildGeometry();
   renderSide();
 }
@@ -373,6 +388,7 @@ function renderHud(): void {
   if (data?.wireframe) {
     lines.push(`${data.wireframe.nodeIds.length} nodes · ${data.wireframe.beamA.length} beams · ${data.wireframe.partPaths.length} parts with nodes`);
   }
+  if (data) lines.push(`${data.flexbodies.length} flexbodies · ${meshStatus || 'loading meshes…'}`);
   if (data) {
     const t = data.timings;
     lines.push(`load: ${Object.entries(t).map(([k, v]) => `${k} ${v}ms`).join(', ')}`);
@@ -380,7 +396,7 @@ function renderHud(): void {
   hud.textContent = lines.join('\n');
 }
 
-for (const cb of [showNodes, showBeams, colorByPart]) cb.addEventListener('change', rebuildGeometry);
+for (const cb of [showNodes, showBeams, colorByPart, showMeshes, showHidden]) cb.addEventListener('change', rebuildGeometry);
 
 // ---------------------------------------------------------------- messages
 window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
@@ -392,6 +408,8 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
       break;
     case 'vehicle/loaded':
       data = m.data;
+      meshStatus = '';
+      meshes.setVehicle(data);
       partColors.length = 0;
       for (let i = 0; i < (data.wireframe?.partPaths.length ?? 0); i++) partColors.push(partColor(i));
       vehicleRoot.updateMatrixWorld(true);
@@ -403,6 +421,23 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
     case 'vehicle/error':
       hud.textContent = `Error: ${m.message}`;
       tabbody.replaceChildren(el('div', 'muted', m.message));
+      break;
+    case 'mesh/data':
+      meshes.addMesh(m.mesh);
+      rebuildGeometry();
+      break;
+    case 'materials':
+      meshes.setMaterials(m.materials);
+      break;
+    case 'meshes/done':
+      if (data) data.diagnostics.push(...m.diagnostics);
+      meshStatus = `${meshes.count} meshes drawn (${m.millis} ms)`;
+      rebuildGeometry();
+      renderSide();
+      renderHud();
+      break;
+    case 'texture/data':
+      void meshes.onTexture(m.texture);
       break;
   }
 });

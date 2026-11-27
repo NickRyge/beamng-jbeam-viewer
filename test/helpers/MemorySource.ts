@@ -11,7 +11,7 @@ export class MemorySource implements IFileSource {
     readonly label: string,
     readonly kind: SourceKind,
     readonly priority: number,
-    files: Record<string, string>,
+    files: Record<string, string | Uint8Array>,
   ) {
     this.id = `mem:${label}`;
     for (const [p, c] of Object.entries(files)) {
@@ -33,6 +33,9 @@ export class MemorySource implements IFileSource {
     const f = this.files.get(vkey(vpath));
     if (!f) throw new Error(`missing ${vpath}`);
     return f.data;
+  }
+  async readPrefix(vpath: string, bytes: number) {
+    return (await this.read(vpath)).subarray(0, bytes);
   }
   async fingerprint(vpath: string) {
     const f = this.files.get(vkey(vpath));
