@@ -14,7 +14,7 @@ _Last updated: 2026-11-28_
 | E1 | Editor step 1 ([editor-spec.md](editor-spec.md)): edit mode, focus from the text cursor, decluttered tiers, attachments | ✅ done (awaiting user's check) |
 | E2 | Move gizmo on the selected node, written back into the jbeam text (unsaved, undoable) | ✅ done (awaiting user's check) |
 | T | Collision / aero triangles (triangles + quads): toggle, JBeam-mode tiers, details card | ✅ preliminary (awaiting user's check) |
-| E3 | Multi-select, rotate/scale a group, pivots, mirror X | next |
+| E3 | Multi-select, rotate/scale a group, pivots, mirror X | ✅ done (awaiting user's check) |
 | E4 | Snapping to mesh vertices/edges/faces | deferred (user, 2026-11-28) |
 | E5–E6 | Creating nodes/beams, CLI/MCP for agents | planned |
 | TX | Texture editor | after E3 (user, 2026-11-28); scope to be discussed |
@@ -137,5 +137,13 @@ _Last updated: 2026-11-28_
 - Click a triangle: card with area, whether it is half of a quad, the row's properties, and the physics values the game fills in (dragCoef 100, liftCoef = dragCoef, skinDragCoef 0, stallAngle 0.58, groundModel asphalt, NORMAL; `jbeam/stage2.lua`). Render mode reveals the row.
 - Preliminary: no editing of triangles yet; pressure-group detection is "has a pressureGroup" (the game also needs pressure/pressurePSI).
 
+## Editor E3: groups (2026-11-28)
+- **Selecting:** click a node (one), Shift+click adds/removes, **Alt+drag** box-selects the part's nodes (Shift+Alt adds), **All** / Ctrl+A selects the whole part, Esc clears. Rings: white = selected, cyan = mirror partner.
+- **Gizmo modes:** Move (W), Rotate (E), Scale (R) in the edit bar. The gizmo sits at the **pivot**: the selection's centre, or the node clicked last. It starts with no rotation and unit scale for every drag.
+- **Snap** also gives 1° rotation and 0.01 scale steps when on.
+- **Mirror X** (on by default): each selected node's partner in the same part (one l↔r swap in the name with the partner on the other side, else the node at −x within 1 mm) is reflected, transformed like the selection, and reflected back. Centre nodes have no partner; partners already selected move by themselves.
+- Locked nodes in a selection stay put (HUD says how many). Each node's move is written as its own delta (the host's E2 path).
+- Not yet: the selection's own axes for the gizmo, a free 3D-cursor pivot, partners in other parts (e.g. door_L / door_R).
+
 ## Next step
-Wait for the user's check of E2 and triangles. Then E3 (multi-select, rotate/scale a group, pivots, mirror X), triangles as a toggle with a details card, then E4 (snapping to mesh vertices/edges/faces). Later ideas are in [ideas.md](ideas.md).
+Wait for the user's check of E2, triangles and E3. Then the texture editor (scope to be discussed with the user first); E4 is deferred. Then E3 (multi-select, rotate/scale a group, pivots, mirror X), triangles as a toggle with a details card, then E4 (snapping to mesh vertices/edges/faces). Later ideas are in [ideas.md](ideas.md).

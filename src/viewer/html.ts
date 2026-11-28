@@ -73,6 +73,10 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   #card td { padding: 0 10px 0 0; }
   #card td.k.beam { color: var(--vscode-symbolIcon-propertyForeground, #9cdcfe); }
   #card button { margin: 6px 6px 0 0; }
+  #editbar .seg { padding: 0; display: inline-flex; }
+  #editbar .seg button { border-radius: 0; background: transparent; padding: 3px 8px; }
+  #editbar .seg button.on { background: var(--vscode-button-background, #0e639c); color: var(--vscode-button-foreground, #fff); }
+  #boxsel { position: absolute; display: none; border: 1px dashed #fff; background: rgba(255,255,255,.08); pointer-events: none; z-index: 4; }
   #editbar button, #toolbar button.edit { color: inherit; border: 1px solid var(--vscode-panel-border, #555); cursor: pointer; font: inherit; }
   #editbar button.on { border-color: var(--vscode-focusBorder); background: var(--vscode-list-activeSelectionBackground); }
   #editbar input[type=range] { width: 80px; vertical-align: middle; }
@@ -121,11 +125,16 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <label title="Show the nodes and beams of other parts, dimmed"><input type="checkbox" id="ctxWire"> Other wire</label>
   <label title="Collision / aero triangles of this part (front face coloured by type, back face magenta)"><input type="checkbox" id="editTris"> Triangles</label>
   <label title="Node names"><input type="checkbox" id="showLabels" checked> Labels</label>
+  <span class="seg" title="Gizmo: move (W), rotate (E), scale (R) the selected nodes"><button id="gmMove" type="button" class="on">Move</button><button id="gmRotate" type="button">Rotate</button><button id="gmScale" type="button">Scale</button></span>
+  <label title="Rotate / scale around the selection's centre, or around the node clicked last">Pivot <select id="pivot"><option value="centre" selected>centre</option><option value="active">last clicked</option></select></label>
+  <label title="Move each node's left/right partner (same name with l/r swapped, or the node at -x) mirrored"><input type="checkbox" id="mirrorX" checked> Mirror X</label>
+  <button id="selAll" type="button" title="Select every node of this part (Ctrl+A). Shift+click adds/removes one node, Alt+drag selects a box.">All</button>
   <label title="Gizmo grid step (final positions snap to it)">Snap <select id="snap"><option value="0">off</option><option value="0.001" selected>1 mm</option><option value="0.005">5 mm</option><option value="0.01">1 cm</option><option value="0.05">5 cm</option></select></label>
 </div>
 <div id="labels"></div>
 <div id="overview"><div class="head">Pick a part to edit (or put the text cursor in a .jbeam part)</div><input id="partFilter" type="text" placeholder="Filter parts"><div id="partList"></div></div>
 <div id="card"></div>
+<div id="boxsel"></div>
 <div id="hud">Loading…</div>
 <div id="hover"></div>
 <script nonce="${o.nonce}" src="${o.scriptUri}"></script>

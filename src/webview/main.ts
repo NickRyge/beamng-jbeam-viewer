@@ -15,6 +15,7 @@ import {
 } from '../protocol/messages';
 import { EditWire, type EditSelection, type PickSet } from './editWire';
 import { TriangleLayer } from './triangles';
+import { centre, groupTransform, mirrorPartner, mirrorX, type Vec3 } from './groupEdit';
 import { MeshLayer, type Instance, type MaterialInfo, type MeshTier, type ViewLayer } from './meshes';
 
 declare function acquireVsCodeApi(): { postMessage(msg: unknown): void };
@@ -61,6 +62,11 @@ const showLabels = $<HTMLInputElement>('showLabels');
 const frameBtn = $<HTMLButtonElement>('frame');
 const snapSelect = $<HTMLSelectElement>('snap');
 const showTris = $<HTMLInputElement>('showTris');
+const gmButtons = { translate: $<HTMLButtonElement>('gmMove'), rotate: $<HTMLButtonElement>('gmRotate'), scale: $<HTMLButtonElement>('gmScale') };
+const pivotSelect = $<HTMLSelectElement>('pivot');
+const mirrorBox = $<HTMLInputElement>('mirrorX');
+const selAllBtn = $<HTMLButtonElement>('selAll');
+const boxsel = $<HTMLDivElement>('boxsel');
 const editTris = $<HTMLInputElement>('editTris');
 
 // ---------------------------------------------------------------- three.js setup
@@ -104,14 +110,16 @@ gizmo.setMode('translate');
 gizmo.setSpace('local');
 gizmo.setSize(0.9);
 scene.add(gizmo.getHelper());
-/** Node the gizmo is attached to */
-let gizmoNode: number | undefined;
-/** Position at drag start (to put it back if the host refuses) */
-let dragFrom: [number, number, number] | undefined;
+/** Selected, movable nodes the gizmo transforms, and their mirror partners (moved mirrored) */
+let gizmoMovers: number[] = [];
+let gizmoPartners: number[] = [];
+/** Positions at drag start (also to put them back if the host refuses), and the pivot */
+let dragStart: Map<number, Vec3> | undefined;
+let pivot0: Vec3 = [0, 0, 0];
 /** The pointer went down on the gizmo: the matching pointerup is not a pick */
 let gizmoTouched = false;
 /** A move sent to the host, waiting for edit/result */
-let pendingMove: { node: number; from: [number, number, number] } | undefined;
+let pendingMove: { from: Map<number, Vec3> } | undefined;
 let meshStatus = '';
 /** HUD note after a live reload */
 let reloadNote = '';
@@ -237,7 +245,7 @@ function rebuildGeometry(): void {
   if (!wf) return;
   buildTriangles(wf);
   if (editMode) {
-    editWire.build(wf, focus, { contextWire: ctxWire.checked, partHidden: wf.partPaths.map(isHidden), sel });
+    editWire.build(wf, focus, { contextWire: ctxWire.checked, partHidden: wf.partPaths.map(isHidden), sel, partners: gizmoPartners });
     nodeSets = editWire.nodeSets;
     beamSets = editWire.beamSets;
     for (const s of nodeSets) visibleNodes.push(...s.idx);
@@ -396,6 +404,48 @@ function describe(hit: Hit): { text: string; src?: SrcRef; part: string } {
 }
 
 let downAt: { x: number; y: number } | undefined;
+// Alt+drag: box-select own nodes (Shift adds). Capture phase + stopImmediatePropagation keeps orbit and gizmo out of it.
+let boxFrom: { x: number; y: number; add: boolean } | undefined;
+canvas.addEventListener(
+  'pointerdown',
+  (ev) => {
+    if (!editMode || !focus || !ev.altKey || ev.button !== 0) return;
+    ev.stopImmediatePropagation();
+    ev.preventDefault();
+    downAt = undefined;
+    boxFrom = { x: ev.clientX, y: ev.clientY, add: ev.shiftKey };
+    Object.assign(boxsel.style, { display: 'block', left: `${ev.clientX}px`, top: `${ev.clientY}px`, width: '0px', height: '0px' });
+  },
+  { capture: true },
+);
+window.addEventListener('pointermove', (ev) => {
+  if (!boxFrom) return;
+  Object.assign(boxsel.style, {
+    left: `${Math.min(boxFrom.x, ev.clientX)}px`,
+    top: `${Math.min(boxFrom.y, ev.clientY)}px`,
+    width: `${Math.abs(ev.clientX - boxFrom.x)}px`,
+    height: `${Math.abs(ev.clientY - boxFrom.y)}px`,
+  });
+});
+window.addEventListener('pointerup', (ev) => {
+  if (!boxFrom) return;
+  const b = boxFrom;
+  boxFrom = undefined;
+  boxsel.style.display = 'none';
+  if (!focus || !data?.wireframe) return;
+  const [x0, x1] = [Math.min(b.x, ev.clientX), Math.max(b.x, ev.clientX)];
+  const [y0, y1] = [Math.min(b.y, ev.clientY), Math.max(b.y, ev.clientY)];
+  if (x1 - x0 < 3 && y1 - y0 < 3) return;
+  const inside = focus.rows.nodes.filter((i) => {
+    const [x, y] = nodeScreen(i);
+    return x >= x0 && x <= x1 && y >= y0 && y <= y1;
+  });
+  remember();
+  hideCard();
+  sel = { nodes: b.add ? [...new Set([...(sel.nodes ?? []), ...inside])] : inside };
+  rebuildGeometry();
+  renderHud();
+});
 // Nodes win over the gizmo: its arrows often cover neighbouring nodes. Capture phase runs before the
 // gizmo's own pointerdown, so a press on another node never grabs an arrow.
 canvas.addEventListener(
@@ -403,7 +453,8 @@ canvas.addEventListener(
   (ev) => {
     if (!editMode || ev.button !== 0 || !gizmo.object || !data?.wireframe) return;
     const hit = pick(ev);
-    gizmo.enabled = !(hit?.kind === 'node' && hit.i !== gizmoNode);
+    // a node wins, unless it is the single node the gizmo sits on (then its centre handle drags it)
+    gizmo.enabled = !(hit?.kind === 'node' && !(gizmoMovers.length === 1 && gizmoMovers[0] === hit.i));
   },
   { capture: true },
 );
@@ -541,55 +592,116 @@ partsBtn.addEventListener('click', () => {
 partFilter.addEventListener('input', renderOverview);
 
 // ---------------------------------------------------------------- gizmo behaviour
-/** Attach the gizmo to the selected, movable own node (and keep it there), or hide it. */
+const isLocked = (i: number) => !!focus?.locked.some((l) => l.node === i);
+const posOf = (i: number): Vec3 => {
+  const wf = data!.wireframe!;
+  return [wf.nodePos[3 * i]!, wf.nodePos[3 * i + 1]!, wf.nodePos[3 * i + 2]!];
+};
+
+/**
+ * Attach the gizmo to the selected, movable own nodes (at the pivot, no rotation, unit scale), or hide it.
+ * With Mirror X, each mover's partner in the same part (not itself selected) moves mirrored.
+ */
 function syncGizmo(): void {
   const wf = data?.wireframe;
-  const i = editMode && focus ? sel.node : undefined;
-  if (i === undefined || !wf || focus?.locked.some((l) => l.node === i)) {
+  if (gizmo.dragging) return;
+  const movers = editMode && focus && wf ? (sel.nodes ?? []).filter((i) => focus!.rows.nodes.includes(i) && !isLocked(i)) : [];
+  gizmoMovers = movers;
+  gizmoPartners = [];
+  if (!movers.length || !wf) {
     if (gizmo.object) gizmo.detach();
-    gizmoNode = undefined;
     return;
   }
-  if (gizmo.dragging) return;
-  gizmoTarget.position.set(wf.nodePos[3 * i]!, wf.nodePos[3 * i + 1]!, wf.nodePos[3 * i + 2]!);
-  gizmoNode = i;
+  if (mirrorBox.checked) {
+    const own = focus!.rows.nodes;
+    const taken = new Set(movers);
+    for (const i of movers) {
+      const j = mirrorPartner(i, wf.nodeIds, wf.nodePos, own);
+      if (j !== undefined && !taken.has(j) && !isLocked(j)) {
+        taken.add(j);
+        gizmoPartners.push(j);
+      }
+    }
+  }
+  const pivot = pivotSelect.value === 'active' ? posOf(movers[movers.length - 1]!) : centre(movers, wf.nodePos);
+  gizmoTarget.position.set(...pivot);
+  gizmoTarget.quaternion.identity();
+  gizmoTarget.scale.set(1, 1, 1);
   if (gizmo.object !== gizmoTarget) gizmo.attach(gizmoTarget);
 }
 
 function applySnap(): void {
   const step = Number(snapSelect.value);
   gizmo.setTranslationSnap(step > 0 ? step : null);
+  gizmo.setRotationSnap(step > 0 ? THREE.MathUtils.degToRad(1) : null);
+  gizmo.setScaleSnap(step > 0 ? 0.01 : null);
+}
+
+function setGizmoMode(mode: 'translate' | 'rotate' | 'scale'): void {
+  gizmo.setMode(mode);
+  for (const [m, b] of Object.entries(gmButtons)) b.classList.toggle('on', m === mode);
+  renderHud();
+}
+for (const [m, b] of Object.entries(gmButtons)) b.addEventListener('click', () => setGizmoMode(m as 'translate' | 'rotate' | 'scale'));
+for (const el2 of [pivotSelect, mirrorBox]) el2.addEventListener('change', rebuildGeometry);
+selAllBtn.addEventListener('click', selectAll);
+
+function selectAll(): void {
+  if (!focus) return;
+  remember();
+  hideCard();
+  sel = { nodes: [...focus.rows.nodes] };
+  rebuildGeometry();
+  renderHud();
 }
 snapSelect.addEventListener('change', applySnap);
 applySnap();
 
 gizmo.addEventListener('dragging-changed', (e) => {
   controls.enabled = !e.value;
+  if (!e.value) rebuildGeometry(); // back to the pivot, no rotation, unit scale
 });
 gizmo.addEventListener('mouseDown', () => {
   gizmoTouched = true;
-  const wf = data?.wireframe;
-  if (gizmoNode === undefined || !wf) return;
-  dragFrom = [wf.nodePos[3 * gizmoNode]!, wf.nodePos[3 * gizmoNode + 1]!, wf.nodePos[3 * gizmoNode + 2]!];
+  if (!gizmoMovers.length || !data?.wireframe) return;
+  dragStart = new Map([...gizmoMovers, ...gizmoPartners].map((i) => [i, posOf(i)]));
+  pivot0 = [gizmoTarget.position.x, gizmoTarget.position.y, gizmoTarget.position.z];
 });
+
+/** Where each dragged node is now: movers follow the gizmo, partners follow it mirrored across x = 0. */
+function draggedPositions(): Map<number, Vec3> {
+  const out = new Map<number, Vec3>();
+  for (const [i, p0] of dragStart ?? []) {
+    // a partner is reflected onto the movers' side, transformed like them, and reflected back
+    out.set(i, gizmoPartners.includes(i) ? mirrorX(groupTransform(gizmoTarget, pivot0, mirrorX(p0))) : groupTransform(gizmoTarget, pivot0, p0));
+  }
+  return out;
+}
+
 // live preview: the wire follows the gizmo; nothing is written until release
 gizmo.addEventListener('objectChange', () => {
   const wf = data?.wireframe;
-  if (gizmoNode === undefined || !wf || !dragFrom) return;
-  const p = gizmoTarget.position;
-  wf.nodePos.splice(3 * gizmoNode, 3, p.x, p.y, p.z);
+  if (!wf || !dragStart) return;
+  for (const [i, p] of draggedPositions()) wf.nodePos.splice(3 * i, 3, ...p);
   rebuildGeometry();
   renderHud();
 });
 gizmo.addEventListener('mouseUp', () => {
-  const from = dragFrom;
-  dragFrom = undefined;
-  if (gizmoNode === undefined || !from) return;
-  const p = gizmoTarget.position;
-  if (Math.hypot(p.x - from[0], p.y - from[1], p.z - from[2]) < 1e-7) return;
-  pendingMove = { node: gizmoNode, from };
-  liveNote = `writing ${data?.wireframe?.nodeIds[gizmoNode]}…`;
-  send({ type: 'edit/moveNodes', moves: [{ node: gizmoNode, delta: [p.x - from[0], p.y - from[1], p.z - from[2]] }] });
+  const start = dragStart;
+  if (!start) return;
+  const now = draggedPositions();
+  dragStart = undefined;
+  const moves: Array<{ node: number; delta: [number, number, number] }> = [];
+  for (const [i, p0] of start) {
+    const p = now.get(i)!;
+    const d: [number, number, number] = [p[0] - p0[0], p[1] - p0[1], p[2] - p0[2]];
+    if (Math.hypot(...d) > 1e-7) moves.push({ node: i, delta: d });
+  }
+  if (!moves.length) return;
+  pendingMove = { from: start };
+  const ids = moves.map((m) => data?.wireframe?.nodeIds[m.node]);
+  liveNote = `writing ${ids.slice(0, 4).join(', ')}${ids.length > 4 ? ` … (${ids.length})` : ''}…`;
+  send({ type: 'edit/moveNodes', moves });
   renderHud();
 });
 
@@ -614,7 +726,9 @@ function editClick(hit: Hit | undefined, ev: MouseEvent): void {
   if (!hit) sel = {};
   else if (hit.kind === 'node') {
     if (focus.rows.nodes.includes(hit.i)) {
-      sel = { node: hit.i };
+      const cur = sel.nodes ?? [];
+      if (ev.shiftKey) sel = { nodes: cur.includes(hit.i) ? cur.filter((n) => n !== hit.i) : [...cur, hit.i] };
+      else sel = { nodes: [hit.i] };
       const src = wf.srcs[wf.nodeSrc[hit.i]!];
       if (src) send({ type: 'reveal', src, preserveFocus: true });
     } else {
@@ -932,6 +1046,11 @@ function frameFocus(): void {
 }
 frameBtn.addEventListener('click', frameFocus);
 window.addEventListener('keydown', (e) => {
+  if (editMode && (e.ctrlKey || e.metaKey) && (e.key === 'a' || e.key === 'A') && (e.target as HTMLElement).tagName !== 'INPUT') {
+    e.preventDefault();
+    selectAll();
+    return;
+  }
   if (editMode && e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
     e.preventDefault();
     navigate(e.key === 'ArrowLeft' ? -1 : 1);
@@ -939,7 +1058,9 @@ window.addEventListener('keydown', (e) => {
   }
   if (!editMode || e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement).tagName === 'INPUT') return;
   if (e.key === 'f' || e.key === 'F') frameFocus();
-  if (e.key === 'w' || e.key === 'W') gizmo.setMode('translate');
+  if (e.key === 'w' || e.key === 'W') setGizmoMode('translate');
+  if (e.key === 'e' || e.key === 'E') setGizmoMode('rotate');
+  if (e.key === 'r' || e.key === 'R') setGizmoMode('scale');
   if (e.key === 'Escape') {
     remember();
     sel = {};
@@ -970,11 +1091,24 @@ function focusHud(): string[] {
   if (c.props.length) cur.push(`prop ${c.props.map((i) => data!.props[i]!.mesh).join(', ')}`);
   lines.push(`Cursor: ${cur.join(' · ') || '(no row on this line)'}`);
   if (liveNote) lines.push(liveNote);
-  if (sel.node !== undefined) {
-    const p = wf.nodePos.slice(3 * sel.node, 3 * sel.node + 3).map((v) => v.toFixed(3));
-    lines.push(`Selected: node ${wf.nodeIds[sel.node]}  (${p.join(', ')})`);
-    const lock = focus.locked.find((l) => l.node === sel.node);
-    lines.push(lock ? `🔒 can't move it: ${lock.reason}` : 'Drag the arrows to move it (W). Written to the jbeam unsaved; Ctrl+Z in the editor undoes.');
+  const selNodes = sel.nodes ?? [];
+  if (selNodes.length === 1) {
+    const i = selNodes[0]!;
+    const p = wf.nodePos.slice(3 * i, 3 * i + 3).map((v) => v.toFixed(3));
+    lines.push(`Selected: node ${wf.nodeIds[i]}  (${p.join(', ')})`);
+  } else if (selNodes.length > 1) {
+    const ids = selNodes.map((i) => wf.nodeIds[i]);
+    lines.push(`Selected: ${ids.length} nodes (${ids.slice(0, 8).join(' ')}${ids.length > 8 ? ' …' : ''})`);
+  }
+  if (selNodes.length) {
+    const locked = selNodes.filter(isLocked);
+    if (locked.length === selNodes.length) lines.push(`🔒 can't move: ${focus.locked.find((l) => l.node === locked[0])!.reason}`);
+    else {
+      if (locked.length) lines.push(`🔒 ${locked.length} locked node(s) stay put (${focus.locked.find((l) => l.node === locked[0])!.reason})`);
+      const mode = gizmo.getMode() === 'rotate' ? 'rotate (E)' : gizmo.getMode() === 'scale' ? 'scale (R)' : 'move (W)';
+      lines.push(`Gizmo: ${mode} around the ${pivotSelect.value === 'active' ? 'last clicked node' : 'selection centre'}. Written unsaved; Ctrl+Z in the editor undoes.`);
+      if (gizmoPartners.length) lines.push(`Mirror X: ${gizmoPartners.map((i) => wf.nodeIds[i]).join(' ')} follow mirrored`);
+    }
   }
   const structural = focus.attachments.filter((a) => a.via.some((v) => v !== 'flexbody'));
   const bound = focus.attachments.length - structural.length;
@@ -1223,7 +1357,7 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
       meshTiers: meshes.tierCounts(),
       hud: editMode ? hud.textContent : '',
       sel: { ...sel },
-      gizmo: gizmo.object ? gizmoNode : undefined,
+      gizmo: gizmo.object ? { movers: [...gizmoMovers], partners: [...gizmoPartners], mode: gizmo.getMode() } : undefined,
       card: card.style.display === 'block' ? card.textContent : '',
       overviewRows: document.body.classList.contains('overview') ? partList.children.length : 0,
     },
@@ -1232,6 +1366,8 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
   setEditMode: (on: boolean): void => modeSwitch.querySelector<HTMLElement>(`[data-mode="${on ? 'jbeam' : 'render'}"]`)!.click(),
   /** Client (page) coordinates of a node, for clicking it in tests. */
   nodeScreen,
+  /** A node's position as the viewer has it (BeamNG space). */
+  nodePos: (i: number): number[] => posOf(i),
   /** Page coordinates of a BeamNG-space point. */
   worldScreen: (p: [number, number, number]): [number, number] => {
     vehicleRoot.updateMatrixWorld(true);
@@ -1242,11 +1378,15 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
   /** Mouse back (-1) / forward (1). */
   navigate,
   /** What a gizmo drag does, without the mouse: move the gizmo by `d` (BeamNG space) and release. */
-  gizmoDrag: (d: [number, number, number]): void => {
+  gizmoDrag: (d: [number, number, number], rotZDeg = 0, scale = 1): void => {
+    gizmo.dragging = true; // like a real drag (fires dragging-changed)
     gizmo.dispatchEvent({ type: 'mouseDown', mode: 'translate' } as never);
     gizmoTarget.position.add(new THREE.Vector3(...d));
+    gizmoTarget.quaternion.setFromAxisAngle(new THREE.Vector3(0, 0, 1), THREE.MathUtils.degToRad(rotZDeg));
+    gizmoTarget.scale.setScalar(scale);
     gizmo.dispatchEvent({ type: 'objectChange' } as never);
     gizmo.dispatchEvent({ type: 'mouseUp', mode: 'translate' } as never);
+    gizmo.dragging = false;
     gizmoTouched = false;
   },
   frameFocus,
@@ -1333,7 +1473,7 @@ function handleMessage(m: HostToWebview): void {
       const old = data.wireframe;
       const idOf = (i: number | undefined) => (old && i !== undefined ? old.nodeIds[i] : undefined);
       const keep = {
-        node: idOf(sel.node),
+        nodes: (sel.nodes ?? []).map(idOf),
         hot: idOf(sel.hotNode),
         beam: sel.beam !== undefined && old ? [idOf(old.beamA[sel.beam]), idOf(old.beamB[sel.beam])] : undefined,
         tri: sel.tri !== undefined && old ? [idOf(old.triA[sel.tri]), idOf(old.triB[sel.tri]), idOf(old.triC[sel.tri])] : undefined,
@@ -1343,7 +1483,8 @@ function handleMessage(m: HostToWebview): void {
       // indices may shift when rows are added or removed: carry the selection over by node id
       const ix = (id: string | undefined) => (id !== undefined && wf ? wf.nodeIds.indexOf(id) : -1);
       const next: EditSelection = {};
-      if (ix(keep.node) >= 0) next.node = ix(keep.node);
+      const nodes = keep.nodes.map(ix).filter((i) => i >= 0);
+      if (nodes.length) next.nodes = nodes;
       if (ix(keep.hot) >= 0) next.hotNode = ix(keep.hot);
       if (keep.beam && wf) {
         const [a, b] = [ix(keep.beam[0]), ix(keep.beam[1])];
@@ -1423,7 +1564,7 @@ function handleMessage(m: HostToWebview): void {
       if (!m.ok && pendingMove) {
         // refused: put the node back where the jbeam has it
         const wf = data?.wireframe;
-        if (wf) wf.nodePos.splice(3 * pendingMove.node, 3, ...pendingMove.from);
+        if (wf) for (const [i, p] of pendingMove.from) wf.nodePos.splice(3 * i, 3, ...p);
         liveNote = `⚠ not moved: ${m.message ?? 'refused'}`;
       } else if (m.ok) liveNote = '';
       pendingMove = undefined;

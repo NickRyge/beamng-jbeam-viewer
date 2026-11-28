@@ -61,6 +61,7 @@ The list is printed in the HUD: `Attached to (8 nodes, by beams/props): etk800_b
 - **Mirror X** (on by default): a node's mirror partner (same name with l/r swapped, or the node at (−x, y, z) within 1 mm) moves mirrored.
 - **Snap:** grid step (default 1 cm), to mesh vertex, edge midpoint, face centre, or another node. Hold Ctrl to toggle.
 - The drag previews in the webview only; nothing is written until release.
+- **[built E3]** Shift+click / Alt+drag box / All (Ctrl+A); Move/Rotate/Scale (W/E/R) about the selection centre or the last-clicked node; Mirror X by name (l/r swap, partner on the other side) else by position; partners only within the focus part. Rotation snap 1°, scale snap 0.01. Math in `src/webview/groupEdit.ts`.
 - **[built E2]** Translate only so far (W). Snap applies to the final position (edit bar: off/1 mm/5 mm/1 cm/5 cm, default 1 mm). Nodes take precedence over the gizmo's arrows when pressing. Multi-select, rotate/scale, pivots and mirror are E3.
 
 ## 5. Write-back

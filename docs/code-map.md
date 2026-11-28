@@ -67,6 +67,7 @@ src/
                             visibility, Problems tab, hover/click picking -> 'reveal'; JBeam mode (Render|JBeam switch,
                             edit bar, HUD, part overview, click cards, back/forward history, Frame / F, move gizmo -> edit/moveNodes); the extension
                             tracks the jbeam text cursor (cursorOf/postFocus/focusPart in extension.ts)
+    groupEdit.ts            E3 math (pure): group transform about a pivot, mirror partners (l/r name, else -x), centre
     triangles.ts            Collision/aero triangles: front face by type, back face magenta, outlines, picking
     editWire.ts             Edit-mode wire: focus / attachment / mesh-bound / cursor tiers drawn on top (round
                             nodes), selection rings, fat cursor/selected/attachment beams, overlap-culled HTML labels
@@ -82,6 +83,7 @@ test/
   resolve.test.ts           Expressions, tableSchema, node ops, fixture car (defaults/.pc/vars/fallbacks)
   focus.test.ts             Edit-mode focus: part from cursor, cursor rows, attachments, notes, part focus, beam details
   liveUpdate.test.ts        Unsaved text -> overlay -> vehicle/update; syntax errors keep the last good version
+  groupEdit.test.ts         Mirror partners, group transform about the pivot
   nodeEdit.test.ts          Row/cell spans, header order, locks, transform inversion, delta planning, number format
   helpers/fixtureCar.ts     Small jbeam fixture (one row per line) for focus and live-update tests
   integration/timing.probe.test.ts  Resolve / re-index timings on the patrol ETK800

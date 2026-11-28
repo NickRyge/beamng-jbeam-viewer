@@ -398,7 +398,7 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     const before = reveals().length;
     let [x, y] = await at(0);
     await h.page.mouse.click(x, y);
-    expect((await edit()).sel).toEqual({ node: 0 });
+    expect((await edit()).sel).toEqual({ nodes: [0] });
     expect(reveals().length).toBe(before + 1);
     expect(reveals().at(-1)!.preserveFocus).toBe(true);
     expect((await edit()).hud).toContain('Selected: node a');
@@ -446,7 +446,7 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(e.sel).toEqual({ hotNode: 2 });
     expect(e.card).toContain('c is defined in another part');
     await mouseNav(3);
-    expect((await edit()).sel).toEqual({ node: 0 });
+    expect((await edit()).sel).toEqual({ nodes: [0] });
     await mouseNav(4);
     expect((await edit()).sel).toEqual({ hotNode: 2 });
     // leaving the part is a step too: back asks the host to refocus /car, then restores the selection there
@@ -484,7 +484,7 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.page.mouse.click(x, y);
     type S = { edit: { sel: Record<string, number> }; counts: Record<string, number>; reloadNote: string; liveNote: string; visibleNodes: number };
     const st = async () => (await h.state()) as unknown as S;
-    expect((await st()).edit.sel).toEqual({ node: 1 });
+    expect((await st()).edit.sel).toEqual({ nodes: [1] });
     const texRequests = h.fromWebview.filter((m) => m.type === 'texture/request').length;
     const meshesBefore = (await st()).counts;
 
@@ -507,7 +507,7 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.send({ type: 'edit/focus', pinned: false, focus: { ...carFocus(), rows: { ...carFocus().rows, nodes: [0, 1, 2] }, attachments: [{ node: 3, via: ['beam'], partPath: '/car_wheel/wheel' }] } });
     await h.nextFrames(2);
     let s = await st();
-    expect(s.edit.sel).toEqual({ node: 2 }); // still b
+    expect(s.edit.sel).toEqual({ nodes: [2] }); // still b
     expect(s.counts).toEqual(meshesBefore);
     expect(h.fromWebview.filter((m) => m.type === 'texture/request').length).toBe(texRequests);
     expect(s.reloadNote).toContain('updated from car.jbeam in 42 ms');
@@ -542,15 +542,15 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.send({ type: 'edit/focus', pinned: false, focus: { ...carFocus(), locked: [{ node: 1, reason: 'its position uses $variables or expressions' }] } });
     await h.page.evaluate(() => (window as unknown as V).__beamngViewer.focus([0.3, 0.3, 0.3], [0.4, -1, 0.7], 3.5));
     await h.nextFrames(2);
-    type S = { edit: { sel: Record<string, number>; gizmo?: number; hud: string }; liveNote: string };
+    type S = { edit: { sel: Record<string, unknown>; gizmo?: { movers: number[]; partners: number[] }; hud: string }; liveNote: string };
     const st = async () => (await h.state()) as unknown as S;
     const at = (i: number) => h.page.evaluate((n) => (window as unknown as V).__beamngViewer.nodeScreen(n), i);
 
     // select node a: the gizmo attaches to it
     let [x, y] = await at(0);
     await h.page.mouse.click(x, y);
-    expect((await st()).edit.gizmo).toBe(0);
-    expect((await st()).edit.hud).toContain('Drag the arrows');
+    expect((await st()).edit.gizmo).toMatchObject({ movers: [0] });
+    expect((await st()).edit.hud).toContain('Gizmo: move (W) around the selection centre');
     await h.screenshot('fixture-gizmo.png');
 
     // drag +10 cm in X: the wire follows at once, the host is asked to write it
@@ -574,9 +574,9 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     [x, y] = await at(1);
     await h.page.mouse.click(x, y);
     const s = await st();
-    expect(s.edit.sel).toEqual({ node: 1 });
+    expect(s.edit.sel).toEqual({ nodes: [1] });
     expect(s.edit.gizmo).toBeUndefined();
-    expect(s.edit.hud).toContain("can't move it: its position uses $variables");
+    expect(s.edit.hud).toContain("can't move: its position uses $variables");
     await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setEditMode(false));
     expect((await st()).edit.gizmo).toBeUndefined();
     expect(h.problems()).toEqual([]);
@@ -639,6 +639,108 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
         el.dispatchEvent(new Event('change'));
       });
     }
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
+
+  it('E3: mirror partner follows mirrored, shift multi-select, rotate about the centre, All / Ctrl+A / Alt+box', async () => {
+    // a small symmetric part: pl / pr mirror each other, c on the centre line, q only on the left
+    const base = MESSAGES.find((m) => m.type === 'vehicle/loaded')! as Extract<HostToWebview, { type: 'vehicle/loaded' }>;
+    const wireframe = {
+      partPaths: ['/car'],
+      srcs: [{ vpath: '/vehicles/fixture/car.jbeam', line: 3, col: 4 }],
+      nodeIds: ['pl', 'pr', 'c', 'q'],
+      nodePos: [0.5, 0, 0, -0.5, 0, 0, 0, 0, 1, 0.5, 1, 0],
+      nodePart: [0, 0, 0, 0],
+      nodeSrc: [0, 0, 0, 0],
+      beamA: [0, 0],
+      beamB: [1, 3],
+      beamPart: [0, 0],
+      beamSrc: [0, 0],
+      triA: [],
+      triB: [],
+      triC: [],
+      triPart: [],
+      triSrc: [],
+      triKind: [],
+    };
+    await h.send({ ...base, data: { ...base.data, wireframe, flexbodies: [], props: [] } });
+    type V = {
+      __beamngViewer: {
+        setEditMode(on: boolean): void;
+        nodeScreen(i: number): [number, number];
+        nodePos(i: number): number[];
+        focus(a: unknown, b: unknown, c: unknown): void;
+        gizmoDrag(d: [number, number, number], rotZ?: number, scale?: number): void;
+      };
+    };
+    const api = <T>(fn: (v: V['__beamngViewer']) => T) => h.page.evaluate(`(${fn.toString()})(window.__beamngViewer)`) as Promise<T>;
+    await api((v) => v.setEditMode(true));
+    const rows = { nodes: [0, 1, 2, 3], beams: [0, 1], triangles: [], flexbodies: [], props: [] };
+    const empty = { nodes: [], beams: [], triangles: [], flexbodies: [], props: [] };
+    await h.send({ type: 'edit/focus', pinned: false, focus: { partName: 'car', partPaths: ['/car'], rows, cursor: empty, attachments: [], attachBeams: [], meshGroups: [], locked: [] } });
+    await api((v) => v.focus([0, 0.5, 0.3], [0.2, -1, 0.8], 4));
+    await h.nextFrames(2);
+    type S = { edit: { sel: { nodes?: number[] }; gizmo?: { movers: number[]; partners: number[]; mode: string }; hud: string } };
+    const st = async () => ((await h.state()) as unknown as S).edit;
+    const click = async (i: number, shift = false) => {
+      const [x, y] = await h.page.evaluate((n) => (window as unknown as V).__beamngViewer.nodeScreen(n), i);
+      if (shift) await h.page.keyboard.down('Shift');
+      await h.page.mouse.click(x, y);
+      if (shift) await h.page.keyboard.up('Shift');
+    };
+    const lastMoves = () => (h.fromWebview.filter((m) => m.type === 'edit/moveNodes').at(-1) as Extract<WebviewToHost, { type: 'edit/moveNodes' }>).moves;
+
+    // pl selected: pr is its mirror partner and moves mirrored
+    await click(0);
+    expect((await st()).gizmo).toMatchObject({ movers: [0], partners: [1] });
+    expect((await st()).hud).toContain('Mirror X: pr follow mirrored');
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.gizmoDrag([0.1, 0.2, 0]));
+    let moves = lastMoves();
+    expect(moves.map((m) => m.node)).toEqual([0, 1]);
+    expect(moves[0]!.delta.map((d) => +d.toFixed(6))).toEqual([0.1, 0.2, 0]);
+    expect(moves[1]!.delta.map((d) => +d.toFixed(6))).toEqual([-0.1, 0.2, 0]);
+    await h.send({ type: 'edit/result', ok: false, nodes: [0, 1], message: 'test' }); // put them back
+    await h.nextFrames(1);
+    expect(await h.page.evaluate(() => (window as unknown as V).__beamngViewer.nodePos(1))).toEqual([-0.5, 0, 0]);
+
+    // without mirror; shift adds q; rotate 90 deg about Z around the centre keeps their distance
+    await h.page.click('#mirrorX');
+    await click(3, true);
+    expect((await st()).sel.nodes).toEqual([0, 3]);
+    expect((await st()).gizmo).toMatchObject({ movers: [0, 3], partners: [] });
+    await h.page.click('#gmRotate');
+    expect((await st()).gizmo!.mode).toBe('rotate');
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.gizmoDrag([0, 0, 0], 90));
+    moves = lastMoves();
+    expect(moves.map((m) => m.node)).toEqual([0, 3]);
+    // pl (0.5,0,0) and q (0.5,1,0) about their centre (0.5,0.5,0): pl -> (1,0.5,0), q -> (0,0.5,0)
+    expect(moves[0]!.delta.map((d) => +d.toFixed(6))).toEqual([0.5, 0.5, 0]);
+    expect(moves[1]!.delta.map((d) => +d.toFixed(6))).toEqual([-0.5, -0.5, 0]);
+    await h.send({ type: 'edit/result', ok: false, nodes: [0, 3], message: 'test' });
+    await h.page.click('#gmMove');
+    await h.page.click('#mirrorX');
+
+    // All, Ctrl+A, Alt+box
+    await h.page.click('#selAll');
+    expect((await st()).sel.nodes).toEqual([0, 1, 2, 3]);
+    await h.page.keyboard.press('Escape');
+    expect((await st()).sel.nodes).toBeUndefined();
+    await h.page.mouse.move(5, 300);
+    await h.page.keyboard.press('Control+a');
+    expect((await st()).sel.nodes).toEqual([0, 1, 2, 3]);
+    await h.page.keyboard.press('Escape');
+    const box = (await h.page.locator('#view').boundingBox())!;
+    await h.page.keyboard.down('Alt');
+    await h.page.mouse.move(box.x + 5, box.y + 60);
+    await h.page.mouse.down();
+    await h.page.mouse.move(box.x + box.width - 5, box.y + box.height - 5, { steps: 4 });
+    await h.page.mouse.up();
+    await h.page.keyboard.up('Alt');
+    expect((await st()).sel.nodes?.sort()).toEqual([0, 1, 2, 3]);
+    // every partner is itself selected, so nobody moves twice
+    expect((await st()).gizmo).toMatchObject({ partners: [] });
+    await h.screenshot('fixture-e3-group.png');
+    await api((v) => v.setEditMode(false));
     expect(h.problems()).toEqual([]);
   }, 60_000);
 });

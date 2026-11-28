@@ -18,12 +18,14 @@ export const EDIT_COLORS = {
   cursor: 0xffe14a,
   context: 0x8a8f98,
   selected: 0xffffff,
+  /** mirror partners of the selection (they move mirrored) */
+  partner: 0x3ee6e6,
 };
 
 /** What the user clicked in edit mode (indices into the wireframe). */
 export interface EditSelection {
-  /** an own node (the gizmo goes here) */
-  node?: number;
+  /** own nodes (the gizmo moves them); the last one is the active node */
+  nodes?: number[];
   /** a node of another part, shown in the "defined elsewhere" card */
   hotNode?: number;
   beam?: number;
@@ -117,7 +119,11 @@ export class EditWire {
     this.hideLabels(0);
   }
 
-  build(wf: WireframeMsg, focus: EditFocusMsg | null, opts: { contextWire: boolean; partHidden: boolean[]; sel?: EditSelection }): void {
+  build(
+    wf: WireframeMsg,
+    focus: EditFocusMsg | null,
+    opts: { contextWire: boolean; partHidden: boolean[]; sel?: EditSelection; partners?: number[] },
+  ): void {
     this.clear();
     const sel = opts.sel ?? {};
     const P = (i: number): [number, number, number] => [wf.nodePos[3 * i]!, wf.nodePos[3 * i + 1]!, wf.nodePos[3 * i + 2]!];
@@ -169,9 +175,9 @@ export class EditWire {
     const pa = this.addPoints(attachOnly, P, EDIT_COLORS.attach, 9, { opacity: 1, onTop: true, order: 12 });
     const pc = this.addPoints([...cursorNodes], P, EDIT_COLORS.cursor, 13, { opacity: 1, onTop: true, order: 13 });
     // selection rings (not pickable themselves)
-    for (const [i, color] of [[sel.node, EDIT_COLORS.selected], [sel.hotNode, EDIT_COLORS.attach]] as const) {
-      if (i !== undefined) this.addPoints([i], P, color, 26, { opacity: 1, onTop: true, order: 16, ring: true });
-    }
+    if (sel.nodes?.length) this.addPoints(sel.nodes, P, EDIT_COLORS.selected, 26, { opacity: 1, onTop: true, order: 16, ring: true });
+    if (opts.partners?.length) this.addPoints(opts.partners, P, EDIT_COLORS.partner, 22, { opacity: 0.9, onTop: true, order: 16, ring: true });
+    if (sel.hotNode !== undefined) this.addPoints([sel.hotNode], P, EDIT_COLORS.attach, 26, { opacity: 1, onTop: true, order: 16, ring: true });
     this.nodeSets.push({ obj: pc, idx: [...cursorNodes] }, { obj: pa, idx: attachOnly }, { obj: pf, idx: focusOnly }, { obj: pb, idx: boundOnly });
 
     const locked = new Set((focus?.locked ?? []).map((l) => l.node));
