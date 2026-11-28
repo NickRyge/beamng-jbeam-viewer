@@ -92,6 +92,7 @@ Tags: **[verified]** = checked against game source or real data (test or probe n
 - **Tests are the safety net** (user asked for them after a crash):
   - `npm test` with `BEAMNG_GAME_PATH` + `BEAMNG_MOD_PATH` set runs real-data integration tests; without them they skip.
   - `test/e2e/*` drive the real webview bundle in installed Chrome/Edge via `playwright-core` — wait on frames/replies, never sleep.
+  - Clicking at computed screen positions: OrbitControls damping keeps moving the camera after an earlier orbit drag; the `focus()` test hook flushes that momentum first, or clicks miss under load. `postMessage` into the page is async: wait a frame before reading state.
   - `npm run test:vscode` runs the extension in a downloaded real VS Code (`@vscode/test-electron`).
   - `*.probe.test.ts` (`BEAMNG_PROBES=1`) are fitting experiments against vanilla data — how unknown engine conventions were discovered. Keep them; rerun after game updates.
   - Tests run with `--throw-deprecation`: the user wants zero deprecation warnings.

@@ -1400,9 +1400,13 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
     vehicleRoot.updateMatrixWorld(true);
     const target = vehicleRoot.localToWorld(new THREE.Vector3(...p));
     const dir = vehicleRoot.localToWorld(new THREE.Vector3(...from)).sub(vehicleRoot.localToWorld(new THREE.Vector3())).normalize();
+    // flush orbit momentum left by an earlier drag, or the camera keeps drifting after this (flaky clicks)
+    controls.enableDamping = false;
+    controls.update();
     controls.target.copy(target);
     camera.position.copy(target).addScaledVector(dir, dist);
     controls.update();
+    controls.enableDamping = true;
     updateClipPlanes();
   },
   /** Render once, read the whole framebuffer once, return alpha (0-255) on an n×n grid. */
