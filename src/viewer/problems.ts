@@ -1,6 +1,5 @@
 import * as vscode from 'vscode';
 import type { NamespaceIndex } from '../jbeam/index/PartIndex';
-import { LooseDirSource } from '../vfs/LooseDirSource';
 
 /**
  * Shows index diagnostics for files on disk (workspace and loose mods) in the Problems panel.
@@ -14,8 +13,7 @@ export class IndexProblems implements vscode.Disposable {
   update(ns: NamespaceIndex): void {
     const files = new Map<string, vscode.Diagnostic[]>();
     for (const d of ns.diagnostics) {
-      if (!(d.source instanceof LooseDirSource)) continue;
-      const abs = d.source.absPath(d.vpath);
+      const abs = d.source.absPath?.(d.vpath);
       if (!abs) continue;
       const pos = new vscode.Position(d.line, d.col);
       const diag = new vscode.Diagnostic(

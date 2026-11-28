@@ -42,16 +42,19 @@ export interface ReloadPlan {
   content: Set<string>;
   /** Changed .pc files (lower-cased VPaths). */
   configs: Set<string>;
+  /** Only .jbeam text changed: viewers can update nodes/beams in place, keeping meshes and textures. */
+  structureOnly: boolean;
 }
 
 export function planReload(changes: readonly FileChange[]): ReloadPlan {
-  const plan: ReloadPlan = { remount: false, parts: new Set(), materials: new Set(), meshes: new Set(), content: new Set(), configs: new Set() };
+  const plan: ReloadPlan = { remount: false, parts: new Set(), materials: new Set(), meshes: new Set(), content: new Set(), configs: new Set(), structureOnly: true };
   for (const c of changes) {
     const kind = classify(c.vpath);
     if (kind === 'other') continue;
     const ns = namespaceOfPath(c.vpath);
     if (!ns) continue;
     if (c.type !== 'change') plan.remount = true;
+    if (kind !== 'jbeam' || c.type !== 'change') plan.structureOnly = false;
     if (kind === 'pc') {
       plan.configs.add(vkey(c.vpath));
       continue;
@@ -61,6 +64,7 @@ export function planReload(changes: readonly FileChange[]): ReloadPlan {
     if (kind === 'material') plan.materials.add(ns);
     if (kind === 'mesh') plan.meshes.add(ns);
   }
+  if (!plan.parts.size) plan.structureOnly = false;
   return plan;
 }
 

@@ -83,6 +83,8 @@ const editWire = new EditWire(vehicleRoot, $<HTMLDivElement>('labels'));
 let meshStatus = '';
 /** HUD note after a live reload */
 let reloadNote = '';
+/** Status from the host (e.g. a syntax error while typing; the last good version stays on screen) */
+let liveNote = '';
 
 function resize(): void {
   const w = canvas.clientWidth;
@@ -127,6 +129,8 @@ let editMode = false;
 let pinned = false;
 let focus: EditFocusMsg | null = null;
 let focusNote = '';
+/** Name of the focused part, kept while a live update briefly clears `focus` (so it is not a part switch). */
+let focusPartName: string | undefined;
 /** What was clicked in edit mode (own node, foreign node, beam). */
 let sel: EditSelection = {};
 /** The part overview is open even though something is focused. */
@@ -435,6 +439,7 @@ function setEditMode(on: boolean): void {
   if (on) meshes.setSelected(undefined);
   else {
     focus = null;
+    focusPartName = undefined;
     focusNote = '';
     meshes.setSelected(selectedPart);
   }
@@ -777,6 +782,7 @@ function focusHud(): string[] {
   if (c.flexbodies.length) cur.push(`flexbody ${c.flexbodies.map((i) => data!.flexbodies[i]!.mesh).join(', ')}`);
   if (c.props.length) cur.push(`prop ${c.props.map((i) => data!.props[i]!.mesh).join(', ')}`);
   lines.push(`Cursor: ${cur.join(' · ') || '(no row on this line)'}`);
+  if (liveNote) lines.push(liveNote);
   if (sel.node !== undefined) {
     const p = wf.nodePos.slice(3 * sel.node, 3 * sel.node + 3).map((v) => v.toFixed(3));
     lines.push(`Selected: node ${wf.nodeIds[sel.node]}  (${p.join(', ')})`);
@@ -979,6 +985,7 @@ function renderHud(): void {
     lines.push(`load: ${Object.entries(t).map(([k, v]) => `${k} ${v}ms`).join(', ')}`);
   } else lines.push('resolving…');
   if (reloadNote) lines.push(reloadNote);
+  if (liveNote) lines.push(liveNote);
   const legend = LAYER_LEGEND[meshes.getLayer()];
   if (legend) lines.push(legend);
   if (errors.length) lines.unshift(`⚠ ${errors.length} viewer error(s), see Output → BeamNG Viewer: ${errors[errors.length - 1]!.split('\n')[0]}`);
@@ -1014,6 +1021,7 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
     hidden: [...hidden],
     selectedPart,
     reloadNote,
+    liveNote,
     edit: {
       mode: editMode,
       pinned,
@@ -1081,6 +1089,7 @@ function handleMessage(m: HostToWebview): void {
       const keepView = !!m.reload && !!data;
       data = m.data;
       meshStatus = '';
+      liveNote = '';
       reloadNote = m.reload ? `reloaded after changes to ${m.reload.changed.slice(0, 3).join(', ')}${m.reload.changed.length > 3 ? ' …' : ''}` : '';
       if (!keepView) {
         hidden.clear();
@@ -1110,6 +1119,47 @@ function handleMessage(m: HostToWebview): void {
       renderHud();
       break;
     }
+    case 'vehicle/update': {
+      // jbeam text changed (typed or saved): new nodes/beams/placements, same meshes and textures
+      if (!data) break;
+      const old = data.wireframe;
+      const idOf = (i: number | undefined) => (old && i !== undefined ? old.nodeIds[i] : undefined);
+      const keep = { node: idOf(sel.node), hot: idOf(sel.hotNode), beam: sel.beam !== undefined && old ? [idOf(old.beamA[sel.beam]), idOf(old.beamB[sel.beam])] : undefined };
+      data = m.data;
+      const wf = data.wireframe;
+      // indices may shift when rows are added or removed: carry the selection over by node id
+      const ix = (id: string | undefined) => (id !== undefined && wf ? wf.nodeIds.indexOf(id) : -1);
+      const next: EditSelection = {};
+      if (ix(keep.node) >= 0) next.node = ix(keep.node);
+      if (ix(keep.hot) >= 0) next.hotNode = ix(keep.hot);
+      if (keep.beam && wf) {
+        const [a, b] = [ix(keep.beam[0]), ix(keep.beam[1])];
+        const bi = wf.beamA.findIndex((x, k) => x === a && wf.beamB[k] === b);
+        if (bi >= 0) next.beam = bi;
+      }
+      if (JSON.stringify(next) !== JSON.stringify(sel)) hideCard();
+      sel = next;
+      if (old?.nodeIds.join() !== wf?.nodeIds.join() || old?.beamA.length !== wf?.beamA.length) {
+        navBack.length = navFwd.length = 0; // history holds indices
+        pendingNav = undefined;
+      }
+      // the host sends the new focus right after; until then nothing is focused
+      focus = null;
+      if (editMode) focusNote = 'Reloading…';
+      meshes.relayout(data);
+      if (!editMode) meshes.setSelected(selectedPart);
+      partColors.length = 0;
+      for (let i = 0; i < (wf?.partPaths.length ?? 0); i++) partColors.push(partColor(i));
+      reloadNote = `updated from ${m.changed.join(', ')} in ${m.millis} ms`;
+      rebuildGeometry();
+      renderSide();
+      renderHud();
+      break;
+    }
+    case 'vehicle/note':
+      liveNote = m.text;
+      renderHud();
+      break;
     case 'vehicle/error':
       hud.textContent = `Error: ${m.message}`;
       tabbody.replaceChildren(el('div', 'muted', m.message));
@@ -1129,12 +1179,13 @@ function handleMessage(m: HostToWebview): void {
       renderHud();
       break;
     case 'edit/focus':
-      if (m.focus?.partName !== focus?.partName) {
+      if (m.focus?.partName !== focusPartName) {
         remember(); // the part we are leaving is a step back
         sel = {};
         hideCard();
       }
       focus = m.focus;
+      focusPartName = m.focus?.partName;
       focusNote = m.note ?? '';
       pinned = m.pinned;
       pinBtn.classList.toggle('on', pinned);

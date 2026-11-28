@@ -17,7 +17,9 @@ import { JsonFileCache, type KeyedCache } from './jbeam/index/SkimCache';
 import { MeshIndex, MESH_CACHE_VERSION } from './mesh/MeshIndex';
 import { MaterialIndex } from './material/MaterialIndex';
 import { SceneAssets } from './scene/SceneAssets';
-import { runVehicleView } from './scene/runVehicleView';
+import { runVehicleUpdate, runVehicleView, type SentAssets, type ViewSink } from './scene/runVehicleView';
+import { OverlaySource } from './vfs/OverlaySource';
+import { namespaceOfPath } from './scene/reload';
 import { affectsView, Debouncer, planReload, type ChangeType, type FileChange } from './scene/reload';
 import type { DiagnosticMsg, MaterialMsg } from './protocol/messages';
 import { openPanels, ViewerPanel } from './viewer/ViewerPanel';
@@ -56,6 +58,8 @@ let tree: VehiclesTree;
 let skimCache: Promise<SkimCache>;
 /** Mounted lazily on first use; reset when settings, workspace folders or the file set change. */
 let mounted: Promise<Mounted> | undefined;
+/** Text of edited .jbeam documents, above every other source (live updates before saving). */
+const overlay = new OverlaySource();
 
 function getMount(): Promise<Mounted> {
   if (!mounted) {
@@ -70,6 +74,7 @@ function getMount(): Promise<Mounted> {
       meshCache,
       openShapeCache(),
     ]).then(async ([r, cache, mcache, shapeCache]) => {
+      r.vfs.add(overlay);
       log.appendLine(`Mounted ${r.vfs.getSources().length} sources in ${r.millis} ms (game: ${r.gamePath ?? 'not found'})`);
       log.appendLine(`Shape cache: ${shapeCache ? `${shapeCache.id} (${shapeCache.fileCount} files)` : 'not found'}`);
       for (const w of r.warnings) log.appendLine(`WARN ${w}`);
@@ -122,9 +127,13 @@ function summarize(ns: NamespaceIndex): NamespaceSummary {
   };
 }
 
-/** Index namespaces, log them, publish problems, persist the skim cache. */
-async function indexNamespaces(m: Mounted, names: string[]): Promise<NamespaceIndex[]> {
+/** Index namespaces, log them, publish problems, persist the skim cache. `quiet`: live edits (no log, no cache write). */
+async function indexNamespaces(m: Mounted, names: string[], quiet = false): Promise<NamespaceIndex[]> {
   const result = await Promise.all(names.map((n) => m.index.namespace(n)));
+  if (quiet) {
+    for (const ns of result) problems.update(ns);
+    return result;
+  }
   for (const ns of result) {
     const s = summarize(ns);
     log.appendLine(
@@ -159,6 +168,8 @@ interface ViewSession {
   assets?: SceneAssets;
   /** The last resolved vehicle (edit-mode focus is computed from it). */
   loaded?: LoadedVehicle;
+  /** Meshes/materials the webview holds since the last full load (live updates may only use these). */
+  sent?: SentAssets;
   /** Edit mode (docs/editor-spec.md): on, pinned, and the last jbeam cursor seen. */
   edit: { on: boolean; pinned: boolean; cursor?: Cursor };
   /** serialises loads/reloads of this viewer */
@@ -196,7 +207,7 @@ function loadSession(s: ViewSession, m: Mounted, reload?: { changed: string[] })
             m,
             v.model,
             s.config,
-            { post: (msg) => s.panel.post(msg), log: (line) => log.appendLine(line), loaded: (lv) => (s.loaded = lv) },
+            sinkOf(s),
             assets,
             reload,
           );
@@ -209,6 +220,60 @@ function loadSession(s: ViewSession, m: Mounted, reload?: { changed: string[] })
     }
   });
   return s.queue;
+}
+
+function sinkOf(s: ViewSession): ViewSink {
+  return {
+    post: (msg) => s.panel.post(msg),
+    log: (line) => log.appendLine(line),
+    loaded: (lv) => (s.loaded = lv),
+    sent: (x) => (s.sent = x),
+  };
+}
+
+/**
+ * Live structure update after .jbeam text changes (typed or saved): nodes, beams and placements only.
+ * Falls back to a full reload when new meshes/materials are needed; keeps the last good version while
+ * a changed file has a syntax error.
+ */
+function updateSession(s: ViewSession, m: Mounted, changed: string[]): Promise<void> {
+  s.queue = s.queue.then(async () => {
+    if (s.panel.disposed) return;
+    const names = changed.map((c) => c.slice(c.lastIndexOf('/') + 1));
+    if (!s.assets || !s.sent) {
+      void loadSession(s, m, { changed: names });
+      return;
+    }
+    try {
+      const r = await runVehicleUpdate(m, s.model, s.config, sinkOf(s), s.assets, s.sent, changed);
+      if (r.kind === 'updated') {
+        log.appendLine(`Updated ${s.model} from ${names.join(', ')} in ${r.millis} ms`);
+        s.panel.post({ type: 'vehicle/note', text: '' });
+        postFocus(s);
+      } else if (r.kind === 'syntax') {
+        const file = r.vpath.slice(r.vpath.lastIndexOf('/') + 1);
+        s.panel.post({ type: 'vehicle/note', text: `⚠ ${file}:${r.line + 1}: ${r.message} (showing the last good version)` });
+      } else {
+        log.appendLine(`Live update of ${s.model} needs a full reload: ${r.reason}`);
+        void loadSession(s, m, { changed: names });
+      }
+    } catch (e) {
+      log.appendLine(`ERROR updating ${s.model}: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
+    }
+  });
+  return s.queue;
+}
+
+/** Re-index the namespaces of changed .jbeam files and live-update the viewers that use them. */
+async function applyJbeamEdits(vpaths: string[], quiet: boolean): Promise<void> {
+  if (!mounted) return;
+  const m = await mounted;
+  const namespaces = [...new Set(vpaths.map(namespaceOfPath).filter((n): n is string => !!n))];
+  for (const ns of namespaces) m.index.invalidate(ns);
+  await indexNamespaces(m, namespaces, quiet);
+  for (const s of sessions) {
+    if (namespaces.includes(`/vehicles/${s.model.toLowerCase()}/`) || namespaces.includes('/vehicles/common/')) void updateSession(s, m, vpaths);
+  }
 }
 
 /** Open a viewer panel for `model`, using parts config `config` (VPath) or slot defaults. */
@@ -329,6 +394,12 @@ async function applyChanges(changes: FileChange[]): Promise<void> {
   const plan = planReload(changes);
   const relevant = plan.content.size + plan.configs.size > 0;
   if (!relevant) return;
+  if (plan.structureOnly) {
+    // only jbeam text changed: update nodes/beams in place instead of reloading meshes and textures
+    log.appendLine(`Files changed: ${changes.map((c) => c.vpath.slice(c.vpath.lastIndexOf('/') + 1)).join(', ')} (live update)`);
+    await applyJbeamEdits([...new Set(changes.map((c) => c.vpath))], false);
+    return;
+  }
   const names = [...new Set(changes.map((c) => c.vpath.slice(c.vpath.lastIndexOf('/') + 1)))];
   log.appendLine(`Files changed: ${names.join(', ')}${plan.remount ? ' (file set changed: remounting)' : ''}`);
   let m: Mounted;
@@ -435,6 +506,26 @@ export function activate(context: vscode.ExtensionContext): { testApi: TestApi }
     const vpath = toVPath(uri.fsPath);
     if (vpath) changes.push({ vpath, type });
   };
+  // live updates from unsaved .jbeam text
+  const jbeamEdits = new Debouncer<string>(150, (vpaths) => {
+    applyJbeamEdits([...new Set(vpaths)], true).catch((e) => log.appendLine(`ERROR live update: ${String(e)}`));
+  });
+  const jbeamVPath = (doc: vscode.TextDocument) => {
+    if (doc.uri.scheme !== 'file' || !doc.uri.fsPath.toLowerCase().endsWith('.jbeam')) return undefined;
+    return toVPath(doc.uri.fsPath);
+  };
+  context.subscriptions.push(
+    { dispose: () => jbeamEdits.dispose() },
+    vscode.workspace.onDidChangeTextDocument((e) => {
+      const vpath = jbeamVPath(e.document);
+      if (vpath && e.contentChanges.length && overlay.set(vpath, e.document.getText(), e.document.uri.fsPath)) jbeamEdits.push(vpath);
+    }),
+    vscode.workspace.onDidCloseTextDocument((doc) => {
+      // closed (maybe without saving): the file on disk shows through again
+      const vpath = jbeamVPath(doc);
+      if (vpath && overlay.delete(vpath)) jbeamEdits.push(vpath);
+    }),
+  );
   const cursorMoves = new Debouncer<vscode.TextEditor>(60, (eds) => onCursor(eds[eds.length - 1]));
   context.subscriptions.push(
     { dispose: () => cursorMoves.dispose() },

@@ -12,6 +12,7 @@ src/
     ZipSource.ts            Zip archive; reads only the central dir, inflates entries on demand
     VirtualFS.ts            Priority layering: resolve / resolveAll / list / read
     mountSources.ts         Finds the game path; mounts workspace > extraMods > game zips
+    OverlaySource.ts        Text of edited .jbeam editors above every source (volatile: never cached); absPath -> real file
   catalog/
     VehicleCatalog.ts       Models + .pc files from listings; info.json Type + type filter (visibleVehicles)
     VehiclesTree.ts         Sidebar "Vehicles" tree (mod vehicles first, hidden-count row); click a config to open the viewer
@@ -45,7 +46,8 @@ src/
   scene/SceneAssets.ts      Per-view assets: resolve flexbody meshes, stream geometry, glowMap-aware materials, textures
   scene/reload.ts           Live reload planning (pure): classify changes, invalidations, affected viewers, debouncer
   scene/runVehicleView.ts   Host pipeline for one view (no vscode import): load -> post all messages; used by
-                            the extension and the e2e tests
+                            the extension and the e2e tests. runVehicleUpdate: live structure update (vehicle/update)
+                            when only jbeam text changed, or 'full' / 'syntax'
   scene/buildWireframe.ts   LoadedVehicle -> compact WireframeMsg + flexbody instances + TreeNode for the webview
   scene/focus.ts            Edit mode (pure): text cursor -> focus part, rows on the cursor line, attachment nodes
                             (beams / other parts' beams / props / flexbody groups) as indices for the webview;
@@ -75,7 +77,10 @@ test/
   sjson.test.ts             Grammar cases from ljson.lua, spans, lines
   partIndex.test.ts         Skim, duplicates, rejected files, namespace order, cache
   resolve.test.ts           Expressions, tableSchema, node ops, fixture car (defaults/.pc/vars/fallbacks)
-  focus.test.ts             Edit-mode focus: part from cursor, cursor rows, attachments, notes
+  focus.test.ts             Edit-mode focus: part from cursor, cursor rows, attachments, notes, part focus, beam details
+  liveUpdate.test.ts        Unsaved text -> overlay -> vehicle/update; syntax errors keep the last good version
+  helpers/fixtureCar.ts     Small jbeam fixture (one row per line) for focus and live-update tests
+  integration/timing.probe.test.ts  Resolve / re-index timings on the patrol ETK800
   helpers/MemorySource.ts   In-memory IFileSource for tests
   integration/game.test.ts  Real install + mod: mounting, catalog (env-gated)
   integration/jbeam.test.ts Real install + mod: index all jbeam, skim vs full parse, .pc/materials (env-gated)

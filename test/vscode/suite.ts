@@ -72,6 +72,23 @@ export async function run(): Promise<void> {
       await sleep(500);
       const copies = vscode.window.visibleTextEditors.filter((e) => e.document.uri.fsPath === doc.uri.fsPath).length;
       if (copies !== 1) throw new Error(`expected the spotlight jbeam open once, found ${copies} editors`);
+      // typing a coordinate (unsaved) updates the viewer live; the buffer is reverted, never saved
+      api.logLines.length = 0;
+      const row = doc.lineAt(nodeLine);
+      const m = /(\["polSpot\w*",\s*)(-?[\d.]+)/.exec(row.text);
+      if (!m) throw new Error(`unexpected node row: ${row.text}`);
+      const start = row.range.start.translate(0, m.index + m[1]!.length);
+      const t0 = Date.now();
+      await ed.edit((b) => b.replace(new vscode.Range(start, start.translate(0, m[2]!.length)), String(Number(m[2]) + 0.25)));
+      try {
+        await waitFor(() => api.logLines.some((l) => l.startsWith('Updated etk800 from etk800_politi_spotlight.jbeam')), 10_000, 'live update from unsaved text');
+        step(`live update from unsaved text after ${Date.now() - t0} ms (${api.logLines.find((l) => l.startsWith('Updated'))})`);
+        if (api.logLines.some((l) => l.startsWith('Meshes:'))) throw new Error('live update reloaded the meshes');
+      } finally {
+        await vscode.window.showTextDocument(doc);
+        await vscode.commands.executeCommand('workbench.action.files.revert');
+      }
+      if (doc.isDirty) throw new Error('could not revert the spotlight jbeam');
       const errors = api.panels().flatMap((p) => p.webviewErrors);
       if (errors.length) throw new Error(`Webview errors in edit mode:\n${errors.join('\n')}`);
       step(`edit mode follows the text cursor (${focusLog().join(' | ')})`);

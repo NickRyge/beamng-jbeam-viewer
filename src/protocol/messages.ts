@@ -224,6 +224,13 @@ export type HostToWebview =
   /** reload: a live reload after file changes; the webview keeps camera, visibility, selection and layer. */
   | { type: 'vehicle/loaded'; version: number; data: VehicleLoadedMsg; reload?: { changed: string[] } }
   | { type: 'vehicle/error'; version: number; message: string }
+  /**
+   * Live update after .jbeam text changes (also unsaved): nodes, beams, placements, tree, diagnostics.
+   * Uses only meshes/materials the webview already has; camera, mode, focus and selection stay.
+   */
+  | { type: 'vehicle/update'; version: number; data: VehicleLoadedMsg; changed: string[]; millis: number }
+  /** A short status for the HUD (e.g. a syntax error while typing); empty clears it. */
+  | { type: 'vehicle/note'; text: string }
   | { type: 'mesh/data'; mesh: MeshDataMsg }
   | { type: 'materials'; materials: Record<string, MaterialMsg | null> }
   | { type: 'meshes/done'; diagnostics: DiagnosticMsg[]; millis: number }

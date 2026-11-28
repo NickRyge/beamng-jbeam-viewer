@@ -338,6 +338,26 @@ export class MeshLayer {
 
   setVehicle(data: VehicleLoadedMsg): void {
     this.clear();
+    this.layout(data);
+  }
+
+  /**
+   * Live structure update: place the instances again (flexbody matrices, prop poses, lights) from
+   * geometry, materials and textures already loaded. Nothing is requested from the host.
+   */
+  relayout(data: VehicleLoadedMsg): void {
+    for (const { obj } of this.objects) this.root.remove(obj);
+    this.objects.length = 0;
+    this.clearOverlays();
+    this.clearCursorOverlays();
+    this.layout(data);
+    for (const p of this.pending) {
+      const g = this.geometries.get(p.meshKey);
+      if (g) this.instantiate(p, g);
+    }
+  }
+
+  private layout(data: VehicleLoadedMsg): void {
     this.paints = data.paints;
     this.pending = [];
     data.flexbodies.forEach((fb, i) => {
@@ -392,20 +412,23 @@ export class MeshLayer {
     g.userData.slots = m.groups.map((grp) => grp.material);
     g.computeBoundingSphere();
     g.computeBoundingBox();
+    // kept for relayout (prop placement needs the object's origin and node chain)
+    g.userData.origin = m.origin;
+    g.userData.nodeMatrix = m.nodeMatrix;
     this.geometries.set(m.key, g);
+    for (const p of this.pending) if (p.meshKey === m.key) this.instantiate(p, g);
+  }
 
-    for (const p of this.pending) {
-      if (p.meshKey !== m.key) continue;
-      const mats = (g.userData.slots as string[]).map((slot) => this.materialFor(override(slot, p.inst)));
-      const obj = new THREE.Mesh(g, mats);
-      obj.matrixAutoUpdate = false;
-      obj.matrix.copy(placementMatrix(p, m));
-      obj.matrixWorldNeedsUpdate = true;
-      obj.userData.inst = p.inst;
-      this.root.add(obj);
-      this.objects.push({ obj, inst: p.inst });
-      this.applyTier(obj, p.inst);
-    }
+  private instantiate(p: Pending, g: THREE.BufferGeometry): void {
+    const mats = (g.userData.slots as string[]).map((slot) => this.materialFor(override(slot, p.inst)));
+    const obj = new THREE.Mesh(g, mats);
+    obj.matrixAutoUpdate = false;
+    obj.matrix.copy(placementMatrix(p, g.userData as Pick<MeshDataMsg, 'origin' | 'nodeMatrix'>));
+    obj.matrixWorldNeedsUpdate = true;
+    obj.userData.inst = p.inst;
+    this.root.add(obj);
+    this.objects.push({ obj, inst: p.inst });
+    this.applyTier(obj, p.inst);
   }
 
   setMaterials(defs: Record<string, MaterialMsg | null>): void {

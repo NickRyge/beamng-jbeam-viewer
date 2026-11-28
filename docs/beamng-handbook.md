@@ -87,6 +87,7 @@ Tags: **[verified]** = checked against game source or real data (test or probe n
 
 - **Architecture:** extension host does all BeamNG logic (VFS, index, resolve, meshes, materials); the webview only renders (three.js 0.187, one unlit `ShaderMaterial` with a layer uniform). Protocol in `src/protocol/messages.ts`.
 - **Webview rendering traps fixed so far:** forcing alpha = 1 for opaque materials (otherwise VS Code's transparent canvas shows through); dynamic near/far planes; polygon offset for decals; double-sided everything (cheap when unlit, hides winding errors).
+- **Live updates:** re-resolving the whole patrol ETK800 takes ~200-250 ms (slots ~100, assemble ~100); re-indexing a namespace with a warm skim cache ~3 ms. Full reloads are slow because of mesh + texture round trips, so jbeam-only changes skip them (`vehicle/update`).
 - **Tests are the safety net** (user asked for them after a crash):
   - `npm test` with `BEAMNG_GAME_PATH` + `BEAMNG_MOD_PATH` set runs real-data integration tests; without them they skip.
   - `test/e2e/*` drive the real webview bundle in installed Chrome/Edge via `playwright-core` — wait on frames/replies, never sleep.

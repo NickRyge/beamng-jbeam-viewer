@@ -463,6 +463,63 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setEditMode(false));
     expect(h.problems()).toEqual([]);
   }, 60_000);
+
+  it('live update (vehicle/update): wire moves, meshes and textures stay, selection follows the node id', async () => {
+    for (const m of MESSAGES) await h.send(m);
+    await h.nextFrames(2);
+    type V = { __beamngViewer: { setEditMode(on: boolean): void; nodeScreen(i: number): [number, number]; focus(a: unknown, b: unknown, c: unknown): void } };
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setEditMode(true));
+    await h.send({ type: 'edit/focus', pinned: false, focus: carFocus() });
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.focus([0.3, 0.3, 0.3], [0.4, -1, 0.7], 3.5));
+    await h.nextFrames(2);
+    // select node b
+    const [x, y] = await h.page.evaluate(() => (window as unknown as V).__beamngViewer.nodeScreen(1));
+    await h.page.mouse.click(x, y);
+    type S = { edit: { sel: Record<string, number> }; counts: Record<string, number>; reloadNote: string; liveNote: string; visibleNodes: number };
+    const st = async () => (await h.state()) as unknown as S;
+    expect((await st()).edit.sel).toEqual({ node: 1 });
+    const texRequests = h.fromWebview.filter((m) => m.type === 'texture/request').length;
+    const meshesBefore = (await st()).counts;
+
+    // the user typed: a new node "z" before b, and b moved
+    const loaded = MESSAGES.find((m) => m.type === 'vehicle/loaded')! as Extract<HostToWebview, { type: 'vehicle/loaded' }>;
+    const wf = loaded.data.wireframe!;
+    const data = {
+      ...loaded.data,
+      wireframe: {
+        ...wf,
+        nodeIds: ['a', 'z', 'b', 'c', 'd'],
+        nodePos: [0, 0, 0, 0.5, 0.5, 0, 1.2, 0, 0, 0, 1, 0, 0, 0, 1],
+        nodePart: [0, 0, 0, 1, 1],
+        nodeSrc: [0, 0, 0, 0, -1],
+        beamA: [0, 2, 3],
+        beamB: [2, 3, 4],
+      },
+    };
+    await h.send({ type: 'vehicle/update', version: PROTOCOL_VERSION, data, changed: ['car.jbeam'], millis: 42 });
+    await h.send({ type: 'edit/focus', pinned: false, focus: { ...carFocus(), rows: { ...carFocus().rows, nodes: [0, 1, 2] }, attachments: [{ node: 3, via: ['beam'], partPath: '/car_wheel/wheel' }] } });
+    await h.nextFrames(2);
+    let s = await st();
+    expect(s.edit.sel).toEqual({ node: 2 }); // still b
+    expect(s.counts).toEqual(meshesBefore);
+    expect(h.fromWebview.filter((m) => m.type === 'texture/request').length).toBe(texRequests);
+    expect(s.reloadNote).toContain('updated from car.jbeam in 42 ms');
+    expect((await h.page.evaluate(() => (window as unknown as V).__beamngViewer.nodeScreen(2)))[0]).not.toBeCloseTo(x, 0);
+
+    // a syntax error while typing: shown in the HUD, the last good version stays
+    await h.send({ type: 'vehicle/note', text: '⚠ car.jbeam:12: Expected "]" (showing the last good version)' });
+    await h.nextFrames(1);
+    s = await st();
+    expect(s.liveNote).toContain('last good version');
+    expect(((await h.state()) as unknown as { edit: { hud: string } }).edit.hud).toContain('car.jbeam:12');
+    await h.send({ type: 'vehicle/note', text: '' });
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setEditMode(false));
+    // render mode takes updates too
+    await h.send({ type: 'vehicle/update', version: PROTOCOL_VERSION, data: loaded.data, changed: ['car.jbeam'], millis: 3 });
+    await h.nextFrames(1);
+    expect((await st()).visibleNodes).toBe(4);
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
 });
 
 /** Edit focus on part /car of the fixture: node a and beam b-c on the cursor line, wheel node c attached, d mesh-bound. */

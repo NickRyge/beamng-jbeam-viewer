@@ -3,53 +3,8 @@ import { PartIndex } from '../src/jbeam/index/PartIndex';
 import { loadVehicle, type LoadedVehicle } from '../src/jbeam/loadVehicle';
 import { beamDetails, computeFocus, cursorForPart, partSrc, type Cursor } from '../src/scene/focus';
 import { VirtualFS } from '../src/vfs/VirtualFS';
+import { CAR, VPATH } from './helpers/fixtureCar';
 import { MemorySource } from './helpers/MemorySource';
-
-// One row per line, so cursor lines map to rows.
-const CAR = `{
-"car": {
-  "information": {"name": "Car"},
-  "slotType": "main",
-  "slots": [
-    ["type", "default", "description"],
-    ["car_rack", "rack", "Rack"],
-  ],
-  "nodes": [
-    ["id", "posX", "posY", "posZ"],
-    {"group": "body"},
-    ["c1", 0, 0, 0],
-    ["c2", 1, 0, 0],
-    ["c3", 0, 1, 0],
-  ],
-  "beams": [
-    ["id1:", "id2:"],
-    ["c1", "c2"],
-    ["c3", "r2"],
-  ],
-},
-
-"rack": {
-  "information": {"name": "Rack"},
-  "slotType": "car_rack",
-  "nodes": [
-    ["id", "posX", "posY", "posZ"],
-    {"group": "rack"},
-    ["r1", 0, 0, 1],
-    ["r2", 1, 0, 1],
-  ],
-  "beams": [
-    ["id1:", "id2:"],
-    {"beamSpring": 5000, "beamDamp": 20},
-    ["r1", "r2"], ["r1", "c1"],
-  ],
-  "flexbodies": [
-    ["mesh", "[group]:", "nonFlexMaterials"],
-    ["rack_mesh", ["rack", "body"]],
-  ],
-},
-"unused": {"information": {"name": "U"}, "slotType": "car_other", "nodes": [["id", "posX", "posY", "posZ"], ["u1", 0, 0, 0]]},
-}`;
-const VPATH = '/vehicles/car/car.jbeam';
 
 async function load(): Promise<LoadedVehicle> {
   const index = new PartIndex(new VirtualFS([new MemorySource('game', 'game', 0, { 'vehicles/car/car.jbeam': CAR })]));

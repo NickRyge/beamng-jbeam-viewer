@@ -123,7 +123,7 @@ export class PartIndex {
       }
       const text = (await f.source.read(f.vpath)).toString('utf8');
       const res = skimJbeam(text);
-      this.cache.set(key, res);
+      if (!f.source.volatile) this.cache.set(key, res);
       return res;
     });
 

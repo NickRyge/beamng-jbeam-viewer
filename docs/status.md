@@ -106,7 +106,14 @@ _Last updated: 2026-11-28_
   - Esc closes the card.
 - **Back / forward:** mouse buttons 4/5 (or Alt+←/→) step through where you clicked: focused part, selection, open card and camera. Stepping back into another part asks the host to refocus it first. The history is cleared when the vehicle reloads.
 - Finding on the patrol ETK800: `etk800_politi_spotlight` has 6 nodes and **no beams of its own**; it is held by other parts' beams to 8 roof/windshield nodes, and its mesh binds to the whole `etk800_body` group.
-- Known limits: cursor positions use the saved file, so unsaved edits above the cursor can shift the focus row; triangles are not shown yet.
+- Known limits: triangles are not shown yet.
+
+## Live structure updates (2026-11-28)
+- **Typing in a .jbeam updates the viewer without saving.** Open, edited .jbeam documents are layered above every other source (`OverlaySource`), so the loader reads the editor text. ~0.4 s from keystroke to screen on the patrol ETK800 (150 ms debounce + ~180 ms re-resolve), measured inside VS Code.
+- Only nodes, beams, flexbody/prop placement, the slot tree and diagnostics are re-sent (`vehicle/update`); meshes, materials and textures stay in the webview, and camera, mode, focus and selection stay (selection follows the node id).
+- **Saving a .jbeam** takes the same fast path (it used to reload every mesh and texture). Anything else (.pc, materials, meshes, textures, new/deleted files) still does the full reload, as does a jbeam change that needs a mesh or material the viewer doesn't have yet.
+- **Syntax errors while typing:** the game would drop the whole file, so the viewer keeps the last good version and the HUD shows `⚠ file:line: message`. Problems update live too.
+- Closing an edited file without saving shows the disk version again. Edit-mode cursor positions now match the unsaved text.
 
 ## Next step
-Wait for the user's check of the JBeam mode interaction, then E2 (gizmo on the selected node, write back to the jbeam), then triangles (collision / aero) as a toggle with a details card. Later ideas are in [ideas.md](ideas.md).
+Wait for the user's check of JBeam mode and live updates, then E2 (gizmo on the selected node, write back to the jbeam), then triangles (collision / aero) as a toggle with a details card. Later ideas are in [ideas.md](ideas.md).

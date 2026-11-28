@@ -27,5 +27,9 @@ export interface IFileSource {
    * Zip: crc32+size from the central directory (no read). Loose: mtime+size.
    */
   fingerprint(vpath: string): Promise<string>;
+  /** Contents change with every keystroke (unsaved editors): never persist caches keyed on it. */
+  readonly volatile?: boolean;
+  /** The file on disk behind a VPath, when there is one (loose folders, unsaved-editor overlay). */
+  absPath?(vpath: string): string | undefined;
   dispose(): void;
 }

@@ -1,6 +1,5 @@
 import * as vscode from 'vscode';
 import type { SrcRef } from '../protocol/messages';
-import { LooseDirSource } from '../vfs/LooseDirSource';
 import type { VirtualFS } from '../vfs/VirtualFS';
 
 /** Read-only documents for files inside zips: beamng-vfs:/vehicles/etk800/etk800.jbeam */
@@ -23,8 +22,9 @@ export async function revealSrc(vfs: VirtualFS, src: SrcRef, preserveFocus = fal
     return;
   }
   let uri: vscode.Uri;
-  if (hit.source instanceof LooseDirSource && hit.source.absPath(src.vpath)) {
-    uri = vscode.Uri.file(hit.source.absPath(src.vpath)!);
+  const abs = hit.source.absPath?.(src.vpath);
+  if (abs) {
+    uri = vscode.Uri.file(abs);
   } else {
     uri = vscode.Uri.from({ scheme: VFS_SCHEME, path: src.vpath });
   }
