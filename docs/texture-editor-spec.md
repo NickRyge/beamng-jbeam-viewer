@@ -1,6 +1,6 @@
 # Skin editor spec (draft)
 
-_Status: draft for review, 2026-11-29. Nothing built yet. The lit preview it relies on exists (Layer → Lit (preview))._
+_Status: agreed 2026-11-29; S1 in progress. The lit preview it relies on exists (Layer → Lit (preview))._
 
 ## Goal
 Make full-body skins for BeamNG vehicles in a **simplified Photoshop**, inside the viewer:
@@ -42,9 +42,11 @@ Repeat   { count, offset (UV), along a line }                e.g. one tick drawn
 ```
 - Coordinates are in **UV space** (0..1), so a project exports at any size without re-drawing.
 - Every element writes **all three maps at once** from its material. An image layer's alpha is its coverage; its metallic/roughness come from the layer's material.
-- The project lives in the mod (default `<mod>/DO NOT INCLUDE/skins/<name>.skin.json` plus copied images).
+- **Where projects live: the user picks** (save/open dialogs); the default is `<mod>/skins/<name>.skin.json`, with copied images and exports in `<mod>/skins/<name>/`.
 
 ## 3. Workspace
+- **A third mode on the switch: Render | JBeam | Skin** (user, 2026-11-29). In Skin mode the flat canvas fills the left half and the car the right half.
+- **Reference image:** the vehicle's current skin colour map, faded under the canvas, to rebuild an existing skin 1:1.
 - **Flat canvas** (main): the skin image with pan/zoom, the **UV layout** underneath as a guide (drawn from the meshes' UV set 2; the devs' `<vehicle>_skin_UVs.png` as an alternative), the **skin mask** (where a skin may appear) greyed outside.
 - **View channel:** colour / metallic / roughness / all, to check each map like the PNGs.
 - **Tools:** select/move (drag), resize and rotate handles, point editing for polygons/paths, rectangle, ellipse, polygon, line; place image; duplicate; align/distribute; snap to grid and to other shapes.
@@ -57,7 +59,7 @@ Repeat   { count, offset (UV), along a line }                e.g. one tick drawn
 
 ## 4. Export
 - **PNG** now: colour RGBA; metallic and roughness as **red channel only** (like the current files) or greyscale; size picked by the user (e.g. 2048×1024 … 8192×4096 for a 2:1 skin).
-- Written to the paths the skin material already uses, so live reload shows them and the game picks them up.
+- Written into the project's folder (`<mod>/skins/<name>/`), **never over the current skin files**. Pointing the skin material at the new files is a separate, explicit step (with the new-skin scaffolding).
 - **DDS** later (the format and compression the game ships), same picker.
 - Creating a brand-new skin's jbeam part + materials.json entry + config hookup is a later step ("new skin" button).
 
@@ -82,6 +84,6 @@ The user confirms in the viewer; nothing is exported without asking.
 
 **Acceptance for the target:** rebuild `etk800.skin.politi_patrol` and compare the exported maps with the originals at a few sample points (as in §1).
 
-## Open questions
-- Project location: `<mod>/DO NOT INCLUDE/skins/` OK?
-- Should the skin editor be its own panel (flat canvas + car side by side) or a third mode next to Render | JBeam?
+## Decisions
+- Project location: user-selectable, default `<mod>/skins/` (2026-11-29).
+- A third mode next to Render | JBeam (2026-11-29).
