@@ -85,6 +85,8 @@ const hex = (c: number) => `#${c.toString(16).padStart(6, '0')}`;
 export class EditWire {
   readonly nodeSets: PickSet[] = [];
   readonly beamSets: PickSet[] = [];
+  /** Other parts' nodes when Other wire is on: not clickable, but the 3D cursor can snap to them */
+  contextSet: PickSet | undefined;
   private readonly objects: THREE.Object3D[] = [];
   private labels: Label[] = [];
   private readonly pool: HTMLDivElement[] = [];
@@ -113,6 +115,7 @@ export class EditWire {
     this.objects.length = 0;
     this.nodeSets.length = 0;
     this.beamSets.length = 0;
+    this.contextSet = undefined;
     this.labels = [];
     this.fatMats.length = 0;
     this.c = { focusNodes: 0, focusBeams: 0, attachments: 0, boundNodes: 0, attachBeams: 0, cursorNodes: 0, cursorBeams: 0, contextNodes: 0, labels: 0 };
@@ -145,7 +148,7 @@ export class EditWire {
       for (let i = 0; i < wf.nodeIds.length; i++) if (!own.has(i) && !attach.has(i) && !quiet.has(i) && !opts.partHidden[wf.nodePart[i]!]) nodes.push(i);
       const beams: number[] = [];
       for (let i = 0; i < wf.beamA.length; i++) if (!focusBeams.has(i) && !attachBeams.has(i) && !opts.partHidden[wf.beamPart[i]!]) beams.push(i);
-      this.addPoints(nodes, P, EDIT_COLORS.context, 3, { opacity: 0.4, onTop: false, order: 5 });
+      this.contextSet = { obj: this.addPoints(nodes, P, EDIT_COLORS.context, 3, { opacity: 0.4, onTop: false, order: 5 }), idx: nodes };
       this.addLines(beams, wf, P, () => EDIT_COLORS.context, { opacity: 0.2, onTop: false, order: 5 });
       this.c.contextNodes = nodes.length;
     }

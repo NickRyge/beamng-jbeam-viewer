@@ -19,7 +19,7 @@ import { MaterialIndex } from './material/MaterialIndex';
 import { SceneAssets } from './scene/SceneAssets';
 import { runVehicleUpdate, runVehicleView, type SentAssets, type ViewSink } from './scene/runVehicleView';
 import { OverlaySource } from './vfs/OverlaySource';
-import { lockedNodes, planNodeMoves } from './edit/nodeEdit';
+import { lockedNodes, planNodeMoves, type NodeMove } from './edit/nodeEdit';
 import { namespaceOfPath } from './scene/reload';
 import { affectsView, Debouncer, planReload, type ChangeType, type FileChange } from './scene/reload';
 import type { DiagnosticMsg, MaterialMsg } from './protocol/messages';
@@ -395,27 +395,39 @@ async function moveNodes(s: ViewSession, moves: Array<{ node: number; delta: [nu
   const list = [...a.nodes.values()];
   const nodes = moves.map((x) => list[x.node]);
   if (nodes.some((n) => !n?.src)) return refuse('unknown node');
-  const vpath = nodes[0]!.src!.vpath;
-  const part = nodes[0]!.partOrigin;
-  if (nodes.some((n) => n!.src!.vpath !== vpath || n!.partOrigin !== part)) return refuse('nodes of several parts at once are not supported yet');
+  // group by file and part (a mirrored move can reach the opposite part, e.g. door_L -> door_R);
+  // everything is planned first and applied as ONE edit, so one Ctrl+Z undoes it and nothing is half-written
+  const groups = new Map<string, { vpath: string; part: string; moves: NodeMove[] }>();
+  moves.forEach((x, k) => {
+    const n = nodes[k]!;
+    const key = `${n.src!.vpath}|${n.partOrigin}`;
+    let g = groups.get(key);
+    if (!g) groups.set(key, (g = { vpath: n.src!.vpath, part: n.partOrigin, moves: [] }));
+    g.moves.push({ id: n.id, ops: n.ops, delta: x.delta });
+  });
   const m = await getMount();
-  const abs = m.vfs.resolve(vpath)?.source.absPath?.(vpath);
-  if (!abs) return refuse('the file is inside a game zip (read-only)');
-  const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(abs));
-  const plan = planNodeMoves(
-    doc.getText(),
-    part,
-    moves.map((x, k) => ({ id: nodes[k]!.id, ops: nodes[k]!.ops, delta: x.delta })),
-  );
-  if ('error' in plan) return refuse(plan.error);
   const edit = new vscode.WorkspaceEdit();
-  for (const e of plan.edits) edit.replace(doc.uri, new vscode.Range(doc.positionAt(e.start), doc.positionAt(e.end)), e.text);
-  if (plan.edits.length && !(await vscode.workspace.applyEdit(edit))) return refuse('VS Code refused the edit');
-  // keep the edited file visible, so unsaved changes never hide in a background buffer
-  if (!vscode.window.visibleTextEditors.some((e) => e.document === doc)) {
-    await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true });
+  const docs: vscode.TextDocument[] = [];
+  let count = 0;
+  for (const g of groups.values()) {
+    const abs = m.vfs.resolve(g.vpath)?.source.absPath?.(g.vpath);
+    if (!abs) return refuse(`${g.part}: the file is inside a game zip (read-only)`);
+    const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(abs));
+    const plan = planNodeMoves(doc.getText(), g.part, g.moves);
+    if ('error' in plan) return refuse(groups.size > 1 ? `${g.part}: ${plan.error}` : plan.error);
+    for (const e of plan.edits) edit.replace(doc.uri, new vscode.Range(doc.positionAt(e.start), doc.positionAt(e.end)), e.text);
+    count += plan.edits.length;
+    if (!docs.includes(doc)) docs.push(doc);
   }
-  log.appendLine(`Moved ${nodes.map((n) => n!.id).join(', ')} in ${part} (${plan.edits.length} values)`);
+  if (count && !(await vscode.workspace.applyEdit(edit))) return refuse('VS Code refused the edit');
+  // keep edited files visible, so unsaved changes never hide in a background buffer
+  for (const doc of docs) {
+    if (!vscode.window.visibleTextEditors.some((e) => e.document === doc)) {
+      await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true });
+    }
+  }
+  const parts = [...new Set([...groups.values()].map((g) => g.part))];
+  log.appendLine(`Moved ${nodes.map((n) => n!.id).join(', ')} in ${parts.join(' + ')} (${count} values)`);
   s.panel.post({ type: 'edit/result', ok: true, nodes: moves.map((x) => x.node) });
 }
 

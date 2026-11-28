@@ -126,7 +126,8 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <label title="Collision / aero triangles of this part (front face coloured by type, back face magenta)"><input type="checkbox" id="editTris"> Triangles</label>
   <label title="Node names"><input type="checkbox" id="showLabels" checked> Labels</label>
   <span class="seg" title="Gizmo: move (W), rotate (E), scale (R) the selected nodes"><button id="gmMove" type="button" class="on">Move</button><button id="gmRotate" type="button">Rotate</button><button id="gmScale" type="button">Scale</button></span>
-  <label title="Rotate / scale around the selection's centre, or around the node clicked last">Pivot <select id="pivot"><option value="centre" selected>centre</option><option value="active">last clicked</option></select></label>
+  <label title="Rotate / scale around the selection's centre, or around the node clicked last">Pivot <select id="pivot"><option value="centre" selected>centre</option><option value="active">last clicked</option><option value="cursor">3D cursor (Ctrl+click)</option></select></label>
+  <label title="Gizmo axes: the vehicle's X/Y/Z, or the selection's own (its longest spread first)">Axes <select id="gizmoAxes"><option value="vehicle" selected>vehicle</option><option value="selection">selection</option></select></label>
   <label title="Move each node's left/right partner (same name with l/r swapped, or the node at -x) mirrored"><input type="checkbox" id="mirrorX" checked> Mirror X</label>
   <button id="selAll" type="button" title="Select every node of this part (Ctrl+A). Shift+click adds/removes one node, Alt+drag selects a box.">All</button>
   <label title="Gizmo grid step (final positions snap to it)">Snap <select id="snap"><option value="0">off</option><option value="0.001" selected>1 mm</option><option value="0.005">5 mm</option><option value="0.01">1 cm</option><option value="0.05">5 cm</option></select></label>

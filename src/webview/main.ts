@@ -15,7 +15,7 @@ import {
 } from '../protocol/messages';
 import { EditWire, type EditSelection, type PickSet } from './editWire';
 import { TriangleLayer } from './triangles';
-import { centre, groupTransform, mirrorPartner, mirrorX, type Vec3 } from './groupEdit';
+import { centre, groupTransform, mirrorPartNames, mirrorPartner, mirrorX, selectionAxes, type Vec3 } from './groupEdit';
 import { MeshLayer, type Instance, type MaterialInfo, type MeshTier, type ViewLayer } from './meshes';
 
 declare function acquireVsCodeApi(): { postMessage(msg: unknown): void };
@@ -64,6 +64,7 @@ const snapSelect = $<HTMLSelectElement>('snap');
 const showTris = $<HTMLInputElement>('showTris');
 const gmButtons = { translate: $<HTMLButtonElement>('gmMove'), rotate: $<HTMLButtonElement>('gmRotate'), scale: $<HTMLButtonElement>('gmScale') };
 const pivotSelect = $<HTMLSelectElement>('pivot');
+const axesSelect = $<HTMLSelectElement>('gizmoAxes');
 const mirrorBox = $<HTMLInputElement>('mirrorX');
 const selAllBtn = $<HTMLButtonElement>('selAll');
 const boxsel = $<HTMLDivElement>('boxsel');
@@ -116,6 +117,25 @@ let gizmoPartners: number[] = [];
 /** Positions at drag start (also to put them back if the host refuses), and the pivot */
 let dragStart: Map<number, Vec3> | undefined;
 let pivot0: Vec3 = [0, 0, 0];
+/** Gizmo orientation at drag start (vehicle axes = identity, or the selection's own axes) */
+let q0 = new THREE.Quaternion();
+/** 3D cursor (BeamNG space): a free pivot, placed with Ctrl+click on a node or any surface */
+let cursor3d: Vec3 | undefined;
+const cursorMarker = new THREE.Group();
+{
+  const mat = new THREE.LineBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true });
+  const r = 0.04;
+  const g = new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(-r, 0, 0), new THREE.Vector3(r, 0, 0), new THREE.Vector3(0, -r, 0), new THREE.Vector3(0, r, 0), new THREE.Vector3(0, 0, -r), new THREE.Vector3(0, 0, r),
+  ]);
+  const cross = new THREE.LineSegments(g, mat);
+  cross.renderOrder = 20;
+  const ring = new THREE.Mesh(new THREE.RingGeometry(r * 0.55, r * 0.7, 24), new THREE.MeshBasicMaterial({ color: 0xff5a5a, depthTest: false, transparent: true, side: THREE.DoubleSide }));
+  ring.renderOrder = 20;
+  cursorMarker.add(cross, ring);
+  cursorMarker.visible = false;
+  vehicleRoot.add(cursorMarker);
+}
 /** The pointer went down on the gizmo: the matching pointerup is not a pick */
 let gizmoTouched = false;
 /** A move sent to the host, waiting for edit/result */
@@ -467,6 +487,10 @@ canvas.addEventListener('pointerup', (ev) => {
     return;
   }
   if (!downAt || Math.hypot(ev.clientX - downAt.x, ev.clientY - downAt.y) > 4) return; // it was a drag
+  if (editMode && (ev.ctrlKey || ev.metaKey) && data?.wireframe) {
+    placeCursor(ev);
+    return;
+  }
   const hit = data?.wireframe ? pick(ev) : undefined;
   if (editMode) {
     editClick(hit, ev);
@@ -562,6 +586,7 @@ function setEditMode(on: boolean): void {
   if (on === editMode) return;
   editMode = on;
   document.body.classList.toggle('editing', on);
+  cursorMarker.visible = on && !!cursor3d;
   for (const s of modeSwitch.querySelectorAll('span')) s.classList.toggle('on', (s.dataset.mode === 'jbeam') === on);
   hover.style.display = 'none';
   sel = {};
@@ -613,7 +638,11 @@ function syncGizmo(): void {
     return;
   }
   if (mirrorBox.checked) {
-    const own = focus!.rows.nodes;
+    // the part's own nodes, plus those of its mirrored twin part (door_L <-> door_R) when that exists
+    const twins = new Set(mirrorPartNames(focus!.partName));
+    const twinParts = new Set(wf.partPaths.map((p, k) => (twins.has(p.slice(p.lastIndexOf('/') + 1)) ? k : -1)).filter((k) => k >= 0));
+    const own = [...focus!.rows.nodes];
+    if (twinParts.size) for (let i = 0; i < wf.nodeIds.length; i++) if (twinParts.has(wf.nodePart[i]!)) own.push(i);
     const taken = new Set(movers);
     for (const i of movers) {
       const j = mirrorPartner(i, wf.nodeIds, wf.nodePos, own);
@@ -623,9 +652,10 @@ function syncGizmo(): void {
       }
     }
   }
-  const pivot = pivotSelect.value === 'active' ? posOf(movers[movers.length - 1]!) : centre(movers, wf.nodePos);
+  const pivot =
+    pivotSelect.value === 'active' ? posOf(movers[movers.length - 1]!) : pivotSelect.value === 'cursor' && cursor3d ? cursor3d : centre(movers, wf.nodePos);
   gizmoTarget.position.set(...pivot);
-  gizmoTarget.quaternion.identity();
+  gizmoTarget.quaternion.copy(axesSelect.value === 'selection' ? selectionAxes(movers.map(posOf)) : new THREE.Quaternion());
   gizmoTarget.scale.set(1, 1, 1);
   if (gizmo.object !== gizmoTarget) gizmo.attach(gizmoTarget);
 }
@@ -643,7 +673,38 @@ function setGizmoMode(mode: 'translate' | 'rotate' | 'scale'): void {
   renderHud();
 }
 for (const [m, b] of Object.entries(gmButtons)) b.addEventListener('click', () => setGizmoMode(m as 'translate' | 'rotate' | 'scale'));
-for (const el2 of [pivotSelect, mirrorBox]) el2.addEventListener('change', rebuildGeometry);
+for (const el2 of [pivotSelect, mirrorBox, axesSelect]) {
+  el2.addEventListener('change', () => {
+    rebuildGeometry();
+    renderHud();
+  });
+}
+
+/** Ctrl+click: put the 3D cursor on the node under the pointer, else on the nearest surface (ghosted parts too). */
+function placeCursor(ev: MouseEvent): void {
+  const hit = pick(ev); // also aims the raycaster
+  let p: Vec3 | undefined;
+  const ctx = editWire.contextSet;
+  const ctxHit = ctx && hit?.kind !== 'node' ? raycaster.intersectObject(ctx.obj)[0] : undefined;
+  if (hit?.kind === 'node') p = posOf(hit.i);
+  else if (ctxHit?.index !== undefined) p = posOf(ctx!.idx[ctxHit.index]!);
+  else {
+    const meshHit = raycaster.intersectObjects(meshes.pickables(true), false)[0];
+    const tri = tris.pick(raycaster);
+    const world = meshHit && (!tri || meshHit.distance <= tri.distance) ? meshHit.point : tri ? raycaster.ray.at(tri.distance, new THREE.Vector3()) : undefined;
+    if (world) {
+      const v = vehicleRoot.worldToLocal(world.clone());
+      p = [v.x, v.y, v.z];
+    }
+  }
+  if (!p) return;
+  cursor3d = p;
+  cursorMarker.position.set(...p);
+  cursorMarker.visible = editMode;
+  if (pivotSelect.value !== 'cursor') pivotSelect.value = 'cursor';
+  rebuildGeometry();
+  renderHud();
+}
 selAllBtn.addEventListener('click', selectAll);
 
 function selectAll(): void {
@@ -666,6 +727,7 @@ gizmo.addEventListener('mouseDown', () => {
   if (!gizmoMovers.length || !data?.wireframe) return;
   dragStart = new Map([...gizmoMovers, ...gizmoPartners].map((i) => [i, posOf(i)]));
   pivot0 = [gizmoTarget.position.x, gizmoTarget.position.y, gizmoTarget.position.z];
+  q0 = gizmoTarget.quaternion.clone();
 });
 
 /** Where each dragged node is now: movers follow the gizmo, partners follow it mirrored across x = 0. */
@@ -673,7 +735,7 @@ function draggedPositions(): Map<number, Vec3> {
   const out = new Map<number, Vec3>();
   for (const [i, p0] of dragStart ?? []) {
     // a partner is reflected onto the movers' side, transformed like them, and reflected back
-    out.set(i, gizmoPartners.includes(i) ? mirrorX(groupTransform(gizmoTarget, pivot0, mirrorX(p0))) : groupTransform(gizmoTarget, pivot0, p0));
+    out.set(i, gizmoPartners.includes(i) ? mirrorX(groupTransform(gizmoTarget, pivot0, mirrorX(p0), q0)) : groupTransform(gizmoTarget, pivot0, p0, q0));
   }
   return out;
 }
@@ -723,6 +785,7 @@ function editClick(hit: Hit | undefined, ev: MouseEvent): void {
   }
   remember();
   hideCard();
+  if (liveNote.startsWith('⚠ not moved')) liveNote = ''; // a refused move's note lasts until the next click
   if (!hit) sel = {};
   else if (hit.kind === 'node') {
     if (focus.rows.nodes.includes(hit.i)) {
@@ -1106,8 +1169,15 @@ function focusHud(): string[] {
     else {
       if (locked.length) lines.push(`🔒 ${locked.length} locked node(s) stay put (${focus.locked.find((l) => l.node === locked[0])!.reason})`);
       const mode = gizmo.getMode() === 'rotate' ? 'rotate (E)' : gizmo.getMode() === 'scale' ? 'scale (R)' : 'move (W)';
-      lines.push(`Gizmo: ${mode} around the ${pivotSelect.value === 'active' ? 'last clicked node' : 'selection centre'}. Written unsaved; Ctrl+Z in the editor undoes.`);
-      if (gizmoPartners.length) lines.push(`Mirror X: ${gizmoPartners.map((i) => wf.nodeIds[i]).join(' ')} follow mirrored`);
+      const pivotName =
+        pivotSelect.value === 'active' ? 'last clicked node' : pivotSelect.value === 'cursor' ? (cursor3d ? '3D cursor' : 'selection centre (Ctrl+click to place the 3D cursor)') : 'selection centre';
+      lines.push(`Gizmo: ${mode} around the ${pivotName}, ${axesSelect.value === 'selection' ? "selection's own axes" : 'vehicle axes'}. Written unsaved; Ctrl+Z in the editor undoes.`);
+      if (gizmoPartners.length) {
+        const ownNodes = focus.rows.nodes;
+        const other = gizmoPartners.filter((i) => !ownNodes.includes(i));
+        const where = other.length ? ` (${other.length} in ${partName(wf.partPaths[wf.nodePart[other[0]!]!]!)})` : '';
+        lines.push(`Mirror X: ${gizmoPartners.map((i) => wf.nodeIds[i]).join(' ')} follow mirrored${where}`);
+      }
     }
   }
   const structural = focus.attachments.filter((a) => a.via.some((v) => v !== 'flexbody'));
@@ -1357,7 +1427,10 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
       meshTiers: meshes.tierCounts(),
       hud: editMode ? hud.textContent : '',
       sel: { ...sel },
-      gizmo: gizmo.object ? { movers: [...gizmoMovers], partners: [...gizmoPartners], mode: gizmo.getMode() } : undefined,
+      gizmo: gizmo.object
+        ? { movers: [...gizmoMovers], partners: [...gizmoPartners], mode: gizmo.getMode(), pivot: gizmoTarget.position.toArray(), quat: gizmoTarget.quaternion.toArray() }
+        : undefined,
+      cursor3d,
       card: card.style.display === 'block' ? card.textContent : '',
       overviewRows: document.body.classList.contains('overview') ? partList.children.length : 0,
     },

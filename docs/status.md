@@ -143,7 +143,9 @@ _Last updated: 2026-11-28_
 - **Snap** also gives 1° rotation and 0.01 scale steps when on.
 - **Mirror X** (on by default): each selected node's partner in the same part (one l↔r swap in the name with the partner on the other side, else the node at −x within 1 mm) is reflected, transformed like the selection, and reflected back. Centre nodes have no partner; partners already selected move by themselves.
 - Locked nodes in a selection stay put (HUD says how many). Each node's move is written as its own delta (the host's E2 path).
-- Not yet: the selection's own axes for the gizmo, a free 3D-cursor pivot, partners in other parts (e.g. door_L / door_R).
+- **Axes:** vehicle X/Y/Z, or the **selection's own** (principal axes of the selected nodes, longest spread first, signs leaning to +X/+Y/+Z). Scale then stretches along the cage's own length/width.
+- **Pivot: 3D cursor.** Ctrl+click a node (yours, attached, or another part's with Other wire on) or any surface (ghosted parts and triangles too) to place it; the pivot switches to it. A white cross with a red ring marks it.
+- **Twin parts:** when the focus part's name has a standalone l/r letter (`etk800_door_L` ↔ `etk800_door_R`), that part's nodes are partner candidates too. The host writes both parts as **one** edit (one Ctrl+Z), and refuses the whole move if either part can't be written.
 
 ## Next step
 Wait for the user's check of E2, triangles and E3. Then the texture editor (scope to be discussed with the user first); E4 is deferred. Then E3 (multi-select, rotate/scale a group, pivots, mirror X), triangles as a toggle with a details card, then E4 (snapping to mesh vertices/edges/faces). Later ideas are in [ideas.md](ideas.md).

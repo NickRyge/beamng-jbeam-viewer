@@ -743,6 +743,90 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await api((v) => v.setEditMode(false));
     expect(h.problems()).toEqual([]);
   }, 60_000);
+
+  it('E3: selection axes, 3D cursor pivot (Ctrl+click), mirror partner in the twin part (door_L -> door_R)', async () => {
+    const base = MESSAGES.find((m) => m.type === 'vehicle/loaded')! as Extract<HostToWebview, { type: 'vehicle/loaded' }>;
+    // door_L: a1l (0.5,0,0), a2l (0.5,1,0); door_R: a1r, a2r mirrored; c on the centre line in the body
+    const wireframe = {
+      partPaths: ['/body/door_L', '/body/door_R', '/body'],
+      srcs: [{ vpath: '/vehicles/fixture/car.jbeam', line: 3, col: 4 }],
+      nodeIds: ['a1l', 'a2l', 'a1r', 'a2r', 'c'],
+      nodePos: [0.5, 0, 0, 0.5, 1, 0, -0.5, 0, 0, -0.5, 1, 0, 0, 0.5, 1],
+      nodePart: [0, 0, 1, 1, 2],
+      nodeSrc: [0, 0, 0, 0, 0],
+      beamA: [0, 2],
+      beamB: [1, 3],
+      beamPart: [0, 1],
+      beamSrc: [0, 0],
+      triA: [],
+      triB: [],
+      triC: [],
+      triPart: [],
+      triSrc: [],
+      triKind: [],
+    };
+    await h.send({ ...base, data: { ...base.data, wireframe, flexbodies: [], props: [] } });
+    type V = {
+      __beamngViewer: {
+        setEditMode(on: boolean): void;
+        nodeScreen(i: number): [number, number];
+        focus(a: unknown, b: unknown, c: unknown): void;
+        gizmoDrag(d: [number, number, number], rotZ?: number, scale?: number): void;
+      };
+    };
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setEditMode(true));
+    const empty = { nodes: [], beams: [], triangles: [], flexbodies: [], props: [] };
+    const rows = { nodes: [0, 1], beams: [0], triangles: [], flexbodies: [], props: [] };
+    await h.send({ type: 'edit/focus', pinned: false, focus: { partName: 'door_L', partPaths: ['/body/door_L'], rows, cursor: empty, attachments: [], attachBeams: [], meshGroups: [], locked: [] } });
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.focus([0, 0.5, 0.3], [0.2, -1, 0.8], 4));
+    await h.nextFrames(2);
+    type S = { edit: { sel: { nodes?: number[] }; gizmo?: { movers: number[]; partners: number[]; pivot: number[]; quat: number[] }; hud: string; cursor3d?: number[] } };
+    const st = async () => ((await h.state()) as unknown as S).edit;
+    const screen = (i: number) => h.page.evaluate((n) => (window as unknown as V).__beamngViewer.nodeScreen(n), i);
+
+    // a1l in door_L: its partner a1r lives in door_R and moves mirrored with it
+    let [x, y] = await screen(0);
+    await h.page.mouse.click(x, y);
+    expect((await st()).gizmo).toMatchObject({ movers: [0], partners: [2] });
+    expect((await st()).hud).toContain('(1 in door_R)');
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.gizmoDrag([0.1, 0, 0.2]));
+    const moves = (h.fromWebview.filter((m) => m.type === 'edit/moveNodes').at(-1) as Extract<WebviewToHost, { type: 'edit/moveNodes' }>).moves;
+    expect(moves.map((m) => [m.node, ...m.delta.map((d) => +d.toFixed(6))])).toEqual([
+      [0, 0.1, 0, 0.2],
+      [2, -0.1, 0, 0.2],
+    ]);
+    await h.send({ type: 'edit/result', ok: false, nodes: [0, 2], message: 'test' });
+    await h.nextFrames(1);
+
+    // both door_L nodes, selection axes: they lie along +Y, so the gizmo's X axis points along vehicle +Y
+    await h.page.click('#selAll');
+    await h.page.selectOption('#gizmoAxes', 'selection');
+    const q = (await st()).gizmo!.quat;
+    const xAxis = [1 - 2 * (q[1]! ** 2 + q[2]! ** 2), 2 * (q[0]! * q[1]! + q[3]! * q[2]!), 2 * (q[0]! * q[2]! - q[3]! * q[1]!)];
+    expect(xAxis.map((v) => +v.toFixed(6) + 0)).toEqual([0, 1, 0]);
+    expect((await st()).hud).toContain("selection's own axes");
+
+    // Ctrl+click node c (another part's, shown by Other wire): the 3D cursor goes there and becomes the pivot
+    await h.page.click('#ctxWire');
+    [x, y] = await screen(4);
+    await h.page.keyboard.down('Control');
+    await h.page.mouse.click(x, y);
+    await h.page.keyboard.up('Control');
+    let e = await st();
+    expect(e.cursor3d).toEqual([0, 0.5, 1]);
+    expect(e.gizmo!.pivot.map((v) => +v.toFixed(6))).toEqual([0, 0.5, 1]);
+    expect(e.hud).toContain('around the 3D cursor');
+    expect(await h.page.locator('#pivot').inputValue()).toBe('cursor');
+    expect((await st()).sel.nodes).toEqual([0, 1]); // Ctrl+click doesn't change the selection
+    await h.screenshot('fixture-e3-cursor-axes.png');
+    await h.page.click('#ctxWire');
+    await h.page.selectOption('#gizmoAxes', 'vehicle');
+    await h.page.selectOption('#pivot', 'centre');
+    e = await st();
+    expect(e.gizmo!.pivot.map((v) => +v.toFixed(6))).toEqual([0.5, 0.5, 0]);
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setEditMode(false));
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
 });
 
 /** Edit focus on part /car of the fixture: node a and beam b-c on the cursor line, wheel node c attached, d mesh-bound. */
