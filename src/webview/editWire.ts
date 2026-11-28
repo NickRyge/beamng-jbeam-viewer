@@ -27,6 +27,8 @@ export interface EditSelection {
   /** a node of another part, shown in the "defined elsewhere" card */
   hotNode?: number;
   beam?: number;
+  /** a triangle (details card) */
+  tri?: number;
 }
 
 /** Round sprites for nodes (squares read as noise when there are hundreds). */

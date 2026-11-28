@@ -79,10 +79,25 @@ export interface JProp {
   src?: SrcRef;
 }
 
+/** A collision / aero triangle (`triangles` rows, and `quads` split in two like nodeBeam.processQuads). */
+export interface JTriangle {
+  id1: string;
+  id2: string;
+  id3: string;
+  /** Scalar row properties after scope modifiers and vehicle options (dragCoef, triangleType, ...). */
+  props: Record<string, string | number | boolean>;
+  /** Made from a `quads` row (its second half has id3, id4, id1). */
+  fromQuad: boolean;
+  partOrigin: string;
+  partPath: string;
+  src?: SrcRef;
+}
+
 export interface AssembledVehicle {
   props: JProp[];
   nodes: Map<string, JNode>;
   beams: JBeam[];
+  triangles: JTriangle[];
   flexbodies: JFlexbody[];
   /**
    * glowMap: mesh material slot -> material used when the light is off. Light meshes use
@@ -197,6 +212,37 @@ export function assemble(vehicle: JDict, diag: Diagnostics): AssembledVehicle {
     beams.push({ id1, id2, props, partOrigin: str(row.partOrigin), partPath: str(row.partPath), src: getSrc(row) });
   }
   if (missing > 50) diag.warn(`…and ${missing - 50} more beams with missing nodes`);
+
+  // triangles + quads (nodeBeam.processQuads: tri1 = 1,2,3; tri2 = 3,4,1; same properties)
+  const triangles: JTriangle[] = [];
+  const scalarProps = (row: Row, skip: string[]) => {
+    const props: JTriangle['props'] = {};
+    for (const [k, v] of Object.entries(row)) {
+      if (skip.includes(k) || k === 'partOrigin' || k === 'partPath') continue;
+      if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') props[k] = v;
+    }
+    return props;
+  };
+  let badTris = 0;
+  const addTri = (row: Row, ids: unknown[], fromQuad: boolean, props: JTriangle['props']) => {
+    const src = getSrc(row);
+    if (!ids.every((x) => typeof x === 'string' || typeof x === 'number')) return;
+    const [a, b, c] = ids.map(String) as [string, string, string];
+    if (!nodes.has(a) || !nodes.has(b) || !nodes.has(c)) {
+      if (badTris++ < 50) diag.warn(`Triangle ${a}-${b}-${c} references a missing node`, src);
+      return;
+    }
+    if (a === b || b === c || a === c) diag.error(`Degenerate collision triangle ${a}, ${b}, ${c} (the game logs this as an error)`, src);
+    triangles.push({ id1: a, id2: b, id3: c, props, fromQuad, partOrigin: str(row.partOrigin), partPath: str(row.partPath), src });
+  };
+  for (const row of rowsOf(vehicle, 'triangles', options, diag)) {
+    addTri(row, [row['id1:'], row['id2:'], row['id3:']], false, scalarProps(row, ['id1:', 'id2:', 'id3:']));
+  }
+  for (const row of rowsOf(vehicle, 'quads', options, diag)) {
+    const props = scalarProps(row, ['id1:', 'id2:', 'id3:', 'id4:']);
+    addTri(row, [row['id1:'], row['id2:'], row['id3:']], true, props);
+    addTri(row, [row['id3:'], row['id4:'], row['id1:']], true, props);
+  }
 
   // group -> node count, for flexbody binding
   const groupCount = new Map<string, number>();
@@ -325,5 +371,5 @@ export function assemble(vehicle: JDict, diag: Diagnostics): AssembledVehicle {
     }
   }
 
-  return { nodes, beams, flexbodies, props, glowMap, options };
+  return { nodes, beams, triangles, flexbodies, props, glowMap, options };
 }

@@ -92,6 +92,12 @@ describe.skipIf(!GAME || !findBrowser())('webview with real vehicles', () => {
           }
           expect(h.problems()).toEqual([]);
 
+          // collision / aero triangles over the whole car
+          await h.page.click('#showTris');
+          await h.nextFrames(2);
+          await h.screenshot(`${c.model}-triangles.png`);
+          await h.page.click('#showTris');
+
           // edit mode on the roof spotlight: cursor on its first node row, as the extension would send it
           const ref = PartIndex.getPart('etk800_politi_spotlight', loaded!.namespaces)!;
           const text = (await ctx.vfs.read(ref.vpath)).toString('utf8');

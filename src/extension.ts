@@ -25,7 +25,7 @@ import { affectsView, Debouncer, planReload, type ChangeType, type FileChange } 
 import type { DiagnosticMsg, MaterialMsg } from './protocol/messages';
 import { openPanels, ViewerPanel } from './viewer/ViewerPanel';
 import type { LoadedVehicle } from './jbeam/loadVehicle';
-import { beamDetails, computeFocus, cursorForPart, partSrc, type Cursor } from './scene/focus';
+import { beamDetails, computeFocus, cursorForPart, partSrc, triangleDetails, type Cursor } from './scene/focus';
 
 interface Mounted extends MountResult {
   catalog: VehicleEntry[];
@@ -306,6 +306,10 @@ async function openViewer(context: vscode.ExtensionContext, model: string, confi
         log.appendLine(`ERROR moving nodes: ${String(e)}`);
         session.panel.post({ type: 'edit/result', ok: false, nodes: moves.map((x) => x.node), message: String(e) });
       });
+    },
+    onInspectTriangle: (index) => {
+      const details = session.loaded && triangleDetails(session.loaded, index);
+      if (details) session.panel.post({ type: 'inspect/triangle', index, details });
     },
     onInspectBeam: (index) => {
       const details = session.loaded && beamDetails(session.loaded, index);

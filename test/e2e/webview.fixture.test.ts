@@ -48,6 +48,13 @@ const MESSAGES: HostToWebview[] = [
         beamB: [1, 2, 3],
         beamPart: [0, 0, 1],
         beamSrc: [0, -1, 0],
+        // a-b-d of the car (normal), b-c-d of the wheel (NONCOLLIDABLE)
+        triA: [0, 1],
+        triB: [1, 2],
+        triC: [3, 3],
+        triPart: [0, 1],
+        triSrc: [0, -1],
+        triKind: [0, 1],
       },
       flexbodies: [
         { mesh: 'body', meshKey: 'f.cdae#body', matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], partPath: '/car', materialOverride: [], shownInGame: true },
@@ -443,7 +450,7 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await mouseNav(4);
     expect((await edit()).sel).toEqual({ hotNode: 2 });
     // leaving the part is a step too: back asks the host to refocus /car, then restores the selection there
-    await h.send({ type: 'edit/focus', pinned: false, focus: { ...carFocus(), partName: 'wheel', partPaths: ['/car_wheel/wheel'], rows: { nodes: [2, 3], beams: [2], flexbodies: [], props: [0] } } });
+    await h.send({ type: 'edit/focus', pinned: false, focus: { ...carFocus(), partName: 'wheel', partPaths: ['/car_wheel/wheel'], rows: { nodes: [2, 3], beams: [2], triangles: [1], flexbodies: [], props: [0] } } });
     await h.nextFrames(1);
     expect((await edit()).sel).toEqual({});
     const asked = h.fromWebview.filter((m) => m.type === 'edit/focusPart' && m.partPath === '/car').length;
@@ -574,6 +581,66 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect((await st()).edit.gizmo).toBeUndefined();
     expect(h.problems()).toEqual([]);
   }, 60_000);
+
+  it('triangles: toggle in both bars, focus-only in JBeam mode, click shows the details card', async () => {
+    for (const m of MESSAGES) await h.send(m);
+    await h.nextFrames(1);
+    type V = {
+      __beamngViewer: { setEditMode(on: boolean): void; worldScreen(p: [number, number, number]): [number, number]; focus(a: unknown, b: unknown, c: unknown): void };
+    };
+    type S = { triangles: number; edit: { sel: Record<string, number>; card: string; hud: string } };
+    const st = async () => (await h.state()) as unknown as S;
+    expect((await st()).triangles).toBe(0); // off by default
+    await h.page.click('#showTris');
+    expect((await st()).triangles).toBe(2);
+    await h.screenshot('fixture-triangles.png');
+
+    // JBeam mode: the same setting, only the focus part's triangles
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setEditMode(true));
+    expect(await h.page.locator('#editTris').isChecked()).toBe(true);
+    await h.send({ type: 'edit/focus', pinned: false, focus: carFocus() });
+    await h.nextFrames(1);
+    expect((await st()).triangles).toBe(1);
+    expect((await st()).edit.hud).toContain('1 triangles');
+
+    // meshes out of the way, then click the middle of triangle a-b-d
+    for (const id of ['showMeshes', 'showProps']) {
+      await h.page.locator(`#${id}`).evaluate((el: HTMLInputElement) => {
+        el.checked = false;
+        el.dispatchEvent(new Event('change'));
+      });
+    }
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.focus([0.3, 0, 0.3], [0.3, -1, 0.4], 2.5));
+    await h.nextFrames(2);
+    const [x, y] = await h.page.evaluate(() => (window as unknown as V).__beamngViewer.worldScreen([0.3, 0, 0.3]));
+    await h.page.mouse.click(x, y);
+    const e = (await st()).edit;
+    expect(e.sel).toEqual({ tri: 0 });
+    expect(e.card).toContain('triangle a – b – d');
+    expect(h.fromWebview.some((m) => m.type === 'inspect/triangle' && m.index === 0)).toBe(true);
+    await h.send({
+      type: 'inspect/triangle',
+      index: 0,
+      details: { ids: ['a', 'b', 'd'], partName: 'car', area: 0.5, fromQuad: false, props: [['dragCoef', 50]], defaults: [['liftCoef', 50], ['groundModel', 'asphalt']] },
+    });
+    await h.nextFrames(1);
+    const card = (await st()).edit.card;
+    expect(card).toContain('area 0.5000 m²');
+    expect(card).toContain('dragCoef50');
+    expect(card).toContain('asphalt (game default)');
+    await h.screenshot('fixture-triangle-card.png');
+    await h.page.click('#editTris');
+    expect((await st()).triangles).toBe(0);
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setEditMode(false));
+    expect(await h.page.locator('#showTris').isChecked()).toBe(false);
+    for (const id of ['showMeshes', 'showProps']) {
+      await h.page.locator(`#${id}`).evaluate((el: HTMLInputElement) => {
+        el.checked = true;
+        el.dispatchEvent(new Event('change'));
+      });
+    }
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
 });
 
 /** Edit focus on part /car of the fixture: node a and beam b-c on the cursor line, wheel node c attached, d mesh-bound. */
@@ -581,8 +648,8 @@ function carFocus(): EditFocusMsg {
   return {
     partName: 'car',
     partPaths: ['/car'],
-    rows: { nodes: [0, 1], beams: [0, 1], flexbodies: [0, 2], props: [1, 2, 3] },
-    cursor: { nodes: [0], beams: [1], flexbodies: [2], props: [] },
+    rows: { nodes: [0, 1], beams: [0, 1], triangles: [0], flexbodies: [0, 2], props: [1, 2, 3] },
+    cursor: { nodes: [0], beams: [1], triangles: [], flexbodies: [2], props: [] },
     attachments: [
       { node: 2, via: ['beam'], partPath: '/car_wheel/wheel' },
       { node: 3, via: ['flexbody'], partPath: '/car_wheel/wheel' },

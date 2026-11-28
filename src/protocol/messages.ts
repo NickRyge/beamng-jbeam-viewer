@@ -70,6 +70,16 @@ export interface WireframeMsg {
   beamB: number[];
   beamPart: number[];
   beamSrc: number[];
+  /**
+   * Collision/aero triangles (triangles + quads). Front face = (B-A)x(C-A), outward on vanilla bodies.
+   * triKind: 0 normal, 1 NONCOLLIDABLE, 2 pressure group.
+   */
+  triA: number[];
+  triB: number[];
+  triC: number[];
+  triPart: number[];
+  triSrc: number[];
+  triKind: number[];
 }
 
 export interface FlexbodyMsg {
@@ -184,12 +194,13 @@ export type TextureMsg =
 export interface RowSet {
   nodes: number[];
   beams: number[];
+  triangles: number[];
   flexbodies: number[];
   props: number[];
 }
 
 /** How a node outside the focus part is tied to it (docs/editor-spec.md §3). */
-export type AttachmentVia = 'beam' | 'otherBeam' | 'flexbody' | 'prop';
+export type AttachmentVia = 'beam' | 'otherBeam' | 'triangle' | 'flexbody' | 'prop';
 
 /** Edit mode: the part the text cursor is in, and what it attaches to. */
 export interface EditFocusMsg {
@@ -221,6 +232,19 @@ export interface BeamDetailsMsg {
   src?: SrcRef;
 }
 
+/** A triangle's properties: set on the row (after modifiers), and the game defaults for the rest. */
+export interface TriangleDetailsMsg {
+  ids: [string, string, string];
+  partName: string;
+  /** m² */
+  area: number;
+  fromQuad: boolean;
+  props: Array<[string, string | number | boolean]>;
+  /** Physics values not set on the row, with the default the game uses (jbeam/stage2.lua). */
+  defaults: Array<[string, string | number]>;
+  src?: SrcRef;
+}
+
 export type HostToWebview =
   | { type: 'vehicle/show'; version: number; vehicle: VehicleSummary }
   /** reload: a live reload after file changes; the webview keeps camera, visibility, selection and layer. */
@@ -242,7 +266,8 @@ export type HostToWebview =
   /** Edit mode focus; null = nothing focused (note says why). */
   | { type: 'edit/focus'; focus: EditFocusMsg | null; note?: string; pinned: boolean }
   /** Resolved properties of one beam (answer to inspect/beam). */
-  | { type: 'inspect/beam'; index: number; details: BeamDetailsMsg };
+  | { type: 'inspect/beam'; index: number; details: BeamDetailsMsg }
+  | { type: 'inspect/triangle'; index: number; details: TriangleDetailsMsg };
 
 export type WebviewToHost =
   | { type: 'ready'; version: number }
@@ -258,6 +283,7 @@ export type WebviewToHost =
   | { type: 'edit/focusPart'; partPath: string }
   /** Ask for a beam's resolved properties (index into the wireframe beams). */
   | { type: 'inspect/beam'; index: number }
+  | { type: 'inspect/triangle'; index: number }
   /** Gizmo released: move these nodes by `delta` (final BeamNG space) in the jbeam text, unsaved. */
   | { type: 'edit/moveNodes'; moves: Array<{ node: number; delta: [number, number, number] }> }
   /** Keep the current focus while the cursor moves elsewhere. */

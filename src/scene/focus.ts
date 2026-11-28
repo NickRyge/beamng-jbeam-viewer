@@ -10,7 +10,7 @@ import { PartIndex } from '../jbeam/index/PartIndex';
 import type { LoadedVehicle } from '../jbeam/loadVehicle';
 import type { SlotTreeNode } from '../jbeam/resolve/SlotResolver';
 import type { SrcRef } from '../jbeam/util/jtable';
-import type { AttachmentVia, BeamDetailsMsg, EditFocusMsg, RowSet } from '../protocol/messages';
+import type { AttachmentVia, BeamDetailsMsg, EditFocusMsg, RowSet, TriangleDetailsMsg } from '../protocol/messages';
 import { vkey } from '../vfs/vpath';
 
 export interface Cursor {
@@ -75,6 +75,32 @@ export function beamDetails(v: LoadedVehicle, index: number): BeamDetailsMsg | u
   };
 }
 
+/** Triangle properties and the defaults the game fills in (jbeam/stage2.lua processTriangles). */
+export function triangleDetails(v: LoadedVehicle, index: number): TriangleDetailsMsg | undefined {
+  const a = v.assembled;
+  const t = a?.triangles[index];
+  if (!a || !t) return undefined;
+  const [p1, p2, p3] = [t.id1, t.id2, t.id3].map((id) => a.nodes.get(id)!.pos) as unknown as [number[], number[], number[]];
+  const u = [p2[0]! - p1[0]!, p2[1]! - p1[1]!, p2[2]! - p1[2]!];
+  const w = [p3[0]! - p1[0]!, p3[1]! - p1[1]!, p3[2]! - p1[2]!];
+  const area = Math.hypot(u[1]! * w[2]! - u[2]! * w[1]!, u[2]! * w[0]! - u[0]! * w[2]!, u[0]! * w[1]! - u[1]! * w[0]!) / 2;
+  const phys = ['dragCoef', 'liftCoef', 'skinDragCoef', 'stallAngle', 'groundModel', 'triangleType', 'externalCollisionBias', 'pressureGroup', 'pressurePSI', 'breakGroup'];
+  const rank = (k: string) => (phys.includes(k) ? phys.indexOf(k) : 100);
+  const props = Object.entries(t.props).sort((x, y) => rank(x[0]) - rank(y[0]) || x[0].localeCompare(y[0]));
+  const drag = typeof t.props.dragCoef === 'number' ? t.props.dragCoef : 100;
+  const defaults: Array<[string, string | number]> = (
+    [
+      ['dragCoef', 100],
+      ['liftCoef', drag],
+      ['skinDragCoef', 0],
+      ['stallAngle', 0.58],
+      ['groundModel', 'asphalt'],
+      ['triangleType', 'NORMAL'],
+    ] as Array<[string, string | number]>
+  ).filter(([k]) => !(k in t.props));
+  return { ids: [t.id1, t.id2, t.id3], partName: t.partOrigin, area, fromQuad: t.fromQuad, props, defaults, src: t.src };
+}
+
 export function computeFocus(v: LoadedVehicle, cursor: Cursor): FocusResult {
   const key = vkey(cursor.vpath);
   let ref;
@@ -97,8 +123,8 @@ export function computeFocus(v: LoadedVehicle, cursor: Cursor): FocusResult {
   const inPart = new Set(partPaths);
   const onLine = (s: SrcRef | undefined) => !!s && s.line === cursor.line && vkey(s.vpath) === key;
 
-  const rows: RowSet = { nodes: [], beams: [], flexbodies: [], props: [] };
-  const cursorRows: RowSet = { nodes: [], beams: [], flexbodies: [], props: [] };
+  const rows: RowSet = { nodes: [], beams: [], triangles: [], flexbodies: [], props: [] };
+  const cursorRows: RowSet = { nodes: [], beams: [], triangles: [], flexbodies: [], props: [] };
   const attach = new Map<number, Set<AttachmentVia>>();
   const attachBeams: number[] = [];
   const meshGroups = new Set<string>();
@@ -136,6 +162,13 @@ export function computeFocus(v: LoadedVehicle, cursor: Cursor): FocusResult {
       addAttach(ia, 'otherBeam');
       addAttach(ib, 'otherBeam');
     }
+  });
+
+  a.triangles.forEach((t, i) => {
+    if (!inPart.has(t.partPath)) return;
+    rows.triangles.push(i);
+    if (onLine(t.src)) cursorRows.triangles.push(i);
+    for (const id of [t.id1, t.id2, t.id3]) addAttach(nodeIndex.get(id), 'triangle');
   });
 
   const groupNodes = new Map<string, number[]>();

@@ -40,6 +40,17 @@ export const CAR = `{
     ["mesh", "[group]:", "nonFlexMaterials"],
     ["rack_mesh", ["rack", "body"]],
   ],
+  "triangles": [
+    ["id1:", "id2:", "id3:"],
+    {"dragCoef": 50},
+    ["r1", "r2", "c1"],
+    {"triangleType": "NONCOLLIDABLE"},
+    ["r2", "c2", "c1"],
+  ],
+  "quads": [
+    ["id1:", "id2:", "id3:", "id4:"],
+    ["c1", "c2", "r2", "r1", {"groundModel": "metal"}],
+  ],
 },
 "unused": {"information": {"name": "U"}, "slotType": "car_other", "nodes": [["id", "posX", "posY", "posZ"], ["u1", 0, 0, 0]]},
 }`;

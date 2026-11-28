@@ -13,7 +13,11 @@ _Last updated: 2026-11-28_
 | M5 | Live reload, direct DAE loading, paint picker, Problems filters, vehicle-type filter | ✅ done (awaiting user's check) |
 | E1 | Editor step 1 ([editor-spec.md](editor-spec.md)): edit mode, focus from the text cursor, decluttered tiers, attachments | ✅ done (awaiting user's check) |
 | E2 | Move gizmo on the selected node, written back into the jbeam text (unsaved, undoable) | ✅ done (awaiting user's check) |
-| E3–E6 | Groups/rotate/scale/mirror, snapping to the mesh, creating nodes/beams, CLI/MCP for agents | planned |
+| T | Collision / aero triangles (triangles + quads): toggle, JBeam-mode tiers, details card | ✅ preliminary (awaiting user's check) |
+| E3 | Multi-select, rotate/scale a group, pivots, mirror X | next |
+| E4 | Snapping to mesh vertices/edges/faces | deferred (user, 2026-11-28) |
+| E5–E6 | Creating nodes/beams, CLI/MCP for agents | planned |
+| TX | Texture editor | after E3 (user, 2026-11-28); scope to be discussed |
 
 ## What works now
 **Viewer**
@@ -126,5 +130,12 @@ _Last updated: 2026-11-28_
 - **Locked nodes** (🔒 on the label, no gizmo, reason in the HUD): file inside a game zip, `$variables`/expressions in the position, row not in the part text (e.g. from a component). A refused move snaps the node back and the HUD says why.
 - Nodes win over the gizmo: pressing on another node selects it even when an arrow covers it.
 
+## Triangles (2026-11-28, preliminary)
+- `triangles` and `quads` are assembled like the game: a quad becomes (id1,id2,id3) + (id3,id4,id1) with the same properties (`nodeBeam.processQuads`). Missing nodes are warned about; degenerate triangles are errors (the game logs them).
+- **Triangles** checkbox (toolbar and edit bar, one setting, off by default). Drawn like the game's triangle debug view: front face green (normal), yellow (NONCOLLIDABLE), cyan (pressure group); back face magenta. Front = (B−A)×(C−A), verified outward on vanilla bodies (75.6 % of 1,854 body triangles over 8 cars; `triwinding.probe`).
+- JBeam mode: the focus part's triangles on top, others dimmed with Other wire; triangles on the cursor line get a yellow outline. Triangle corners count as attachments ("triangle").
+- Click a triangle: card with area, whether it is half of a quad, the row's properties, and the physics values the game fills in (dragCoef 100, liftCoef = dragCoef, skinDragCoef 0, stallAngle 0.58, groundModel asphalt, NORMAL; `jbeam/stage2.lua`). Render mode reveals the row.
+- Preliminary: no editing of triangles yet; pressure-group detection is "has a pressureGroup" (the game also needs pressure/pressurePSI).
+
 ## Next step
-Wait for the user's check of E2. Then E3 (multi-select, rotate/scale a group, pivots, mirror X), triangles as a toggle with a details card, then E4 (snapping to mesh vertices/edges/faces). Later ideas are in [ideas.md](ideas.md).
+Wait for the user's check of E2 and triangles. Then E3 (multi-select, rotate/scale a group, pivots, mirror X), triangles as a toggle with a details card, then E4 (snapping to mesh vertices/edges/faces). Later ideas are in [ideas.md](ideas.md).

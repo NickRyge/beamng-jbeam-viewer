@@ -67,6 +67,7 @@ src/
                             visibility, Problems tab, hover/click picking -> 'reveal'; JBeam mode (Render|JBeam switch,
                             edit bar, HUD, part overview, click cards, back/forward history, Frame / F, move gizmo -> edit/moveNodes); the extension
                             tracks the jbeam text cursor (cursorOf/postFocus/focusPart in extension.ts)
+    triangles.ts            Collision/aero triangles: front face by type, back face magenta, outlines, picking
     editWire.ts             Edit-mode wire: focus / attachment / mesh-bound / cursor tiers drawn on top (round
                             nodes), selection rings, fat cursor/selected/attachment beams, overlap-culled HTML labels
     meshes.ts               Flexbody + prop meshes, light markers + cones (Instance), PBR layer views (one shader,
@@ -84,6 +85,7 @@ test/
   nodeEdit.test.ts          Row/cell spans, header order, locks, transform inversion, delta planning, number format
   helpers/fixtureCar.ts     Small jbeam fixture (one row per line) for focus and live-update tests
   integration/timing.probe.test.ts  Resolve / re-index timings on the patrol ETK800
+  integration/triwinding.probe.test.ts  Which side of a triangle faces out (vanilla bodies)
   helpers/MemorySource.ts   In-memory IFileSource for tests
   integration/game.test.ts  Real install + mod: mounting, catalog (env-gated)
   integration/jbeam.test.ts Real install + mod: index all jbeam, skim vs full parse, .pc/materials (env-gated)

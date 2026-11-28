@@ -107,6 +107,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <label title="Spotlight direction and outer angle"><input type="checkbox" id="showCones"> Cones</label>
   <label><input type="checkbox" id="showNodes" checked> Nodes</label>
   <label><input type="checkbox" id="showBeams"> Beams</label>
+  <label title="Collision / aero triangles: front face green (normal), yellow (NONCOLLIDABLE), cyan (pressure); back face magenta"><input type="checkbox" id="showTris"> Triangles</label>
   <label><input type="checkbox" id="colorByPart" checked> Colour by part</label>
   <label title="Flexbodies whose node groups are empty (the game does not draw them)"><input type="checkbox" id="showHidden"> Unbound</label>
 </div>
@@ -118,6 +119,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <label title="Opacity of the focused part's meshes">Part <input type="range" id="focusOpacity" min="0" max="100" value="60"></label>
   <label title="Opacity of all other meshes">Rest <input type="range" id="ctxOpacity" min="0" max="100" value="15"></label>
   <label title="Show the nodes and beams of other parts, dimmed"><input type="checkbox" id="ctxWire"> Other wire</label>
+  <label title="Collision / aero triangles of this part (front face coloured by type, back face magenta)"><input type="checkbox" id="editTris"> Triangles</label>
   <label title="Node names"><input type="checkbox" id="showLabels" checked> Labels</label>
   <label title="Gizmo grid step (final positions snap to it)">Snap <select id="snap"><option value="0">off</option><option value="0.001" selected>1 mm</option><option value="0.005">5 mm</option><option value="0.01">1 cm</option><option value="0.05">5 cm</option></select></label>
 </div>

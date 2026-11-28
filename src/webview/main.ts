@@ -14,6 +14,7 @@ import {
   type WebviewToHost,
 } from '../protocol/messages';
 import { EditWire, type EditSelection, type PickSet } from './editWire';
+import { TriangleLayer } from './triangles';
 import { MeshLayer, type Instance, type MaterialInfo, type MeshTier, type ViewLayer } from './meshes';
 
 declare function acquireVsCodeApi(): { postMessage(msg: unknown): void };
@@ -59,6 +60,8 @@ const ctxWire = $<HTMLInputElement>('ctxWire');
 const showLabels = $<HTMLInputElement>('showLabels');
 const frameBtn = $<HTMLButtonElement>('frame');
 const snapSelect = $<HTMLSelectElement>('snap');
+const showTris = $<HTMLInputElement>('showTris');
+const editTris = $<HTMLInputElement>('editTris');
 
 // ---------------------------------------------------------------- three.js setup
 // Note: three.js always creates the context with alpha, so the framebuffer alpha must be kept at 1 by the
@@ -82,6 +85,15 @@ const grid = new THREE.GridHelper(10, 20, 0x555555, 0x333333);
 scene.add(grid);
 const meshes = new MeshLayer(vehicleRoot, renderer, send);
 const editWire = new EditWire(vehicleRoot, $<HTMLDivElement>('labels'));
+const tris = new TriangleLayer(vehicleRoot);
+// one setting, a checkbox in each bar
+for (const [a, b] of [[showTris, editTris], [editTris, showTris]] as const) {
+  a.addEventListener('change', () => {
+    b.checked = a.checked;
+    rebuildGeometry();
+    renderHud();
+  });
+}
 
 // ---------------------------------------------------------------- gizmo (E2): move the selected node
 // The target lives under vehicleRoot, so in 'local' space the arrows are BeamNG's X (red), Y (green), Z (blue, up).
@@ -135,6 +147,7 @@ renderer.setAnimationLoop(() => {
   updateClipPlanes();
   renderer.render(scene, camera);
   editWire.updateLabels(camera, canvas, editMode && showLabels.checked);
+  tris.resize(canvas.clientWidth, canvas.clientHeight);
 });
 
 // ---------------------------------------------------------------- state
@@ -220,7 +233,9 @@ function rebuildGeometry(): void {
   beamSets = [];
   editWire.clear();
   syncGizmo();
+  tris.clear();
   if (!wf) return;
+  buildTriangles(wf);
   if (editMode) {
     editWire.build(wf, focus, { contextWire: ctxWire.checked, partHidden: wf.partPaths.map(isHidden), sel });
     nodeSets = editWire.nodeSets;
@@ -300,7 +315,28 @@ function fitCamera(): void {
 const raycaster = new THREE.Raycaster();
 const mouse = new THREE.Vector2();
 
-type Hit = { kind: 'node'; i: number } | { kind: 'beam'; i: number } | { kind: 'mesh'; inst: Instance; mat?: MaterialInfo };
+type Hit = { kind: 'node'; i: number } | { kind: 'beam'; i: number } | { kind: 'tri'; i: number } | { kind: 'mesh'; inst: Instance; mat?: MaterialInfo };
+
+/** Triangles: render mode shows every visible part's; JBeam mode the focus part's (others dimmed with Other wire). */
+function buildTriangles(wf: NonNullable<VehicleLoadedMsg['wireframe']>): void {
+  if (!showTris.checked) return;
+  const hiddenPart = wf.partPaths.map(isHidden);
+  const visible: number[] = [];
+  for (let t = 0; t < wf.triA.length; t++) if (!hiddenPart[wf.triPart[t]!]) visible.push(t);
+  if (!editMode) {
+    tris.build(wf, visible, { onTop: false, opacity: 0.35 });
+    return;
+  }
+  if (!focus) return;
+  const own = new Set(focus.rows.triangles);
+  tris.build(wf, focus.rows.triangles, {
+    dim: ctxWire.checked ? visible.filter((t) => !own.has(t)) : [],
+    cursor: focus.cursor.triangles,
+    selected: sel.tri,
+    onTop: true,
+    opacity: 0.4,
+  });
+}
 
 function pick(ev: MouseEvent): Hit | undefined {
   const rect = canvas.getBoundingClientRect();
@@ -323,6 +359,8 @@ function pick(ev: MouseEvent): Hit | undefined {
     if (h?.index !== undefined && (!beamHit || h.distance < beamHit.distance)) beamHit = { i: set.idx[Math.floor(h.index / 2)]!, distance: h.distance };
   }
   if (beamHit && (!meshHit || beamHit.distance <= meshHit.distance)) return { kind: 'beam', i: beamHit.i };
+  const triHit = tris.pick(raycaster);
+  if (triHit && (!meshHit || triHit.distance <= meshHit.distance)) return { kind: 'tri', i: triHit.i };
   if (meshHit) return { kind: 'mesh', inst: meshHit.object.userData.inst as Instance, mat: meshes.materialAt(meshHit) };
   return undefined;
 }
@@ -343,6 +381,11 @@ function describe(hit: Hit): { text: string; src?: SrcRef; part: string } {
     const p = wf.nodePos.slice(3 * hit.i, 3 * hit.i + 3).map((v) => v.toFixed(3));
     const part = wf.partPaths[wf.nodePart[hit.i]!]!;
     return { text: `node ${wf.nodeIds[hit.i]}  (${p.join(', ')})\n${part}`, src: wf.srcs[wf.nodeSrc[hit.i]!], part };
+  }
+  if (hit.kind === 'tri') {
+    const part = wf.partPaths[wf.triPart[hit.i]!]!;
+    const kind = ['', '  NONCOLLIDABLE', '  pressure'][wf.triKind[hit.i]!] ?? '';
+    return { text: `triangle ${triName(hit.i)}${kind}\n${part}`, src: wf.srcs[wf.triSrc[hit.i]!], part };
   }
   const part = wf.partPaths[wf.beamPart[hit.i]!]!;
   return {
@@ -582,6 +625,12 @@ function editClick(hit: Hit | undefined, ev: MouseEvent): void {
     sel = { beam: hit.i };
     showBeamCard(hit.i, ev);
     send({ type: 'inspect/beam', index: hit.i });
+  } else if (hit.kind === 'tri') {
+    sel = { tri: hit.i };
+    showTriCard(hit.i, ev);
+    send({ type: 'inspect/triangle', index: hit.i });
+    const src = wf.srcs[wf.triSrc[hit.i]!];
+    if (src && focus.rows.triangles.includes(hit.i)) send({ type: 'reveal', src, preserveFocus: true });
   } else {
     sel = {};
     if (hit.inst.src) send({ type: 'reveal', src: hit.inst.src, preserveFocus: true });
@@ -649,6 +698,10 @@ function applySel(s: EditSelection): void {
     if (s.beam !== undefined) {
       showBeamCard(s.beam, at(wf.beamA[s.beam]!));
       send({ type: 'inspect/beam', index: s.beam });
+    }
+    if (s.tri !== undefined) {
+      showTriCard(s.tri, at(wf.triA[s.tri]!));
+      send({ type: 'inspect/triangle', index: s.tri });
     }
   }
   rebuildGeometry();
@@ -753,6 +806,48 @@ function showBeamCard(b: number, ev: At): void {
   const src = wf.srcs[wf.beamSrc[b]!];
   if (src && !own) c.append(button('Open definition', () => send({ type: 'reveal', src })));
   placeCard(ev);
+}
+
+/** "a – b – c" */
+function triName(t: number): string {
+  const wf = data!.wireframe!;
+  return [wf.triA[t]!, wf.triB[t]!, wf.triC[t]!].map((i) => wf.nodeIds[i]).join(' – ');
+}
+
+/** Triangle details: filled in when the host answers inspect/triangle. */
+function showTriCard(t: number, ev: At): void {
+  const wf = data!.wireframe!;
+  const owner = wf.partPaths[wf.triPart[t]!]!;
+  const own = focus?.rows.triangles.includes(t);
+  const c = cardShell('tri', `triangle ${triName(t)}`);
+  c.append(el('div', 'sub', own ? `in ${partName(owner)} (this part)` : `defined in another part: ${partName(owner)}`));
+  c.append(el('div', 'sub', 'Coloured face = front (outside, (B−A)×(C−A)); magenta = back.'));
+  const body = el('div', 'muted', 'loading properties…');
+  body.dataset.tri = String(t);
+  c.append(body);
+  const src = wf.srcs[wf.triSrc[t]!];
+  if (src && !own) c.append(button('Open definition', () => send({ type: 'reveal', src })));
+  placeCard(ev);
+}
+
+function fillTriCard(index: number, d: Extract<HostToWebview, { type: 'inspect/triangle' }>['details']): void {
+  const body = card.querySelector<HTMLElement>(`[data-tri="${index}"]`);
+  if (!body) return;
+  body.className = '';
+  body.replaceChildren(el('div', 'sub', `area ${d.area.toFixed(4)} m²${d.fromQuad ? ' · half of a quad' : ''}${d.src ? ` · line ${d.src.line + 1}` : ''}`));
+  const t = el('table');
+  for (const [k, v] of d.props) {
+    const tr = el('tr');
+    tr.append(el('td', 'k beam', k), el('td', '', String(v)));
+    t.append(tr);
+  }
+  for (const [k, v] of d.defaults) {
+    const tr = el('tr', 'muted');
+    tr.style.padding = '0';
+    tr.append(el('td', 'k', k), el('td', '', `${v} (game default)`));
+    t.append(tr);
+  }
+  body.append(t);
 }
 
 function fillBeamCard(index: number, d: Extract<HostToWebview, { type: 'inspect/beam' }>['details']): void {
@@ -865,11 +960,12 @@ function focusHud(): string[] {
   }
   const r = focus.rows;
   lines.push(`${focus.partName}  ${focus.partPaths.join(', ')}`);
-  lines.push(`${r.nodes.length} nodes · ${r.beams.length} beams · ${r.flexbodies.length} flexbodies · ${r.props.length} props`);
+  lines.push(`${r.nodes.length} nodes · ${r.beams.length} beams · ${r.triangles.length} triangles · ${r.flexbodies.length} flexbodies · ${r.props.length} props`);
   const c = focus.cursor;
   const cur: string[] = [];
   if (c.nodes.length) cur.push(`node ${c.nodes.map((i) => wf.nodeIds[i]).join(', ')}`);
   if (c.beams.length) cur.push(`beam ${c.beams.map((b) => `${wf.nodeIds[wf.beamA[b]!]}–${wf.nodeIds[wf.beamB[b]!]}`).join(', ')}`);
+  if (c.triangles.length) cur.push(`triangle ${c.triangles.map(triName).join(', ')}`);
   if (c.flexbodies.length) cur.push(`flexbody ${c.flexbodies.map((i) => data!.flexbodies[i]!.mesh).join(', ')}`);
   if (c.props.length) cur.push(`prop ${c.props.map((i) => data!.props[i]!.mesh).join(', ')}`);
   lines.push(`Cursor: ${cur.join(' · ') || '(no row on this line)'}`);
@@ -1065,7 +1161,9 @@ function renderHud(): void {
     lines.push(`sources: ${summary.sources.join(', ')}`);
   }
   if (data?.wireframe) {
-    lines.push(`${data.wireframe.nodeIds.length} nodes · ${data.wireframe.beamA.length} beams · ${data.wireframe.partPaths.length} parts with nodes`);
+    lines.push(
+      `${data.wireframe.nodeIds.length} nodes · ${data.wireframe.beamA.length} beams · ${data.wireframe.triA.length} triangles · ${data.wireframe.partPaths.length} parts with nodes`,
+    );
   }
   if (data) {
     const c = meshes.counts();
@@ -1115,6 +1213,7 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
     selectedPart,
     reloadNote,
     liveNote,
+    triangles: tris.count(),
     edit: {
       mode: editMode,
       pinned,
@@ -1133,6 +1232,13 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
   setEditMode: (on: boolean): void => modeSwitch.querySelector<HTMLElement>(`[data-mode="${on ? 'jbeam' : 'render'}"]`)!.click(),
   /** Client (page) coordinates of a node, for clicking it in tests. */
   nodeScreen,
+  /** Page coordinates of a BeamNG-space point. */
+  worldScreen: (p: [number, number, number]): [number, number] => {
+    vehicleRoot.updateMatrixWorld(true);
+    const v = vehicleRoot.localToWorld(new THREE.Vector3(...p)).project(camera);
+    const r = canvas.getBoundingClientRect();
+    return [r.left + ((v.x + 1) / 2) * r.width, r.top + ((1 - v.y) / 2) * r.height];
+  },
   /** Mouse back (-1) / forward (1). */
   navigate,
   /** What a gizmo drag does, without the mouse: move the gizmo by `d` (BeamNG space) and release. */
@@ -1226,7 +1332,12 @@ function handleMessage(m: HostToWebview): void {
       if (!data) break;
       const old = data.wireframe;
       const idOf = (i: number | undefined) => (old && i !== undefined ? old.nodeIds[i] : undefined);
-      const keep = { node: idOf(sel.node), hot: idOf(sel.hotNode), beam: sel.beam !== undefined && old ? [idOf(old.beamA[sel.beam]), idOf(old.beamB[sel.beam])] : undefined };
+      const keep = {
+        node: idOf(sel.node),
+        hot: idOf(sel.hotNode),
+        beam: sel.beam !== undefined && old ? [idOf(old.beamA[sel.beam]), idOf(old.beamB[sel.beam])] : undefined,
+        tri: sel.tri !== undefined && old ? [idOf(old.triA[sel.tri]), idOf(old.triB[sel.tri]), idOf(old.triC[sel.tri])] : undefined,
+      };
       data = m.data;
       const wf = data.wireframe;
       // indices may shift when rows are added or removed: carry the selection over by node id
@@ -1238,6 +1349,11 @@ function handleMessage(m: HostToWebview): void {
         const [a, b] = [ix(keep.beam[0]), ix(keep.beam[1])];
         const bi = wf.beamA.findIndex((x, k) => x === a && wf.beamB[k] === b);
         if (bi >= 0) next.beam = bi;
+      }
+      if (keep.tri && wf) {
+        const [a, b, c] = keep.tri.map(ix);
+        const ti = wf.triA.findIndex((x, k) => x === a && wf.triB[k] === b && wf.triC[k] === c);
+        if (ti >= 0) next.tri = ti;
       }
       if (JSON.stringify(next) !== JSON.stringify(sel)) hideCard();
       sel = next;
@@ -1313,6 +1429,9 @@ function handleMessage(m: HostToWebview): void {
       pendingMove = undefined;
       rebuildGeometry();
       renderHud();
+      break;
+    case 'inspect/triangle':
+      fillTriCard(m.index, m.details);
       break;
     case 'inspect/beam':
       fillBeamCard(m.index, m.details);

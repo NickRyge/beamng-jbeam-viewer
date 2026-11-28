@@ -40,6 +40,13 @@ export interface BuildOptions {
   extraDiagnostics?: DiagnosticMsg[];
 }
 
+/** 0 normal, 1 NONCOLLIDABLE, 2 pressure group (like the game's triangle debug view). */
+export function triangleKind(p: Record<string, unknown>): number {
+  if (typeof p.pressureGroup === 'string' && p.pressureGroup !== '') return 2;
+  if (p.triangleType === 'NONCOLLIDABLE' || p.triangleType === 2) return 1;
+  return 0;
+}
+
 /** Flatten a LoadedVehicle into the compact message the webview renders. */
 export function buildVehicleMessage(v: LoadedVehicle, opts: BuildOptions = {}): VehicleLoadedMsg {
   const diagnostics: DiagnosticMsg[] = v.diagnostics.list.map((d) => ({ severity: d.severity, message: d.message, src: d.src }));
@@ -98,6 +105,12 @@ export function buildVehicleMessage(v: LoadedVehicle, opts: BuildOptions = {}): 
     beamB: [],
     beamPart: [],
     beamSrc: [],
+    triA: [],
+    triB: [],
+    triC: [],
+    triPart: [],
+    triSrc: [],
+    triKind: [],
   };
   const part = (p: string): number => {
     let i = partIdx.get(p);
@@ -133,6 +146,14 @@ export function buildVehicleMessage(v: LoadedVehicle, opts: BuildOptions = {}): 
     wf.beamB.push(nodeIndex.get(b.id2)!);
     wf.beamPart.push(part(b.partPath));
     wf.beamSrc.push(src(b.src));
+  }
+  for (const t of a.triangles) {
+    wf.triA.push(nodeIndex.get(t.id1)!);
+    wf.triB.push(nodeIndex.get(t.id2)!);
+    wf.triC.push(nodeIndex.get(t.id3)!);
+    wf.triPart.push(part(t.partPath));
+    wf.triSrc.push(src(t.src));
+    wf.triKind.push(triangleKind(t.props));
   }
   msg.wireframe = wf;
   return msg;

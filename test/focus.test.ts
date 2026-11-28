@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { PartIndex } from '../src/jbeam/index/PartIndex';
 import { loadVehicle, type LoadedVehicle } from '../src/jbeam/loadVehicle';
-import { beamDetails, computeFocus, cursorForPart, partSrc, type Cursor } from '../src/scene/focus';
+import { triangleKind } from '../src/scene/buildWireframe';
+import { beamDetails, computeFocus, cursorForPart, partSrc, triangleDetails, type Cursor } from '../src/scene/focus';
 import { VirtualFS } from '../src/vfs/VirtualFS';
 import { CAR, VPATH } from './helpers/fixtureCar';
 import { MemorySource } from './helpers/MemorySource';
@@ -35,7 +36,7 @@ describe('computeFocus (edit mode)', () => {
     expect(focus!.cursor.nodes).toEqual([]);
     // c1: our beam; c3: the car's beam to r2; all body nodes: the flexbody's "body" group
     const att = Object.fromEntries(focus!.attachments.map((a) => [ids[a.node], a.via.sort()]));
-    expect(att).toEqual({ c1: ['beam', 'flexbody'], c2: ['flexbody'], c3: ['flexbody', 'otherBeam'] });
+    expect(att).toEqual({ c1: ['beam', 'flexbody', 'triangle'], c2: ['flexbody', 'triangle'], c3: ['flexbody', 'otherBeam'] });
     expect(focus!.attachBeams.map(beam)).toEqual(['c3-r2']);
   });
 
@@ -73,5 +74,33 @@ describe('computeFocus (edit mode)', () => {
     // scope modifier values reach the row; beam* keys first
     expect(d.props.slice(0, 2)).toEqual([['beamDamp', 20], ['beamSpring', 5000]]);
     expect(beamDetails(v, 999)).toBeUndefined();
+  });
+});
+
+describe('triangles (fixture)', () => {
+  it('triangles + quads (split 1-2-3 / 3-4-1), kinds, details with game defaults, focus rows', async () => {
+    const v = await load();
+    const t = v.assembled!.triangles;
+    expect(t.map((x) => [x.id1, x.id2, x.id3, x.fromQuad])).toEqual([
+      ['r1', 'r2', 'c1', false],
+      ['r2', 'c2', 'c1', false],
+      ['c1', 'c2', 'r2', true],
+      ['r2', 'r1', 'c1', true],
+    ]);
+    const d0 = triangleDetails(v, 0)!;
+    expect(d0.area).toBeCloseTo(0.5, 6);
+    expect(d0.props[0]).toEqual(['dragCoef', 50]);
+    // liftCoef defaults to dragCoef
+    expect(d0.defaults).toContainEqual(['liftCoef', 50]);
+    expect(d0.defaults.map(([k]) => k)).not.toContain('dragCoef');
+    const d1 = triangleDetails(v, 1)!;
+    expect(d1.props).toContainEqual(['triangleType', 'NONCOLLIDABLE']);
+    expect(triangleKind(v.assembled!.triangles[1]!.props)).toBe(1);
+    expect(triangleKind(v.assembled!.triangles[0]!.props)).toBe(0);
+    expect(triangleDetails(v, 2)!.props).toContainEqual(['groundModel', 'metal']);
+    const f = computeFocus(v, at('["r1", "r2", "c1"]')).focus!;
+    expect(f.rows.triangles).toEqual([0, 1, 2, 3]);
+    expect(f.cursor.triangles).toEqual([0]);
+    expect(f.attachments.find((a) => v.assembled!.nodes.get('c2') && [...v.assembled!.nodes.keys()][a.node] === 'c2')!.via).toContain('triangle');
   });
 });
