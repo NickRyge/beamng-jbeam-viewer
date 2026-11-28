@@ -537,6 +537,7 @@ const LAYER_LEGEND: Record<ViewLayer, string> = {
   opacity: 'Opacity: white = opaque (base alpha × opacity map × factor).',
   emissive: 'Emissive: map × emissiveFactor (clamped; the nits intensity is not shown).',
   uv: 'UV checker: 8×8 tiles per UV unit; red tint = outside 0..1 (tiling); colour ramp shows U/V direction.',
+  lit: 'Lit preview: studio reflections from metallic, roughness and clear coat (normal maps not yet). Not the game\'s exact lighting.',
 };
 
 /** Hover lines for a mesh's material in the current layer. */
@@ -544,9 +545,14 @@ function materialLines(mat: MaterialInfo | undefined): string[] {
   if (!mat) return [];
   const lines = [`material ${mat.name}${mat.name !== mat.slot ? ` (slot ${mat.slot})` : ''}${mat.def ? '' : '  — not defined in any materials.json'}`];
   const layer = meshes.getLayer();
-  if (mat.def && layer !== 'full' && layer !== 'uv') {
+  if (mat.def && layer !== 'full' && layer !== 'uv' && layer !== 'lit') {
     const map = mat.def.maps[layer];
     lines.push(map ? `${layer}: ${map}` : `${layer}: no map (factor only, hatched)`);
+  }
+  if (mat.def && layer === 'lit') {
+    const d = mat.def;
+    const cc = d.layer2?.clearCoatFactor ?? d.clearCoatFactor;
+    lines.push(`roughness ${d.layer2?.roughnessFactor ?? d.roughnessFactor ?? 1} · metallic ${d.layer2?.metallicFactor ?? d.metallicFactor ?? 0}${cc ? ` · clear coat ${cc}` : ''} (factors; maps multiply)`);
   }
   if (mat.def?.src) lines.push('shift+click: open material definition');
   return lines;

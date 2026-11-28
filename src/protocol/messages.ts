@@ -156,10 +156,15 @@ export interface MaterialMsg {
     baseColorFactor: [number, number, number, number];
     roughnessFactor?: number;
     metallicFactor?: number;
+    clearCoatFactor?: number;
+    clearCoatRoughness?: number;
   };
   baseColorFactor: [number, number, number, number];
   roughnessFactor?: number;
   metallicFactor?: number;
+  /** Clear coat lacquer (lit preview) */
+  clearCoatFactor?: number;
+  clearCoatRoughness?: number;
   opacityFactor?: number;
   emissiveFactor?: [number, number, number];
   alphaTest: boolean;

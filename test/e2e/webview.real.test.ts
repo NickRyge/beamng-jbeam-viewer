@@ -79,7 +79,7 @@ describe.skipIf(!GAME || !findBrowser())('webview with real vehicles', () => {
           await h.page.evaluate(() =>
             (window as unknown as { __beamngViewer: { focus(a: unknown, b: unknown, c: unknown): void } }).__beamngViewer.focus([0, 0, 0.8], [0.8, -1, 0.5], 5.5),
           );
-          for (const layer of ['normal', 'roughness', 'metallic', 'ao', 'emissive', 'uv', 'full']) {
+          for (const layer of ['normal', 'roughness', 'metallic', 'ao', 'emissive', 'uv', 'lit', 'full']) {
             await h.page.evaluate((l) => (window as unknown as { __beamngViewer: { setLayer(x: string): void } }).__beamngViewer.setLayer(l), layer);
             for (let i = 0; i < 40; i++) {
               const n = pending.length;

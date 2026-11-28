@@ -74,7 +74,8 @@ src/
     meshes.ts               Flexbody + prop meshes, light markers + cones (Instance), PBR layer views (one shader,
                             uniform 'layer'; lazy per-layer textures), materialAt() for hover, shared geometry, unlit
                             ShaderMaterial per slot (decal polygon offset), compressed texture upload
-                            (S3TC/RGTC/BPTC), selection overlay, picking targets; edit-mode tiers (x-ray ghost for
+                            (S3TC/RGTC/BPTC), selection overlay, picking targets; Lit preview (PMREM studio env,
+                            split-sum IBL, clear coat, ACES) as layer 9 of the same shader; edit-mode tiers (x-ray ghost for
                             context, see-through 'fade' variants sharing the slot material's uniforms)
 test/
   vfs.test.ts               Unit tests (vpath, layering, catalog)

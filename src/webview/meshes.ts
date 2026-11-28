@@ -1,6 +1,7 @@
 // Flexbody + prop meshes and light gizmos in the webview: geometry per mesh key, one unlit material
 // per slot, compressed textures, and per-PBR-layer inspection views.
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type {
   FlexbodyMsg,
   LayerKind,
@@ -27,9 +28,11 @@ export interface Instance {
 }
 
 /** What the viewer shows on meshes. */
-export type ViewLayer = 'full' | LayerKind | 'uv';
-export const VIEW_LAYERS: ViewLayer[] = ['full', 'baseColor', 'normal', 'roughness', 'metallic', 'ao', 'opacity', 'emissive', 'uv'];
-const LAYER_INDEX: Record<ViewLayer, number> = { full: 0, baseColor: 1, normal: 2, roughness: 3, metallic: 4, ao: 5, opacity: 6, emissive: 7, uv: 8 };
+export type ViewLayer = 'full' | LayerKind | 'uv' | 'lit';
+export const VIEW_LAYERS: ViewLayer[] = ['full', 'baseColor', 'normal', 'roughness', 'metallic', 'ao', 'opacity', 'emissive', 'uv', 'lit'];
+const LAYER_INDEX: Record<ViewLayer, number> = { full: 0, baseColor: 1, normal: 2, roughness: 3, metallic: 4, ao: 5, opacity: 6, emissive: 7, uv: 8, lit: 9 };
+/** maps the lit preview needs */
+const LIT_VIEW_LAYERS: LayerKind[] = ['baseColor', 'opacity', 'roughness', 'metallic', 'ao', 'emissive'];
 
 /** texture uniform per material layer, and whether it holds colour (sRGB) or data */
 const LAYER_TEX: Record<LayerKind, { uniform: string; srgb: boolean }> = {
@@ -57,10 +60,14 @@ varying vec2 vUv;
 varying vec2 vUvB;
 varying vec3 vNormal;
 varying vec3 vViewPos;
+varying vec3 vWorldNormal;
+varying vec3 vWorldPos;
 void main() {
   vUv = uv;
   vUvB = uvB;
   vNormal = normalMatrix * normal;
+  vWorldNormal = normalize(mat3(modelMatrix) * normal);
+  vWorldPos = (modelMatrix * vec4(position, 1.0)).xyz;
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   vViewPos = mv.xyz;
   gl_Position = projectionMatrix * mv;
@@ -91,10 +98,36 @@ uniform float cutoff;
 uniform float opaque;
 uniform float layer;
 uniform float fade;
+// lit preview: pre-blurred environment (PMREM cube, mip = roughness), clear coat per stage
+uniform samplerCube envMap;
+uniform float envMaxLod;
+uniform float exposure;
+uniform float clearCoat;
+uniform float clearCoatRough;
+uniform float clearCoat2;
+uniform float clearCoatRough2;
 varying vec2 vUv;
 varying vec2 vUvB;
 varying vec3 vNormal;
 varying vec3 vViewPos;
+varying vec3 vWorldNormal;
+varying vec3 vWorldPos;
+
+// split-sum environment BRDF (Karis' mobile approximation)
+vec2 envBRDF(float NoV, float r) {
+  const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
+  const vec4 c1 = vec4(1.0, 0.0425, 1.04, -0.04);
+  vec4 rr = r * c0 + c1;
+  float a004 = min(rr.x * rr.x, exp2(-9.28 * NoV)) * rr.x + rr.y;
+  return vec2(-1.04, 1.04) * a004 + rr.zw;
+}
+vec3 envAt(vec3 dir, float r) {
+  float rc = clamp(r, 0.0, 1.0);
+  return textureLod(envMap, dir, envMaxLod * rc * (2.0 - rc)).rgb;
+}
+vec3 acesFilm(vec3 x) {
+  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
 
 vec2 uvSet(float s) { return s > 0.5 ? vUvB : vUv; }
 
@@ -108,7 +141,7 @@ void shade() {
   vec3 n = normalize(vNormal);
   float facing = abs(dot(n, normalize(-vViewPos)));
 
-  if (layer > 7.5) {
+  if (layer > 7.5 && layer < 8.5) {
     // UV checker: 8x8 tiles per UV unit, red tint outside 0..1 (tiling), colour ramp shows orientation
     vec2 c = floor(vUv * 8.0);
     float k = mod(c.x + c.y, 2.0);
@@ -123,7 +156,7 @@ void shade() {
   if (hasMap > 0.5) base *= texture2D(map, uvSet(mapUV));
   float opacity = base.a;
   if (hasOpacityMap > 0.5) opacity *= texture2D(opacityMap, uvSet(opacityMapUV)).r;
-  if (layer < 0.5 && opacity < cutoff) discard; // alpha test only in the full view
+  if ((layer < 0.5 || layer > 8.5) && opacity < cutoff) discard; // alpha test only in the full and lit views
 
   // layered material: stage 1 over stage 0 by its alpha x opacity mask
   float a2 = 0.0;
@@ -136,6 +169,38 @@ void shade() {
     base2 = b2.rgb;
   }
   vec3 albedo = mix(base.rgb, base2, a2);
+
+  if (layer > 8.5) {
+    // lit preview: image-based PBR (diffuse + specular from the environment), clear coat on top, ACES
+    float r1 = roughnessFactor * (hasRoughnessMap > 0.5 ? texture2D(roughnessMap, uvSet(roughnessMapUV)).r : 1.0);
+    float r2 = roughness2Factor * (hasRoughnessMap2 > 0.5 ? texture2D(roughnessMap2, uvSet(roughnessMap2UV)).r : 1.0);
+    float rough = clamp(mix(r1, r2, a2), 0.03, 1.0);
+    float m1 = metallicFactor * (hasMetallicMap > 0.5 ? texture2D(metallicMap, uvSet(metallicMapUV)).r : 1.0);
+    float m2 = metallic2Factor * (hasMetallicMap2 > 0.5 ? texture2D(metallicMap2, uvSet(metallicMap2UV)).r : 1.0);
+    float metal = clamp(mix(m1, m2, a2), 0.0, 1.0);
+    float ao = hasAoMap > 0.5 ? texture2D(aoMap, uvSet(aoMapUV)).r : 1.0;
+    vec3 N = normalize(vWorldNormal);
+    vec3 V = normalize(cameraPosition - vWorldPos);
+    if (dot(N, V) < 0.0) N = -N; // everything is double-sided
+    float NoV = max(dot(N, V), 1e-4);
+    vec3 R = reflect(-V, N);
+    vec3 F0 = mix(vec3(0.04), albedo, metal);
+    vec2 ab = envBRDF(NoV, rough);
+    vec3 col = albedo * (1.0 - metal) * envAt(N, 1.0) + envAt(R, rough) * (F0 * ab.x + ab.y);
+    col *= ao;
+    float cc = mix(clearCoat, clearCoat2, a2);
+    if (cc > 0.0) {
+      float ccr = clamp(mix(clearCoatRough, clearCoatRough2, a2), 0.03, 1.0);
+      float Fc = (0.04 + 0.96 * pow(1.0 - NoV, 5.0)) * cc;
+      col = col * (1.0 - Fc) + envAt(R, ccr) * Fc;
+    }
+    vec3 e = emissiveFactor;
+    if (hasEmissiveMap > 0.5) e *= texture2D(emissiveMap, uvSet(emissiveMapUV)).rgb;
+    col += e;
+    float outA = opaque > 0.5 ? 1.0 : opacity;
+    gl_FragColor = linearToOutputTexel(vec4(acesFilm(col * exposure), outA));
+    return;
+  }
 
   if (layer < 0.5) {
     // full view: base colour, unlit with a cheap view-angle term
@@ -277,6 +342,9 @@ export class MeshLayer {
   /** slot material -> see-through variant sharing its uniforms (textures arriving later show up in both) */
   private readonly fadeVariants = new Map<THREE.Material, THREE.ShaderMaterial>();
   private readonly cursorOverlays: THREE.Object3D[] = [];
+  /** Lit preview environment: a studio room, pre-blurred per roughness (PMREM) */
+  private env: THREE.Texture | undefined;
+  private envMaxLod = 0;
 
   constructor(
     parent: THREE.Object3D,
@@ -535,7 +603,7 @@ export class MeshLayer {
     for (const [slot, m] of this.materials) {
       m.uniforms.layer!.value = LAYER_INDEX[layer];
       // layer views are opaque inspections: no blending, so nothing depends on draw order
-      const blended = layer === 'full' && (m.userData.blended as boolean);
+      const blended = (layer === 'full' || layer === 'lit') && (m.userData.blended as boolean);
       m.transparent = blended;
       m.depthWrite = !blended || (m.userData.zWrite as boolean);
       m.needsUpdate = true;
@@ -561,6 +629,20 @@ export class MeshLayer {
     return p ? [p[0], p[1], p[2]] : undefined;
   }
 
+  /** The lit preview's environment (created on first use; the studio room three.js ships). */
+  private environment(): THREE.Texture {
+    if (!this.env) {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      const room = new RoomEnvironment();
+      this.env = pmrem.fromScene(room, 0.04).texture;
+      room.dispose();
+      pmrem.dispose();
+      const mips = (this.env as THREE.Texture & { mipmaps?: unknown[] }).mipmaps?.length ?? 0;
+      this.envMaxLod = mips > 1 ? mips - 1 : Math.log2((this.env.image as { width?: number } | undefined)?.width ?? 256);
+    }
+    return this.env;
+  }
+
   /** Base-colour uniform per slot (for tests). */
   materialColors(): Record<string, number[]> {
     const out: Record<string, number[]> = {};
@@ -575,7 +657,8 @@ export class MeshLayer {
   private requestLayer(slot: string, m: THREE.ShaderMaterial, layer: ViewLayer): void {
     const def = this.materialDefs[slot];
     if (!def) return;
-    const kinds: LayerKind[] = layer === 'full' ? FULL_VIEW_LAYERS : layer === 'uv' ? [] : [layer, ...(layer === 'opacity' ? (['baseColor'] as LayerKind[]) : [])];
+    const kinds: LayerKind[] =
+      layer === 'full' ? FULL_VIEW_LAYERS : layer === 'lit' ? LIT_VIEW_LAYERS : layer === 'uv' ? [] : [layer, ...(layer === 'opacity' ? (['baseColor'] as LayerKind[]) : [])];
     for (const kind of kinds) {
       const key = `${slot}|${kind}`;
       if (this.requested.has(key)) continue;
@@ -586,7 +669,11 @@ export class MeshLayer {
     // layered materials: the stage-1 alpha (base colour × opacity) drives every composited channel
     const l2 = def.layer2;
     if (l2 && layer !== 'uv') {
-      const kinds2: LayerKind[] = ['baseColor', 'opacity', ...(layer === 'roughness' || layer === 'metallic' ? [layer as LayerKind] : [])];
+      const kinds2: LayerKind[] = [
+        'baseColor',
+        'opacity',
+        ...(layer === 'roughness' || layer === 'metallic' ? [layer as LayerKind] : layer === 'lit' ? (['roughness', 'metallic'] as LayerKind[]) : []),
+      ];
       for (const kind of kinds2) {
         const key = `${slot}|L2|${kind}`;
         const t = LAYER2_TEX[kind];
@@ -633,6 +720,13 @@ export class MeshLayer {
       opaque: { value: blended ? 0 : 1 },
       layer: { value: LAYER_INDEX[this.layer] },
       fade: { value: 1 },
+      envMap: { value: this.environment() },
+      envMaxLod: { value: this.envMaxLod },
+      exposure: { value: 1 },
+      clearCoat: { value: def?.clearCoatFactor ?? 0 },
+      clearCoatRough: { value: def?.clearCoatRoughness ?? 0.1 },
+      clearCoat2: { value: def?.layer2?.clearCoatFactor ?? def?.clearCoatFactor ?? 0 },
+      clearCoatRough2: { value: def?.layer2?.clearCoatRoughness ?? def?.clearCoatRoughness ?? 0.1 },
     };
     for (const [kind, t] of Object.entries(LAYER_TEX) as Array<[LayerKind, { uniform: string }]>) {
       uniforms[t.uniform] = { value: null };
@@ -651,7 +745,7 @@ export class MeshLayer {
       uniforms[hasName(t.uniform)] = { value: 0 };
       uniforms[`${t.uniform}UV`] = { value: l2?.uv?.[kind] ?? 0 };
     }
-    const inLayerView = this.layer !== 'full';
+    const inLayerView = this.layer !== 'full' && this.layer !== 'lit';
     const m = new THREE.ShaderMaterial({
       vertexShader: VERT,
       fragmentShader: FRAG,

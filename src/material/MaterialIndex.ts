@@ -39,6 +39,9 @@ export interface MaterialDef {
   baseColorFactor: [number, number, number, number];
   roughnessFactor?: number;
   metallicFactor?: number;
+  /** Clear coat lacquer over stage 0 (clearCoatFactor, clearCoatRoughnessFactor). */
+  clearCoatFactor?: number;
+  clearCoatRoughness?: number;
   opacityFactor?: number;
   emissiveFactor?: [number, number, number];
   /** UV set per map of stage 0 (`<map>UseUV`, `diffuseMapUseUV` for base colour); absent = 0. */
@@ -75,6 +78,8 @@ export interface StageDef {
   baseColorFactor: [number, number, number, number];
   roughnessFactor?: number;
   metallicFactor?: number;
+  clearCoatFactor?: number;
+  clearCoatRoughness?: number;
 }
 
 export interface MaterialNamespace {
@@ -153,6 +158,8 @@ function parseStage(vfs: VirtualFS, s: Record<string, unknown>, name: string, fi
     baseColorFactor: color4(s.baseColorFactor) ?? color4(s.diffuseColor) ?? [1, 1, 1, 1],
     roughnessFactor: typeof s.roughnessFactor === 'number' ? s.roughnessFactor : undefined,
     metallicFactor: typeof s.metallicFactor === 'number' ? s.metallicFactor : undefined,
+    clearCoatFactor: typeof s.clearCoatFactor === 'number' ? s.clearCoatFactor : undefined,
+    clearCoatRoughness: typeof s.clearCoatRoughnessFactor === 'number' ? s.clearCoatRoughnessFactor : undefined,
     hasAnyMap: Object.keys(rawMaps).length > 0,
   };
 }
@@ -177,11 +184,21 @@ function parseMaterial(vfs: VirtualFS, key: string, raw: Record<string, unknown>
     rawMaps: st0.rawMaps,
     uv: st0.uv,
     layer2: st1?.hasAnyMap
-      ? { maps: st1.maps, uv: st1.uv, baseColorFactor: st1.baseColorFactor, roughnessFactor: st1.roughnessFactor, metallicFactor: st1.metallicFactor }
+      ? {
+          maps: st1.maps,
+          uv: st1.uv,
+          baseColorFactor: st1.baseColorFactor,
+          roughnessFactor: st1.roughnessFactor,
+          metallicFactor: st1.metallicFactor,
+          clearCoatFactor: st1.clearCoatFactor,
+          clearCoatRoughness: st1.clearCoatRoughness,
+        }
       : undefined,
     baseColorFactor: st0.baseColorFactor,
     roughnessFactor: st0.roughnessFactor,
     metallicFactor: st0.metallicFactor,
+    clearCoatFactor: st0.clearCoatFactor,
+    clearCoatRoughness: st0.clearCoatRoughness,
     opacityFactor: typeof s0.opacityFactor === 'number' ? s0.opacityFactor : undefined,
     emissiveFactor: emissive ? [emissive[0], emissive[1], emissive[2]] : undefined,
     alphaTest: raw.alphaTest === true,

@@ -172,6 +172,8 @@ export class SceneAssets {
       baseColorFactor: m.baseColorFactor,
       roughnessFactor: m.roughnessFactor,
       metallicFactor: m.metallicFactor,
+      clearCoatFactor: m.clearCoatFactor,
+      clearCoatRoughness: m.clearCoatRoughness,
       opacityFactor: m.opacityFactor,
       emissiveFactor: m.emissiveFactor,
       alphaTest: m.alphaTest,

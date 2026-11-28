@@ -147,5 +147,9 @@ _Last updated: 2026-11-28_
 - **Pivot: 3D cursor.** Ctrl+click a node (yours, attached, or another part's with Other wire on) or any surface (ghosted parts and triangles too) to place it; the pivot switches to it. A white cross with a red ring marks it.
 - **Twin parts:** when the focus part's name has a standalone l/r letter (`etk800_door_L` ↔ `etk800_door_R`), that part's nodes are partner candidates too. The host writes both parts as **one** edit (one Ctrl+Z), and refuses the whole move if either part can't be written.
 
+## Lit preview (2026-11-29)
+- **Layer → Lit (preview)**: image-based PBR on the same composited maps as the other views (stage 0 + skin layer on UV set 2): diffuse + specular reflections of a studio room (three.js RoomEnvironment, pre-blurred per roughness), metallic, roughness, AO, emissive, and a **clear coat** lobe per stage (`clearCoatFactor`, `clearCoatRoughnessFactor`, now read from materials.json). ACES tone mapping.
+- Not the game's lighting (no exposure, sun or game environment), and normal maps and the clear-coat map are not used yet. Unlit stays the default (user-approved exception, see CLAUDE.md).
+
 ## Next step
 Wait for the user's check of E2, triangles and E3. Then the texture editor (scope to be discussed with the user first); E4 is deferred. Then E3 (multi-select, rotate/scale a group, pivots, mirror X), triangles as a toggle with a details card, then E4 (snapping to mesh vertices/edges/faces). Later ideas are in [ideas.md](ideas.md).

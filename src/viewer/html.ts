@@ -102,6 +102,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
       <option value="opacity">Opacity</option>
       <option value="emissive">Emissive</option>
       <option value="uv">UV checker</option>
+      <option value="lit">Lit (preview)</option>
     </select>
   </label>
   <label title="Vehicle paint (applies to materials that take the .pc paint: instanceDiffuse / colour palette)">Paint <input type="color" id="paintColor" value="#cccccc"> <button id="paintReset" type="button" title="Back to the .pc paint">Reset</button></label>

@@ -210,14 +210,21 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     // the full view only needs base colour (+ opacity)
     expect(requested().has('/vehicles/fixture/paint_nm.dds')).toBe(false);
     const expectMap: Record<string, string> = { normal: 'paint_nm', roughness: 'paint_r', metallic: 'paint_m', ao: 'paint_ao', emissive: 'paint_e' };
-    for (const layer of ['baseColor', 'normal', 'roughness', 'metallic', 'ao', 'opacity', 'emissive', 'uv', 'full']) {
+    for (const layer of ['baseColor', 'normal', 'roughness', 'metallic', 'ao', 'opacity', 'emissive', 'uv', 'lit', 'full']) {
       await h.page.evaluate((l) => (window as unknown as { __beamngViewer: { setLayer(x: string): void } }).__beamngViewer.setLayer(l), layer);
       await settle();
       const s = await h.state();
       expect(s.layer).toBe(layer);
       if (expectMap[layer]) expect(requested().has(`/vehicles/fixture/${expectMap[layer]}.dds`), `${layer} map requested`).toBe(true);
       if (layer === 'roughness') expect(requested().has('/vehicles/fixture/livery_r.dds'), 'stage-1 roughness requested').toBe(true);
-      if (layer !== 'full') expect(s.materials.glass, `${layer}: no blending in layer views`).toEqual({ transparent: false, depthWrite: true });
+      if (layer !== 'full' && layer !== 'lit') expect(s.materials.glass, `${layer}: no blending in layer views`).toEqual({ transparent: false, depthWrite: true });
+      if (layer === 'lit') {
+        expect(s.materials.glass, 'lit: glass blends like the full view').toEqual({ transparent: true, depthWrite: false });
+        // the lit view needs roughness + metallic maps (stage 0 and the livery's), requested on demand
+        expect(requested().has('/vehicles/fixture/livery_r.dds')).toBe(true);
+        const alphas = await h.page.evaluate(() => (window as unknown as { __beamngViewer: { alphaGrid(n: number): number[] } }).__beamngViewer.alphaGrid(30));
+        expect(alphas.filter((a) => a !== 255).length, 'lit: framebuffer stays opaque').toBe(0);
+      }
       await h.screenshot(`fixture-layer-${layer}.png`);
     }
     // back to full: blending restored
