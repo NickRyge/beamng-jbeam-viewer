@@ -2,7 +2,7 @@
 // PowerShell:  $env:BEAMNG_GAME_PATH="D:\Steam\steamapps\common\BeamNG.drive"; npm test
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { buildVehicleCatalog } from '../../src/catalog/VehicleCatalog';
+import { addVehicleTypes, buildVehicleCatalog, DEFAULT_VEHICLE_TYPES, visibleVehicles } from '../../src/catalog/VehicleCatalog';
 import { mountSources } from '../../src/vfs/mountSources';
 import { ZipSource } from '../../src/vfs/ZipSource';
 
@@ -28,6 +28,11 @@ describe.skipIf(!GAME)('real game install', () => {
       console.log(`mounted ${r.vfs.getSources().length} zips in ${r.millis} ms, ${cat.length} vehicles`);
       expect(cat.find((v) => v.model === 'etk800')?.configs.length).toBeGreaterThan(0);
       expect(cat.some((v) => v.model === 'common')).toBe(false);
+      await addVehicleTypes(r.vfs, cat);
+      const { visible, hidden } = visibleVehicles(cat, DEFAULT_VEHICLE_TYPES, new Set());
+      console.log(`listed by default: ${visible.length}, hidden: ${hidden}`);
+      expect(visible.find((v) => v.model === 'etk800')?.type).toBe('Car');
+      expect(visible.some((v) => v.model === 'barrels')).toBe(false);
     } finally {
       r.vfs.dispose();
     }

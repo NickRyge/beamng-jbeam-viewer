@@ -9,8 +9,8 @@ _Last updated: 2026-11-27_
 | M1 | SJSON parser with source maps, part index + disk cache, Problems integration | ✅ done |
 | M2 | .pc → slot tree → variables → unify → nodes/beams wireframe, part tree, click-to-source | ✅ done |
 | M3 | Flexbodies (.cdae) + materials + textures (DDS incl. BC7), unlit | ✅ done |
-| M4 | Props, light markers + cones, per-PBR-layer views, UV checker | ✅ done (awaiting user's check) |
-| M5 | Live reload ✅, direct DAE loading ✅, paint picker ✅, Problems/vehicle-list polish | ⏭ in progress |
+| M4 | Props, light markers + cones, per-PBR-layer views, UV checker, jbeam skins | ✅ done |
+| M5 | Live reload, direct DAE loading, paint picker, Problems filters, vehicle-type filter | ✅ done (awaiting user's check) |
 
 ## What works now
 **Viewer**
@@ -73,16 +73,21 @@ _Last updated: 2026-11-27_
 ## Known gaps / notes
 - Generated wheel/tire *nodes* are not built (pressureWheels geometry), only their flexbodies.
 - `baseRotationGlobal` orientation is an assumption (no vanilla ground truth yet).
-- Light props show as markers only (no cone or direction yet).
 - Vanilla mesh `etkc_engbaycrap` (an ETK800 part) is not found in the etk800/common shapes; it is reported as an error.
 - All meshes are drawn double-sided (cheap without lighting, avoids winding issues).
 - The direction of non-trivial flexbody `rot` is assumed (DESIGN §2.7); check it on mirrored parts.
-- Paint: `instanceDiffuse` materials multiply by `.pc` paint 0. There is no paint UI yet.
-- `$>>` component redirects are unsupported. The catalog includes non-car "vehicles".
+- Paint: `instanceDiffuse` materials multiply by `.pc` paint 0 (override with the toolbar paint picker). Paint channels 2–3 are not used yet.
+- `$>>` component redirects are unsupported.
 
 ## Findings in danish_police_live
 - `vehicles/vivace/vivace_politi_skins copy.jbeam` duplicates `vivace_skin_politi_patrol` and `vivace_skin_politi_dog`. Which one the game uses is unpredictable.
 
-## Next step (M4 remainder)
-1. PBR layer view: a dropdown for full / baseColor / normal / roughness / metallic / AO / opacity / emissive / UV checker. Request each layer's textures on demand.
-2. Light direction cones, once the convention is confirmed (compare with in-game headlights).
+## M5 (2026-11-28)
+- **Live reload:** saving a `.jbeam`, `.pc`, `materials.json`, mesh or texture in the workspace (or a new game-cache `.cdae`) reloads open viewers that use it. Camera, hidden parts and selection are kept; the HUD shows "Files changed: …".
+- **Direct DAE:** loose mod `.dae` files are read directly (identical to the game's cdae on vanilla etk800 and all mod objects); the `temp/` cache is only a fallback.
+- **Paint picker:** toolbar colour overrides `.pc` paint 0 on paint-taking materials; ↺ resets.
+- **Problems tab:** Errors / Warnings / "Only my mod" filters with counts, grouped by file. Each diagnostic carries `origin` (`game` = game install, `mod` = anything else).
+- **Vehicle list:** only `info.json` Types in `beamngViewer.vehicleTypes` (default Car, Truck, Heavy Machinery) are listed; vehicles your workspace touches and vehicles without a Type are always listed. A "… N other vehicles hidden" row opens the setting. Vanilla: 41 listed, 84 hidden.
+
+## Next step
+Wait for the user's M5 check. Later ideas are in [ideas.md](ideas.md).

@@ -7,6 +7,7 @@ Start here, whether you are a human or an agent.
 | [status.md](status.md) | **What works right now and what's next.** Read first. |
 | [getting-started.md](getting-started.md) | Install, build, run, test. |
 | [code-map.md](code-map.md) | Where each piece of code lives and what it does. |
+| [ideas.md](ideas.md) | Nice-to-haves for later, roughly by value. |
 | [DESIGN.md](DESIGN.md) | The full design: the BeamNG domain primer, architecture, milestones and open questions. |
 
 ## Keeping docs current (rule)

@@ -59,17 +59,14 @@ export async function runVehicleView(
   const resolved = assets.resolveFlexbodies(flexbodies);
   const resolvedProps = assets.resolveFlexbodies(props);
   for (const [k, r] of resolvedProps.refs) resolved.refs.set(k, r);
-  sink.post({
-    type: 'vehicle/loaded',
-    version: PROTOCOL_VERSION,
-    reload,
-    data: buildVehicleMessage(loaded, {
-      meshKeys: resolved.keys,
-      propMeshKeys: resolvedProps.keys,
-      paints: pc.paints,
-      extraDiagnostics: [...prepDiags, ...resolved.diagnostics, ...resolvedProps.diagnostics],
-    }),
+  const data = buildVehicleMessage(loaded, {
+    meshKeys: resolved.keys,
+    propMeshKeys: resolvedProps.keys,
+    paints: pc.paints,
+    extraDiagnostics: [...prepDiags, ...resolved.diagnostics, ...resolvedProps.diagnostics],
   });
+  tagOrigins(ctx.vfs, data.diagnostics);
+  sink.post({ type: 'vehicle/loaded', version: PROTOCOL_VERSION, reload, data });
 
   const t0 = Date.now();
   const diags: DiagnosticMsg[] = [];
@@ -80,6 +77,7 @@ export async function runVehicleView(
   sink.post({ type: 'materials', materials });
   diags.push(...assets.materialDiagnostics(slots));
   const millis = Date.now() - t0;
+  tagOrigins(ctx.vfs, diags);
   sink.post({ type: 'meshes/done', diagnostics: diags, millis });
   sink.log(`Meshes: ${resolved.refs.size} unique for ${flexbodies.length} flexbodies + ${props.length} props, ${slots.size} material slots, ${millis} ms`);
   for (const d of [...prepDiags, ...resolved.diagnostics, ...resolvedProps.diagnostics, ...diags]) {
@@ -87,4 +85,13 @@ export async function runVehicleView(
   }
   await ctx.meshIndex.saveCache().catch(() => undefined);
   return assets;
+}
+
+/** Mark each diagnostic as coming from the game install or from a mod (for the Problems "only my mod" filter). */
+export function tagOrigins(vfs: { resolve(vpath: string): { source: { kind: string } } | undefined }, diags: DiagnosticMsg[]): void {
+  for (const d of diags) {
+    if (!d.src?.vpath) continue;
+    const kind = vfs.resolve(d.src.vpath)?.source.kind;
+    if (kind) d.origin = kind === 'game' ? 'game' : 'mod';
+  }
 }

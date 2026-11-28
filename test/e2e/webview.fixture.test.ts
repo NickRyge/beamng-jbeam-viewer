@@ -263,4 +263,30 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(close((await colors()).paint!, [0.8, 0.1, 0.1, 1])).toBe(true);
     expect(h.problems()).toEqual([]);
   }, 60_000);
+  it('Problems tab: severity and "only my mod" filters, grouped by file', async () => {
+    const loaded = MESSAGES.find((m) => m.type === 'vehicle/loaded')! as Extract<HostToWebview, { type: 'vehicle/loaded' }>;
+    const diagnostics = [
+      { severity: 'warning' as const, message: 'mod warning', origin: 'mod' as const, src: { vpath: '/vehicles/fixture/car.jbeam', line: 2, col: 0 } },
+      { severity: 'error' as const, message: 'mod error', origin: 'mod' as const, src: { vpath: '/vehicles/fixture/car.jbeam', line: 5, col: 0 } },
+      { severity: 'error' as const, message: 'game error', origin: 'game' as const, src: { vpath: '/vehicles/common/x.jbeam', line: 0, col: 0 } },
+    ];
+    await h.send({ ...loaded, data: { ...loaded.data, diagnostics } });
+    await h.page.click('#tabs button[data-tab="problems"]');
+    const rows = () => h.page.locator('#tabbody .diag').allTextContents();
+    expect(await h.page.locator('#tabbody .diag-file').count()).toBe(2);
+    expect((await rows()).length).toBe(3);
+    await h.page.locator('input[data-filter="onlyMod"]').check();
+    expect((await rows()).map((t) => t.includes('game error'))).toEqual([false, false]);
+    await h.page.locator('input[data-filter="errors"]').uncheck();
+    const left = await rows();
+    expect(left.length).toBe(1);
+    expect(left[0]).toContain('mod warning');
+    await h.page.locator('input[data-filter="warnings"]').uncheck();
+    expect(await h.page.locator('#tabbody').textContent()).toContain('No problems match');
+    // restore filters and tab for later tests
+    for (const f of ['errors', 'warnings']) await h.page.locator(`input[data-filter="${f}"]`).check();
+    await h.page.locator('input[data-filter="onlyMod"]').uncheck();
+    await h.page.click('#tabs button[data-tab="parts"]');
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
 });

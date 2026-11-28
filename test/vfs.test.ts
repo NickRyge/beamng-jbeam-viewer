@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildVehicleCatalog } from '../src/catalog/VehicleCatalog';
+import { addVehicleTypes, buildVehicleCatalog, DEFAULT_VEHICLE_TYPES, visibleVehicles } from '../src/catalog/VehicleCatalog';
 import { VirtualFS } from '../src/vfs/VirtualFS';
 import { normalizeVPath, vextname, vkey, vsegments } from '../src/vfs/vpath';
 import { MemorySource } from './helpers/MemorySource';
@@ -55,5 +55,45 @@ describe('VehicleCatalog', () => {
     expect(cat.map((v) => v.model)).toEqual(['etk800']);
     expect(cat[0]!.configs).toEqual(['/vehicles/etk800/a.pc', '/vehicles/etk800/b.pc', '/vehicles/etk800/politi.pc']);
     expect(cat[0]!.sources).toEqual(['mod', 'game']);
+  });
+});
+
+describe('vehicle types', () => {
+  it('reads info.json Type and lists cars/trucks, mod vehicles and unknown types', async () => {
+    const vfs = new VirtualFS([
+      new MemorySource('game', 'game', 0, {
+        'vehicles/car/car.jbeam': '',
+        'vehicles/car/info.json': '{"Name":"Car","Type":"Car"}',
+        'vehicles/barrels/barrels.jbeam': '',
+        'vehicles/barrels/info.json': '{"Type":"Prop"}',
+        'vehicles/trailer/t.jbeam': '',
+        'vehicles/trailer/info.json': '{"Type":"Trailer"}',
+        'vehicles/mystery/m.jbeam': '',
+      }),
+      new MemorySource('mod', 'workspace', 100, { 'vehicles/trailer/my_trailer.pc': '' }),
+    ]);
+    const cat = buildVehicleCatalog(vfs);
+    await addVehicleTypes(vfs, cat);
+    expect(Object.fromEntries(cat.map((v) => [v.model, v.type]))).toEqual({ barrels: 'Prop', car: 'Car', mystery: undefined, trailer: 'Trailer' });
+    const { visible, hidden } = visibleVehicles(cat, DEFAULT_VEHICLE_TYPES, new Set(['mod']));
+    // the trailer is listed because the workspace mod touches it; unknown types are kept
+    expect(visible.map((v) => v.model)).toEqual(['car', 'mystery', 'trailer']);
+    expect(hidden).toBe(1);
+  });
+});
+describe('diagnostic origins', () => {
+  it('tags game-install files "game" and every other source "mod"', async () => {
+    const { tagOrigins } = await import('../src/scene/runVehicleView');
+    const vfs = new VirtualFS([
+      new MemorySource('game', 'game', 0, { 'vehicles/a/a.jbeam': '' }),
+      new MemorySource('mod', 'workspace', 100, { 'vehicles/a/b.jbeam': '' }),
+    ]);
+    const d = [
+      { severity: 'error' as const, message: '', src: { vpath: '/vehicles/a/a.jbeam', line: 0, col: 0 } },
+      { severity: 'error' as const, message: '', src: { vpath: '/vehicles/a/b.jbeam', line: 0, col: 0 } },
+      { severity: 'error' as const, message: '' },
+    ];
+    tagOrigins(vfs, d);
+    expect(d.map((x) => (x as { origin?: string }).origin)).toEqual(['game', 'mod', undefined]);
   });
 });

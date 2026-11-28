@@ -50,6 +50,8 @@ export interface DiagnosticMsg {
   severity: 'error' | 'warning' | 'info';
   message: string;
   src?: SrcRef;
+  /** Where src lives: 'mod' = workspace, loose/zip mods, game cache; 'game' = game install. */
+  origin?: 'mod' | 'game';
 }
 
 /**

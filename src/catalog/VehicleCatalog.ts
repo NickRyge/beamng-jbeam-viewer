@@ -1,3 +1,5 @@
+import { parseSjson } from '../jbeam/parse/sjson';
+import { pmap } from '../util/pmap';
 import type { VirtualFS } from '../vfs/VirtualFS';
 import { vbasename, vextname, vsegments } from '../vfs/vpath';
 
@@ -9,6 +11,39 @@ export interface VehicleEntry {
   jbeamCount: number;
   /** Labels of the sources contributing files to this model (top-most first). */
   sources: string[];
+  /** info.json "Type" (Car, Truck, Prop, Trailer, …), when known. */
+  type?: string;
+}
+
+/** Vehicle types listed by default (others: props, trailers, debug … behind the vehicleTypes setting). */
+export const DEFAULT_VEHICLE_TYPES = ['Car', 'Truck', 'Heavy Machinery'];
+
+/** Read each model's info.json "Type" (in place). Unknown/missing types stay undefined. */
+export async function addVehicleTypes(vfs: VirtualFS, catalog: VehicleEntry[]): Promise<void> {
+  await pmap(catalog, 16, async (v) => {
+    const p = `/vehicles/${v.model}/info.json`;
+    if (!vfs.resolve(p)) return;
+    try {
+      const info = parseSjson((await vfs.read(p)).toString('utf8'), { spans: false }).value as Record<string, unknown> | undefined;
+      if (info && typeof info.Type === 'string') v.type = info.Type;
+    } catch {
+      /* unreadable info.json: type stays unknown */
+    }
+  });
+}
+
+/**
+ * Vehicles to list: the wanted types, anything the workspace mod touches, and vehicles of unknown type
+ * (better shown than lost). Returns the visible list and how many were hidden.
+ */
+export function visibleVehicles(
+  catalog: readonly VehicleEntry[],
+  types: readonly string[],
+  workspaceLabels: ReadonlySet<string>,
+): { visible: VehicleEntry[]; hidden: number } {
+  const wanted = new Set(types.map((t) => t.toLowerCase()));
+  const visible = catalog.filter((v) => !v.type || wanted.has(v.type.toLowerCase()) || v.sources.some((s) => workspaceLabels.has(s)));
+  return { visible, hidden: catalog.length - visible.length };
 }
 
 /** Folders under /vehicles/ that are not drivable models. */

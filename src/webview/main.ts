@@ -433,21 +433,58 @@ function renderTree(node: TreeNode, depth: number, counts: Map<string, number>, 
   }
 }
 
+const problemFilter = { errors: true, warnings: true, onlyMod: false };
+
 function renderProblems(diags: DiagnosticMsg[], out: HTMLElement): void {
-  const list = diags.filter((d) => d.severity !== 'info');
+  const all = diags.filter((d) => d.severity !== 'info');
+  const bar = el('div', 'problem-filters');
+  const toggle = (key: keyof typeof problemFilter, label: string, count: number) => {
+    const lab = el('label', '');
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = problemFilter[key];
+    cb.dataset.filter = key;
+    cb.addEventListener('change', () => {
+      problemFilter[key] = cb.checked;
+      renderSide();
+    });
+    lab.append(cb, document.createTextNode(` ${label} (${count})`));
+    bar.append(lab);
+  };
+  toggle('errors', 'Errors', all.filter((d) => d.severity === 'error').length);
+  toggle('warnings', 'Warnings', all.filter((d) => d.severity === 'warning').length);
+  toggle('onlyMod', 'Only my mod', all.filter((d) => d.origin === 'mod').length);
+  out.append(bar);
+  const list = all.filter(
+    (d) =>
+      (d.severity === 'error' ? problemFilter.errors : problemFilter.warnings) &&
+      (!problemFilter.onlyMod || d.origin === 'mod'),
+  );
   if (!list.length) {
-    out.append(el('div', 'muted', 'No problems found.'));
+    out.append(el('div', 'muted', all.length ? 'No problems match the filters.' : 'No problems found.'));
     return;
   }
+  // group by file; problems without a file go last
+  const groups = new Map<string, DiagnosticMsg[]>();
   for (const d of list) {
-    const row = el('div', 'diag');
-    row.append(el('span', `sev-${d.severity}`, d.severity === 'error' ? '✖ ' : '⚠ '));
-    row.append(document.createTextNode(d.message));
-    if (d.src) {
-      row.append(el('div', 'tag', `${d.src.vpath}:${d.src.line + 1}`));
-      row.addEventListener('click', () => send({ type: 'reveal', src: d.src! }));
+    const k = d.src?.vpath ?? '';
+    const g = groups.get(k);
+    if (g) g.push(d);
+    else groups.set(k, [d]);
+  }
+  for (const k of [...groups.keys()].sort((a, b) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b)))) {
+    const g = groups.get(k)!;
+    out.append(el('div', 'diag-file', `${k || '(no file)'} — ${g.length}`));
+    for (const d of g) {
+      const row = el('div', 'diag');
+      row.append(el('span', `sev-${d.severity}`, d.severity === 'error' ? '✖ ' : '⚠ '));
+      row.append(document.createTextNode(d.message));
+      if (d.src) {
+        row.append(el('div', 'tag', `line ${d.src.line + 1}`));
+        row.addEventListener('click', () => send({ type: 'reveal', src: d.src! }));
+      }
+      out.append(row);
     }
-    out.append(row);
   }
 }
 

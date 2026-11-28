@@ -127,6 +127,14 @@
           },
           "default": [],
           "description": "Extra mod folders or .zip files to layer on top of the game (below the workspace)."
+        },
+        "beamngViewer.vehicleTypes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": ["Car", "Truck", "Heavy Machinery"],
+          "description": "Vehicle types (info.json \"Type\") listed in the Vehicles view and Pick Vehicle. Others: Prop, Trailer, Traffic, Debug. Vehicles your workspace mod touches are always listed."
         }
       }
     }

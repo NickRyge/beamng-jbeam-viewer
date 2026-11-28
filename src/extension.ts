@@ -1,6 +1,6 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { buildVehicleCatalog, type VehicleEntry } from './catalog/VehicleCatalog';
+import { addVehicleTypes, buildVehicleCatalog, DEFAULT_VEHICLE_TYPES, visibleVehicles, type VehicleEntry } from './catalog/VehicleCatalog';
 import { VehiclesTree } from './catalog/VehiclesTree';
 import { PartIndex, type NamespaceIndex } from './jbeam/index/PartIndex';
 import { JsonFileSkimCache, MemoryCache, MemorySkimCache, type SkimCache } from './jbeam/index/SkimCache';
@@ -67,14 +67,14 @@ function getMount(): Promise<Mounted> {
       skimCache,
       meshCache,
       openShapeCache(),
-    ]).then(([r, cache, mcache, shapeCache]) => {
+    ]).then(async ([r, cache, mcache, shapeCache]) => {
       log.appendLine(`Mounted ${r.vfs.getSources().length} sources in ${r.millis} ms (game: ${r.gamePath ?? 'not found'})`);
       log.appendLine(`Shape cache: ${shapeCache ? `${shapeCache.id} (${shapeCache.fileCount} files)` : 'not found'}`);
       for (const w of r.warnings) log.appendLine(`WARN ${w}`);
       if (r.warnings.length) void vscode.window.showWarningMessage(`BeamNG Viewer: ${r.warnings[0]}`);
       const m: Mounted = {
         ...r,
-        catalog: buildVehicleCatalog(r.vfs),
+        catalog: await withTypes(r.vfs, buildVehicleCatalog(r.vfs)),
         index: new PartIndex(r.vfs, cache),
         meshIndex: new MeshIndex(r.vfs, shapeCache, mcache),
         materialIndex: new MaterialIndex(r.vfs),
@@ -84,6 +84,19 @@ function getMount(): Promise<Mounted> {
     });
   }
   return mounted;
+}
+
+async function withTypes(vfs: MountResult['vfs'], catalog: VehicleEntry[]): Promise<VehicleEntry[]> {
+  await addVehicleTypes(vfs, catalog);
+  return catalog;
+}
+
+function vehicleTypes(): string[] {
+  return vscode.workspace.getConfiguration('beamngViewer').get<string[]>('vehicleTypes') ?? DEFAULT_VEHICLE_TYPES;
+}
+
+function workspaceLabelsOf(m: Mounted): Set<string> {
+  return new Set(m.vfs.getSources().filter((s) => s.kind === 'workspace').map((s) => s.label));
 }
 
 function resetMount(): void {
@@ -257,9 +270,10 @@ async function pickVehicle(context: vscode.ExtensionContext): Promise<void> {
     { location: vscode.ProgressLocation.Window, title: 'BeamNG: loading sources…' },
     () => getMount(),
   );
+  const { visible } = visibleVehicles(m.catalog, vehicleTypes(), workspaceLabelsOf(m));
   const modelPick = await vscode.window.showQuickPick(
-    m.catalog.map((v) => ({ label: v.model, description: `${v.configs.length} configs`, detail: v.sources.join(', '), v })),
-    { placeHolder: `Pick a vehicle (${m.catalog.length} found)`, matchOnDetail: true },
+    visible.map((v) => ({ label: v.model, description: `${v.configs.length} configs`, detail: v.sources.join(', '), v })),
+    { placeHolder: `Pick a vehicle (${visible.length} listed; types: ${vehicleTypes().join(', ')})`, matchOnDetail: true },
   );
   if (!modelPick) return;
   const v = modelPick.v;
@@ -324,7 +338,7 @@ export function activate(context: vscode.ExtensionContext): { testApi: TestApi }
   tree = new VehiclesTree(async () => {
     const m = await getMount();
     const workspaceLabels = new Set(m.vfs.getSources().filter((s) => s.kind === 'workspace').map((s) => s.label));
-    return { catalog: m.catalog, workspaceLabels };
+    return { catalog: m.catalog, workspaceLabels, types: vehicleTypes() };
   });
 
   // live reload: jbeam/pc/materials/meshes/textures in the workspace, plus the game's compiled-shape cache

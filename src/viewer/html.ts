@@ -22,6 +22,8 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   #tabs button { flex: 1; background: none; border: none; color: inherit; padding: 6px; cursor: pointer; opacity: .7; font: inherit; }
   #tabs button.active { opacity: 1; border-bottom: 2px solid var(--vscode-focusBorder); }
   #tabbody { flex: 1; overflow: auto; padding: 4px 0; }
+  .problem-filters { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px 8px 6px; border-bottom: 1px solid var(--vscode-panel-border, #444); }
+  .diag-file { padding: 6px 8px 2px; font-weight: 600; opacity: .85; word-break: break-all; }
   #view { position: absolute; left: var(--side); right: 0; top: 0; bottom: 0; width: calc(100% - var(--side)); height: 100%; display: block; }
   #toolbar { position: absolute; left: calc(var(--side) + 8px); top: 8px; display: flex; gap: 6px; flex-wrap: wrap; }
   #toolbar label { background: var(--vscode-editorWidget-background); padding: 3px 6px; border-radius: 3px; cursor: pointer; user-select: none; }

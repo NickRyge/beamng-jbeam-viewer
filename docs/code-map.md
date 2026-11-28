@@ -13,8 +13,8 @@ src/
     VirtualFS.ts            Priority layering: resolve / resolveAll / list / read
     mountSources.ts         Finds the game path; mounts workspace > extraMods > game zips
   catalog/
-    VehicleCatalog.ts       Models + .pc files from file listings only (no reads)
-    VehiclesTree.ts         Sidebar "Vehicles" tree (mod vehicles first); click a config to open the viewer
+    VehicleCatalog.ts       Models + .pc files from listings; info.json Type + type filter (visibleVehicles)
+    VehiclesTree.ts         Sidebar "Vehicles" tree (mod vehicles first, hidden-count row); click a config to open the viewer
   jbeam/
     parse/sjson.ts          SJSON parser, game-accurate (see DESIGN §2.2); SpanTable = value -> source offsets
     parse/LineIndex.ts      offset -> line/col
