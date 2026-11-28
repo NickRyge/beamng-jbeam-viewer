@@ -3,7 +3,8 @@
  * their geometry, resolves materials, and loads textures on request.
  */
 import { decodeCdae, type CdaeShape } from '../mesh/cdae';
-import { extractObject } from '../mesh/geometry';
+import { extractObject, type MeshGeometry } from '../mesh/geometry';
+import { extractDaeObject, parseDae, type DaeShape } from '../mesh/dae';
 import { MeshIndex, type MeshNamespace, type ShapeFileRef } from '../mesh/MeshIndex';
 import { MaterialIndex, type MaterialNamespace } from '../material/MaterialIndex';
 import { skinCandidates, type Skin } from '../jbeam/assemble/skins';
@@ -16,12 +17,19 @@ export function meshKeyOf(ref: ShapeFileRef, object: string): string {
   return `${ref.vpath}#${object}`;
 }
 
+/** A decoded shape file of either format. */
+type LoadedShape = { format: 'cdae'; shape: CdaeShape } | { format: 'dae'; shape: DaeShape };
+
+function extractFrom(s: LoadedShape, object: string): MeshGeometry | undefined {
+  return s.format === 'cdae' ? extractObject(s.shape, object) : extractDaeObject(s.shape, object);
+}
+
 /** Small LRU of decoded shapes (etk800.cdae decodes in ~90 ms; avoid repeating it). */
 class ShapeCache {
-  private readonly map = new Map<string, Promise<CdaeShape>>();
+  private readonly map = new Map<string, Promise<LoadedShape>>();
   constructor(private readonly max = 6) {}
   /** Keyed by content fingerprint, so an edited/re-exported file is decoded again. */
-  async get(ref: ShapeFileRef): Promise<CdaeShape> {
+  async get(ref: ShapeFileRef): Promise<LoadedShape> {
     const key = `${ref.source.id}|${ref.vpath}|${await ref.source.fingerprint(ref.vpath)}`;
     let p = this.map.get(key);
     if (p) {
@@ -29,7 +37,7 @@ class ShapeCache {
       this.map.set(key, p);
       return p;
     }
-    p = ref.source.read(ref.vpath).then((b) => decodeCdae(b));
+    p = ref.source.read(ref.vpath).then((b): LoadedShape => (ref.format === 'dae' ? { format: 'dae', shape: parseDae(b.toString('utf8')) } : { format: 'cdae', shape: decodeCdae(b) }));
     this.map.set(key, p);
     p.catch(() => this.map.delete(key));
     while (this.map.size > this.max) this.map.delete(this.map.keys().next().value!);
@@ -104,7 +112,7 @@ export class SceneAssets {
     }
     const materials = new Set<string>();
     for (const items of byFile.values()) {
-      let shape: CdaeShape;
+      let shape: LoadedShape;
       try {
         shape = await shapeCache.get(items[0]!.ref);
       } catch (e) {
@@ -112,7 +120,7 @@ export class SceneAssets {
         continue;
       }
       for (const it of items) {
-        const g = extractObject(shape, it.object);
+        const g = extractFrom(shape, it.object);
         if (!g) {
           diags.push({ severity: 'warning', message: `Mesh "${it.object}" has no visible geometry in ${it.ref.vpath}` });
           continue;

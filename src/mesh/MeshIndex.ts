@@ -17,13 +17,17 @@ import type { IFileSource } from '../vfs/types';
 import type { VirtualFS } from '../vfs/VirtualFS';
 import { vkey } from '../vfs/vpath';
 import { readCdaeHeader } from './cdae';
+import { daeObjectNames, parseDae } from './dae';
 
 export interface ShapeFileRef {
-  /** VPath of the .cdae actually read. */
+  /** VPath of the shape file actually read. */
   vpath: string;
   source: IFileSource;
+  format: 'cdae' | 'dae';
   /** The .dae this came from, when the .cdae is the game's compiled cache. */
   daeVpath?: string;
+  /** For a .dae: the game's compiled cache to use if the .dae can't be read. */
+  fallback?: ShapeFileRef;
 }
 
 export interface MeshIndexDiagnostic {
@@ -104,45 +108,35 @@ export class MeshIndex {
     const cdaes = new Set(all.filter((f) => /\.cdae$/i.test(f.vpath)).map((f) => vkey(f.vpath)));
     const refs: ShapeFileRef[] = [];
     for (const f of all) {
-      if (/\.cdae$/i.test(f.vpath)) refs.push({ vpath: f.vpath, source: f.source });
+      if (/\.cdae$/i.test(f.vpath)) refs.push({ vpath: f.vpath, source: f.source, format: 'cdae' });
       else if (/\.dae$/i.test(f.vpath)) {
         const cdaePath = f.vpath.replace(/\.dae$/i, '.cdae');
-        if (cdaes.has(vkey(cdaePath))) continue;
+        if (cdaes.has(vkey(cdaePath))) continue; // vanilla ships both; the cdae is faster
+        // mod meshes: read the .dae directly (always current); the game's compiled cache is the fallback
         const cached = this.shapeCache?.has(cdaePath) ? this.shapeCache : undefined;
-        if (!cached) {
-          out.diagnostics.push({
-            severity: 'warning',
-            message: `No compiled .cdae for ${f.vpath}. Spawn the vehicle in game once (or wait for DAE support in M5).`,
-            vpath: f.vpath,
-          });
-          continue;
-        }
-        if (f.source instanceof LooseDirSource) {
-          const [daeTime, cacheTime] = await Promise.all([f.source.mtime(f.vpath), cached.mtime(cdaePath)]);
-          if (daeTime !== undefined && cacheTime !== undefined && cacheTime < daeTime) {
-            out.diagnostics.push({
-              severity: 'warning',
-              message: `The game's compiled cache of ${f.vpath} is older than the .dae; showing the old version. Re-spawn in game to refresh.`,
-              vpath: f.vpath,
-            });
-          }
-        }
-        refs.push({ vpath: cdaePath, source: cached, daeVpath: f.vpath });
+        refs.push({ vpath: f.vpath, source: f.source, format: 'dae', fallback: cached ? { vpath: cdaePath, source: cached, format: 'cdae', daeVpath: f.vpath } : undefined });
       }
     }
     refs.sort((a, b) => a.vpath.localeCompare(b.vpath));
     out.files = refs.length;
 
-    const names = await pmap(refs, 16, async (ref) => {
+    const names = await pmap(refs, 16, async (ref, i) => {
       try {
-        const key = `${vkey(ref.vpath)}|${ref.source.id}|${await ref.source.fingerprint(ref.vpath)}`;
-        let n = this.cache.get(key);
-        if (!n) {
-          n = await readHeaderNames(ref.source, ref.vpath);
-          this.cache.set(key, n);
-        }
-        return n;
+        return await this.objectNames(ref);
       } catch (e) {
+        if (ref.fallback) {
+          out.diagnostics.push({
+            severity: 'warning',
+            message: `Could not read ${ref.vpath} (${String(e)}); using the game's compiled cache, which may be out of date.`,
+            vpath: ref.vpath,
+          });
+          refs[i] = ref.fallback;
+          try {
+            return await this.objectNames(ref.fallback);
+          } catch {
+            /* fall through */
+          }
+        }
         out.diagnostics.push({ severity: 'error', message: `Could not read ${ref.vpath}: ${String(e)}`, vpath: ref.vpath });
         return [];
       }
@@ -155,4 +149,14 @@ export class MeshIndex {
     out.millis = Date.now() - t0;
     return out;
   }
-}
+
+  /** Object names of a shape file, cached by content fingerprint. */
+  private async objectNames(ref: ShapeFileRef): Promise<string[]> {
+    const key = `${vkey(ref.vpath)}|${ref.source.id}|${await ref.source.fingerprint(ref.vpath)}`;
+    let n = this.cache.get(key);
+    if (!n) {
+      n = ref.format === 'dae' ? daeObjectNames(parseDae((await ref.source.read(ref.vpath)).toString('utf8'))) : await readHeaderNames(ref.source, ref.vpath);
+      this.cache.set(key, n);
+    }
+    return n;
+  }}

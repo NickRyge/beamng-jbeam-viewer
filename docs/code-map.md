@@ -36,6 +36,7 @@ src/
     util/jtable.ts          Lua-table helpers (deepcopy keeping SRC, isDict, tableMerge, sign)
   config/PcFile.ts          .pc parsing (format, parts, partsTree, vars, paints, mainPartName)
   mesh/cdae.ts              .cdae decoder (header-only read + full zstd/msgpack body); see docs/cdae.md
+  mesh/dae.ts               Collada reader (tiny XML DOM, node matrices, triangles/polylist/polygons, 2 UV sets)
   mesh/geometry.ts          Object -> triangles (best LOD, strips/fans, node transform chain, material groups)
   mesh/MeshIndex.ts         Object name -> shape file per namespace; uses the game's temp/ cdae cache for mod .dae
   material/MaterialIndex.ts *.materials.json by mapTo/name; v1.5 + legacy keys; .png->.dds texture resolution

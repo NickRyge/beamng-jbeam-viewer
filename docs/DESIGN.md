@@ -154,6 +154,7 @@ Non-goals for now:
 - `.cdae` is **MessagePack**. Its header map holds `info` (a "this is a binary file" note pointing at https://go.beamng.com/shapeMessagepackFileformat), `compression`, `bodysize` and **`objectNames`** (a list of mesh object names) [verified from bytes]. `objectNames` lets us build the mesh index without decoding the geometry.
 - BeamNG is moving away from DAE: Blender has dropped official Collada support. **Design for cdae first. Treat DAE as legacy, used for mod-authored meshes.** Keep `IMeshLoader` pluggable for later formats (glTF/other) [assumed future].
 - Mesh lookup: object name → file, across `vehicleDir` then common (same order as parts).
+- **DAE reader [verified] (`src/mesh/dae.ts`):** object = node name; material = `library_materials` name; world matrix from the node chain; `Y_UP` converted; **V flipped** (`v' = 1 − v`) to match the cdae. Matches the compiled cdae (triangle counts, positions < 2e-5 m, UVs < 1e-7) on vanilla etk800 and all 69 police-mod objects (`test/integration/dae.test.ts`). Used for loose `.dae` files without a `.cdae` beside them (mods); vanilla keeps the faster cdae.
 
 **As built (M3) [verified]:**
 - The format is summarised in `docs/cdae.md`.
