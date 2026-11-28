@@ -41,6 +41,7 @@ src/
   material/MaterialIndex.ts *.materials.json by mapTo/name; v1.5 + legacy keys; .png->.dds texture resolution
   texture/dds.ts            DDS parser (BC1-5, BC7, RGBA), size cap by dropping top mips
   scene/SceneAssets.ts      Per-view assets: resolve flexbody meshes, stream geometry, glowMap-aware materials, textures
+  scene/reload.ts           Live reload planning (pure): classify changes, invalidations, affected viewers, debouncer
   scene/runVehicleView.ts   Host pipeline for one view (no vscode import): load -> post all messages; used by
                             the extension and the e2e tests
   scene/buildWireframe.ts   LoadedVehicle -> compact WireframeMsg + flexbody instances + TreeNode for the webview

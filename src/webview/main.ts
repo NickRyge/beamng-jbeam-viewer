@@ -67,6 +67,8 @@ const grid = new THREE.GridHelper(10, 20, 0x555555, 0x333333);
 scene.add(grid);
 const meshes = new MeshLayer(vehicleRoot, renderer, send);
 let meshStatus = '';
+/** HUD note after a live reload */
+let reloadNote = '';
 
 function resize(): void {
   const w = canvas.clientWidth;
@@ -478,6 +480,7 @@ function renderHud(): void {
     const t = data.timings;
     lines.push(`load: ${Object.entries(t).map(([k, v]) => `${k} ${v}ms`).join(', ')}`);
   } else lines.push('resolving…');
+  if (reloadNote) lines.push(reloadNote);
   const legend = LAYER_LEGEND[meshes.getLayer()];
   if (legend) lines.push(legend);
   if (errors.length) lines.unshift(`⚠ ${errors.length} viewer error(s), see Output → BeamNG Viewer: ${errors[errors.length - 1]!.split('\n')[0]}`);
@@ -508,6 +511,10 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
     treeRows: document.querySelectorAll('#tabbody .row').length,
     materials: meshes.materialFlags(),
     layer: meshes.getLayer(),
+    camera: camera.position.toArray(),
+    hidden: [...hidden],
+    selectedPart,
+    reloadNote,
   }),
   /** Switch the PBR layer view like the dropdown does. */
   setLayer: (l: ViewLayer): void => {
@@ -552,18 +559,29 @@ function handleMessage(m: HostToWebview): void {
       summary = m.vehicle;
       renderHud();
       break;
-    case 'vehicle/loaded':
+    case 'vehicle/loaded': {
+      const keepView = !!m.reload && !!data;
       data = m.data;
       meshStatus = '';
+      reloadNote = m.reload ? `reloaded after changes to ${m.reload.changed.slice(0, 3).join(', ')}${m.reload.changed.length > 3 ? ' …' : ''}` : '';
+      if (!keepView) {
+        hidden.clear();
+        selectedPart = undefined;
+      }
       meshes.setVehicle(data);
       partColors.length = 0;
       for (let i = 0; i < (data.wireframe?.partPaths.length ?? 0); i++) partColors.push(partColor(i));
       vehicleRoot.updateMatrixWorld(true);
       rebuildGeometry();
-      fitCamera();
+      if (keepView) {
+        // drop selections/hidden slots that no longer exist
+        if (selectedPart && !data.wireframe?.partPaths.includes(selectedPart) && !data.flexbodies.some((f) => f.partPath === selectedPart)) selectedPart = undefined;
+        meshes.setSelected(selectedPart);
+      } else fitCamera();
       renderSide();
       renderHud();
       break;
+    }
     case 'vehicle/error':
       hud.textContent = `Error: ${m.message}`;
       tabbody.replaceChildren(el('div', 'muted', m.message));

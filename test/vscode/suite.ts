@@ -45,6 +45,24 @@ export async function run(): Promise<void> {
       api.closeViewers();
       api.logLines.length = 0;
     }
+    // live reload: edit a scratch .pc (in a second workspace folder) while its viewer is open
+    const reloadPc = process.env.BEAMNG_TEST_RELOAD_PC;
+    if (reloadPc) {
+      await api.openViewer('etk800', '/vehicles/etk800/reload_test.pc');
+      await waitFor(() => api.panels().length > 0 && api.panels().every((p) => p.ready), 60_000, 'reload viewer ready');
+      await waitFor(() => api.logLines.some((l) => l.startsWith('Meshes:')), 60_000, 'reload viewer meshes');
+      api.logLines.length = 0;
+      fs.writeFileSync(reloadPc, JSON.stringify({ format: 2, model: 'etk800', mainPartName: 'etk800', parts: { etk800_body: 'etk800_body_sedan' } }, null, 2));
+      await waitFor(() => api.logLines.some((l) => l.startsWith('Files changed: reload_test.pc')), 30_000, 'file change noticed');
+      await waitFor(() => api.logLines.some((l) => l.startsWith('Loaded etk800 /vehicles/etk800/reload_test.pc')), 60_000, 'vehicle reloaded');
+      await waitFor(() => api.logLines.some((l) => l.startsWith('Meshes:')), 60_000, 'meshes re-posted');
+      await sleep(3000);
+      const errors = api.panels().flatMap((p) => p.webviewErrors);
+      if (errors.length) throw new Error(`Webview errors after live reload:\n${errors.join('\n')}`);
+      if (api.logLines.some((l) => l.startsWith('ERROR'))) throw new Error(`Host errors after live reload:\n${api.logLines.filter((l) => l.startsWith('ERROR')).join('\n')}`);
+      step('live reload of an edited .pc');
+      api.closeViewers();
+    }
     result.ok = true;
   } catch (e) {
     result.ok = false;

@@ -33,6 +33,8 @@ export async function runVehicleView(
   sink: ViewSink,
   /** Pass one in when texture requests must be answered while this is still running. */
   assets = new SceneAssets(ctx.vfs, ctx.meshIndex, ctx.materialIndex),
+  /** Set for a live reload (the webview keeps its view state). */
+  reload?: { changed: string[] },
 ): Promise<SceneAssets> {
   let pc: VehicleConfig = {};
   if (config) {
@@ -60,6 +62,7 @@ export async function runVehicleView(
   sink.post({
     type: 'vehicle/loaded',
     version: PROTOCOL_VERSION,
+    reload,
     data: buildVehicleMessage(loaded, {
       meshKeys: resolved.keys,
       propMeshKeys: resolvedProps.keys,

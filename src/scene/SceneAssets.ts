@@ -20,8 +20,9 @@ export function meshKeyOf(ref: ShapeFileRef, object: string): string {
 class ShapeCache {
   private readonly map = new Map<string, Promise<CdaeShape>>();
   constructor(private readonly max = 6) {}
-  get(ref: ShapeFileRef): Promise<CdaeShape> {
-    const key = `${ref.source.id}|${ref.vpath}`;
+  /** Keyed by content fingerprint, so an edited/re-exported file is decoded again. */
+  async get(ref: ShapeFileRef): Promise<CdaeShape> {
+    const key = `${ref.source.id}|${ref.vpath}|${await ref.source.fingerprint(ref.vpath)}`;
     let p = this.map.get(key);
     if (p) {
       this.map.delete(key);

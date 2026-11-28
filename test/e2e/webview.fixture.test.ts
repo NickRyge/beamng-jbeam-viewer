@@ -217,4 +217,31 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect((await h.state()).materials.glass).toEqual({ transparent: true, depthWrite: false });
     expect(h.problems()).toEqual([]);
   }, 60_000);
+  it('live reload keeps camera, hidden slots and selection; a fresh load resets them', async () => {
+    const api = () => h.page.evaluate(() => (window as unknown as { __beamngViewer: { state(): unknown } }).__beamngViewer.state()) as Promise<Record<string, unknown>>;
+    await h.page.evaluate(() => (window as unknown as { __beamngViewer: { focus(a: unknown, b: unknown, c: unknown): void } }).__beamngViewer.focus([0, 0, 0], [1, 1, 1], 3));
+    // ensure the wheel slot is hidden (an earlier test may already have toggled it)
+    const wheelBox = h.page.locator('#tabbody .row input[type=checkbox]').nth(1);
+    if (await wheelBox.isChecked()) await wheelBox.click();
+    await h.page.click('#tabbody .row .part >> nth=0'); // select the root part
+    const before = await api();
+    expect(before.hidden).toEqual(['/car_wheel/']);
+    const loaded = MESSAGES.find((m) => m.type === 'vehicle/loaded')!;
+    await h.send({ ...loaded, reload: { changed: ['car.jbeam'] } } as typeof loaded);
+    await h.nextFrames(2);
+    const after = await api();
+    // unchanged up to orbit-damping drift (a re-fit would move the camera by metres)
+    const [a, b] = [after.camera as number[], before.camera as number[]];
+    expect(Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!)).toBeLessThan(0.05);
+    expect(after.hidden).toEqual(['/car_wheel/']);
+    expect(after.selectedPart).toBe(before.selectedPart);
+    expect(String(after.reloadNote)).toContain('car.jbeam');
+    // a non-reload load (new vehicle) resets the view state
+    await h.send(loaded);
+    await h.nextFrames(2);
+    const fresh = await api();
+    expect(fresh.hidden).toEqual([]);
+    expect(fresh.selectedPart).toBeUndefined();
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
 });

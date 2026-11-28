@@ -18,6 +18,7 @@ import { MeshIndex, MESH_CACHE_VERSION } from './mesh/MeshIndex';
 import { MaterialIndex } from './material/MaterialIndex';
 import { SceneAssets } from './scene/SceneAssets';
 import { runVehicleView } from './scene/runVehicleView';
+import { affectsView, Debouncer, planReload, type ChangeType, type FileChange } from './scene/reload';
 import type { DiagnosticMsg, MaterialMsg } from './protocol/messages';
 import { openPanels, ViewerPanel } from './viewer/ViewerPanel';
 
@@ -135,6 +136,54 @@ async function indexWorkspaceNamespaces(m: Mounted): Promise<void> {
   }
 }
 
+/** One open viewer: what it shows and the assets serving its texture requests. */
+interface ViewSession {
+  panel: ViewerPanel;
+  model: string;
+  config?: string;
+  assets?: SceneAssets;
+  /** serialises loads/reloads of this viewer */
+  queue: Promise<void>;
+}
+const sessions = new Set<ViewSession>();
+
+/** (Re)load a session against a mount. `reload` keeps the webview's camera/visibility/selection/layer. */
+function loadSession(s: ViewSession, m: Mounted, reload?: { changed: string[] }): Promise<void> {
+  s.queue = s.queue.then(async () => {
+    if (s.panel.disposed) return;
+    const v = m.catalog.find((c) => c.model.toLowerCase() === s.model.toLowerCase());
+    if (!v) {
+      s.panel.error(`Vehicle "${s.model}" is no longer in any loaded source.`);
+      return;
+    }
+    const assets = new SceneAssets(m.vfs, m.meshIndex, m.materialIndex);
+    s.assets = assets;
+    try {
+      await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Window, title: `BeamNG: ${reload ? 'reloading' : 'loading'} ${v.model}…` },
+        async () => {
+          const index = await indexNamespaces(m, [v.model, 'common']);
+          if (!reload) {
+            s.panel.show({
+              model: v.model,
+              config: s.config,
+              configCount: v.configs.length,
+              jbeamCount: v.jbeamCount,
+              sources: v.sources,
+              index: index.map(summarize),
+            });
+          }
+          await runVehicleView(m, v.model, s.config, { post: (msg) => s.panel.post(msg), log: (line) => log.appendLine(line) }, assets, reload);
+        },
+      );
+    } catch (e) {
+      log.appendLine(`ERROR loading ${v.model}: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
+      s.panel.error(e instanceof Error ? e.message : String(e));
+    }
+  });
+  return s.queue;
+}
+
 /** Open a viewer panel for `model`, using parts config `config` (VPath) or slot defaults. */
 async function openViewer(context: vscode.ExtensionContext, model: string, config?: string): Promise<void> {
   const m = await getMount();
@@ -144,40 +193,65 @@ async function openViewer(context: vscode.ExtensionContext, model: string, confi
     return;
   }
   log.appendLine(`Open ${v.model} ${config ?? '(slot defaults)'}`);
-  const assets = new SceneAssets(m.vfs, m.meshIndex, m.materialIndex);
-  const panel = new ViewerPanel(context.extensionUri, log, v.model, {
+  const session: ViewSession = { model: v.model, config, queue: Promise.resolve() } as ViewSession;
+  session.panel = new ViewerPanel(context.extensionUri, log, v.model, {
     onReveal: (src) => {
-      revealSrc(m.vfs, src).catch((e) => log.appendLine(`ERROR reveal: ${String(e)}`));
+      void getMount().then((mm) => revealSrc(mm.vfs, src).catch((e) => log.appendLine(`ERROR reveal: ${String(e)}`)));
     },
     onTextureRequest: (vpath) => {
+      const assets = session.assets;
+      if (!assets) return;
       void assets.texture(vpath).then((texture) => {
         if (texture.kind === 'error') log.appendLine(`WARN texture ${vpath}: ${texture.message}`);
-        panel.post({ type: 'texture/data', texture });
+        session.panel.post({ type: 'texture/data', texture });
       });
     },
   });
-  try {
-    await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Window, title: `BeamNG: loading ${v.model}…` },
-      async () => {
-        const index = await indexNamespaces(m, [v.model, 'common']);
-        panel.show({
-          model: v.model,
-          config,
-          configCount: v.configs.length,
-          jbeamCount: v.jbeamCount,
-          sources: v.sources,
-          index: index.map(summarize),
-        });
-        await runVehicleView(m, v.model, config, { post: (msg) => panel.post(msg), log: (line) => log.appendLine(line) }, assets);
-      },
-    );
-  } catch (e) {
-    log.appendLine(`ERROR loading ${v.model}: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
-    panel.error(e instanceof Error ? e.message : String(e));
-  }
+  sessions.add(session);
+  session.panel.onDidDispose(() => sessions.delete(session));
+  await loadSession(session, m);
 }
 
+/** Map a file on disk to its VPath (workspace / extra mods / the game's compiled-shape cache). */
+function toVPath(fsPath: string): string | undefined {
+  const roots = [
+    ...(vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath),
+    ...(vscode.workspace.getConfiguration('beamngViewer').get<string[]>('extraMods') ?? []).filter((p) => !p.toLowerCase().endsWith('.zip')),
+    path.join(userFolder(), 'temp'),
+  ];
+  for (const root of roots) {
+    const rel = path.relative(root, fsPath);
+    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+      const vpath = normalizeVPath(rel);
+      if (/^\/vehicles\//i.test(vpath)) return vpath;
+    }
+  }
+  return undefined;
+}
+
+/** Apply a batch of file changes: invalidate caches, refresh Problems, live-reload affected viewers. */
+async function applyChanges(changes: FileChange[]): Promise<void> {
+  const plan = planReload(changes);
+  const relevant = plan.content.size + plan.configs.size > 0;
+  if (!relevant) return;
+  const names = [...new Set(changes.map((c) => c.vpath.slice(c.vpath.lastIndexOf('/') + 1)))];
+  log.appendLine(`Files changed: ${names.join(', ')}${plan.remount ? ' (file set changed: remounting)' : ''}`);
+  let m: Mounted;
+  if (plan.remount) {
+    resetMount();
+    m = await getMount();
+  } else {
+    if (!mounted) return;
+    m = await mounted;
+    for (const ns of plan.parts) m.index.invalidate(ns);
+    for (const ns of plan.materials) m.materialIndex.invalidate(ns);
+    for (const ns of plan.meshes) m.meshIndex.invalidate(ns);
+    if (plan.parts.size) await indexNamespaces(m, [...plan.parts]);
+  }
+  for (const s of sessions) {
+    if (affectsView(plan, s)) void loadSession(s, m, { changed: names });
+  }
+}
 async function pickVehicle(context: vscode.ExtensionContext): Promise<void> {
   const m = await vscode.window.withProgress(
     { location: vscode.ProgressLocation.Window, title: 'BeamNG: loading sources…' },
@@ -220,22 +294,6 @@ async function showSources(): Promise<void> {
   log.show(true);
 }
 
-/** A jbeam on disk changed: re-index its namespace (content changes are picked up via fingerprints). */
-async function onJbeamChanged(uri: vscode.Uri): Promise<void> {
-  if (!mounted) return;
-  const m = await mounted;
-  for (const s of m.vfs.getSources()) {
-    if (!(s instanceof LooseDirSource)) continue;
-    const rel = path.relative(s.id, uri.fsPath);
-    if (rel.startsWith('..') || path.isAbsolute(rel)) continue;
-    const vpath = normalizeVPath(rel);
-    if (!s.has(vpath) || !/^\/vehicles\/[^/]+\//i.test(vpath)) continue;
-    m.index.invalidate(vpath);
-    await indexNamespaces(m, [vpath]);
-    return;
-  }
-}
-
 /** Exported from activate() for the VS Code integration tests (test/vscode). */
 export interface TestApi {
   logLines: string[];
@@ -269,15 +327,25 @@ export function activate(context: vscode.ExtensionContext): { testApi: TestApi }
     return { catalog: m.catalog, workspaceLabels };
   });
 
-  const watcher = vscode.workspace.createFileSystemWatcher('**/*.jbeam');
+  // live reload: jbeam/pc/materials/meshes/textures in the workspace, plus the game's compiled-shape cache
+  const changes = new Debouncer<FileChange>(400, (batch) => {
+    applyChanges(batch).catch((e) => log.appendLine(`ERROR applying file changes: ${String(e)}`));
+  });
+  const onFile = (type: ChangeType) => (uri: vscode.Uri) => {
+    const vpath = toVPath(uri.fsPath);
+    if (vpath) changes.push({ vpath, type });
+  };
+  const watchers = [
+    vscode.workspace.createFileSystemWatcher('**/*.{jbeam,pc,json,dae,cdae,dds,png,jpg,jpeg}'),
+    vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(path.join(userFolder(), 'temp', 'vehicles')), '**/*.cdae')),
+  ];
+  for (const w of watchers) {
+    context.subscriptions.push(w, w.onDidChange(onFile('change')), w.onDidCreate(onFile('create')), w.onDidDelete(onFile('delete')));
+  }
   context.subscriptions.push(
     channel,
     problems,
-    watcher,
-    watcher.onDidChange((u) => void onJbeamChanged(u)),
-    // file set changed: listings are stale, remount
-    watcher.onDidCreate(() => resetMount()),
-    watcher.onDidDelete(() => resetMount()),
+    { dispose: () => changes.dispose() },
     vscode.window.registerTreeDataProvider('beamngViewer.vehicles', tree),
     vscode.workspace.registerTextDocumentContentProvider(
       VFS_SCHEME,

@@ -30,15 +30,22 @@ await esbuild.build({
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'beamng-viewer-vscode-'));
 const resultFile = path.join(tmp, 'result.json');
+// a scratch mod for the live-reload test (never touch the user's files)
+const scratch = path.join(tmp, 'scratch_mod');
+const reloadPc = path.join(scratch, 'vehicles', 'etk800', 'reload_test.pc');
+fs.mkdirSync(path.dirname(reloadPc), { recursive: true });
+fs.writeFileSync(reloadPc, JSON.stringify({ format: 2, model: 'etk800', mainPartName: 'etk800', parts: {} }, null, 2));
+const workspaceFile = path.join(tmp, 'test.code-workspace');
+fs.writeFileSync(workspaceFile, JSON.stringify({ folders: [{ path: modPath }, { path: scratch }] }, null, 2));
 let code = 1;
 try {
   code = await runTests({
     ...(codeExe ? { vscodeExecutablePath: codeExe } : { version: 'stable' }),
     extensionDevelopmentPath: root,
     extensionTestsPath: path.join(root, 'dist-test/suite.js'),
-    extensionTestsEnv: { BEAMNG_TEST_RESULT: resultFile, BEAMNG_TEST_CONFIG: process.env.BEAMNG_TEST_CONFIG ?? '' },
+    extensionTestsEnv: { BEAMNG_TEST_RESULT: resultFile, BEAMNG_TEST_CONFIG: process.env.BEAMNG_TEST_CONFIG ?? '', BEAMNG_TEST_RELOAD_PC: reloadPc },
     launchArgs: [
-      modPath,
+      workspaceFile,
       '--disable-extensions',
       `--user-data-dir=${path.join(tmp, 'user')}`,
       '--skip-welcome',

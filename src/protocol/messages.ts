@@ -180,7 +180,8 @@ export type TextureMsg =
 
 export type HostToWebview =
   | { type: 'vehicle/show'; version: number; vehicle: VehicleSummary }
-  | { type: 'vehicle/loaded'; version: number; data: VehicleLoadedMsg }
+  /** reload: a live reload after file changes; the webview keeps camera, visibility, selection and layer. */
+  | { type: 'vehicle/loaded'; version: number; data: VehicleLoadedMsg; reload?: { changed: string[] } }
   | { type: 'vehicle/error'; version: number; message: string }
   | { type: 'mesh/data'; mesh: MeshDataMsg }
   | { type: 'materials'; materials: Record<string, MaterialMsg | null> }
