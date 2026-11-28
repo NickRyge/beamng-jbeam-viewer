@@ -61,13 +61,15 @@ The list is printed in the HUD: `Attached to (8 nodes, by beams/props): etk800_b
 - **Mirror X** (on by default): a node's mirror partner (same name with l/r swapped, or the node at (−x, y, z) within 1 mm) moves mirrored.
 - **Snap:** grid step (default 1 cm), to mesh vertex, edge midpoint, face centre, or another node. Hold Ctrl to toggle.
 - The drag previews in the webview only; nothing is written until release.
+- **[built E2]** Translate only so far (W). Snap applies to the final position (edit bar: off/1 mm/5 mm/1 cm/5 cm, default 1 mm). Nodes take precedence over the gizmo's arrows when pressing. Multi-select, rotate/scale, pivots and mirror are E3.
 
 ## 5. Write-back
-- On release, the webview sends the new **final** positions. The host:
+- **[built E2, changed]** On release, the webview sends the drag **delta** (final space), not the absolute position: the host applies it to the numbers in the current text, so a drag made before the last live update arrived is still right. The host:
   1. Inverts the part's slot transform chain (`nodeOffset` with X mirroring, `nodeMove`, `nodeRotate`) to get the **written** coordinates.
   2. Replaces only the three number spans of each node row (source spans from the SJSON parser), keeping formatting and comments. Rounds to 4 decimals unless the file uses another precision.
   3. Applies the edit to the **open document buffer** as one `WorkspaceEdit`, so Ctrl+Z in the text editor undoes a drag.
 - The viewer re-resolves from the unsaved buffer (a VFS overlay of dirty open documents), so it doesn't wait for a save. Saving behaves as today.
+- **[built E2]** Inversion is numeric: Newton steps on the real forward transform (`nodePosition`), so every op combination works; it refuses when the target needs a node to cross x = 0 while its offset mirrors. Code: `src/edit/nodeEdit.ts`.
 - **Refused edits** (HUD explains, nodes show a 🔒):
   - The file is inside a game zip (read-only).
   - A coordinate is a `$variable` or an `"$=expression"`.
@@ -75,7 +77,8 @@ The list is printed in the HUD: `Attached to (8 nodes, by beams/props): etk800_b
 
 ## 6. Messages (new)
 Host → webview (**[built]** as `EditFocusMsg` in `src/protocol/messages.ts`; `candidates` and `locked` come later):
-- `edit/focus` `{ focus: { partName, partPaths, rows, cursor, attachments, attachBeams, meshGroups } | null, note?, pinned }`
+- `edit/focus` `{ focus: { partName, partPaths, rows, cursor, attachments, attachBeams, meshGroups, locked } | null, note?, pinned }`
+- **[built E2]** `edit/result` `{ ok, nodes, message? }`; webview → host `edit/moveNodes` `{ moves: [{ node, delta }] }`
 - `edit/result` `{ ok, message?, changed: NodeId[] }`
 
 Webview → host:

@@ -33,6 +33,7 @@ export class ViewerPanel {
       onEditMode?: (on: boolean, partPath?: string) => void;
       onFocusPart?: (partPath: string) => void;
       onInspectBeam?: (index: number) => void;
+      onMoveNodes?: (moves: Array<{ node: number; delta: [number, number, number] }>) => void;
       onEditPin?: (pinned: boolean) => void;
     },
   ) {
@@ -100,6 +101,9 @@ export class ViewerPanel {
         break;
       case 'inspect/beam':
         this.handlers.onInspectBeam?.(m.index);
+        break;
+      case 'edit/moveNodes':
+        this.handlers.onMoveNodes?.(m.moves);
         break;
       case 'edit/pin':
         this.handlers.onEditPin?.(m.pinned);

@@ -205,6 +205,8 @@ export interface EditFocusMsg {
   attachBeams: number[];
   /** Node groups the focus part's flexbodies bind to (a node only in these is "mesh-bound", drawn quietly). */
   meshGroups: string[];
+  /** Focus nodes the gizmo can't move, and why (read-only file, $variables, row not in the part text). */
+  locked: Array<{ node: number; reason: string }>;
 }
 
 /** A beam's properties after scope modifiers and vehicle options (what the game's loader sees). */
@@ -231,6 +233,8 @@ export type HostToWebview =
   | { type: 'vehicle/update'; version: number; data: VehicleLoadedMsg; changed: string[]; millis: number }
   /** A short status for the HUD (e.g. a syntax error while typing); empty clears it. */
   | { type: 'vehicle/note'; text: string }
+  /** Answer to edit/moveNodes. ok: the text was changed (a vehicle/update follows); else message says why. */
+  | { type: 'edit/result'; ok: boolean; nodes: number[]; message?: string }
   | { type: 'mesh/data'; mesh: MeshDataMsg }
   | { type: 'materials'; materials: Record<string, MaterialMsg | null> }
   | { type: 'meshes/done'; diagnostics: DiagnosticMsg[]; millis: number }
@@ -254,5 +258,7 @@ export type WebviewToHost =
   | { type: 'edit/focusPart'; partPath: string }
   /** Ask for a beam's resolved properties (index into the wireframe beams). */
   | { type: 'inspect/beam'; index: number }
+  /** Gizmo released: move these nodes by `delta` (final BeamNG space) in the jbeam text, unsaved. */
+  | { type: 'edit/moveNodes'; moves: Array<{ node: number; delta: [number, number, number] }> }
   /** Keep the current focus while the cursor moves elsewhere. */
   | { type: 'edit/pin'; pinned: boolean };

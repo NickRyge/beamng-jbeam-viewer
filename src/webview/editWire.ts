@@ -172,8 +172,9 @@ export class EditWire {
     }
     this.nodeSets.push({ obj: pc, idx: [...cursorNodes] }, { obj: pa, idx: attachOnly }, { obj: pf, idx: focusOnly }, { obj: pb, idx: boundOnly });
 
+    const locked = new Set((focus?.locked ?? []).map((l) => l.node));
     const label = (i: number, color: number, prio: number) =>
-      this.labels.push({ text: wf.nodeIds[i]!, color: hex(color), pos: new THREE.Vector3(...P(i)), prio });
+      this.labels.push({ text: locked.has(i) ? `${wf.nodeIds[i]!} 🔒` : wf.nodeIds[i]!, color: hex(color), pos: new THREE.Vector3(...P(i)), prio });
     for (const i of cursorNodes) label(i, EDIT_COLORS.cursor, 0);
     for (const i of attachOnly) label(i, EDIT_COLORS.attach, 1);
     for (const i of focusOnly) label(i, EDIT_COLORS.focusNode, 2);

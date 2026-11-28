@@ -102,7 +102,7 @@ export function computeFocus(v: LoadedVehicle, cursor: Cursor): FocusResult {
   const attach = new Map<number, Set<AttachmentVia>>();
   const attachBeams: number[] = [];
   const meshGroups = new Set<string>();
-  const focus: EditFocusMsg = { partName: ref.name, partPaths, rows, cursor: cursorRows, attachments: [], attachBeams, meshGroups: [] };
+  const focus: EditFocusMsg = { partName: ref.name, partPaths, rows, cursor: cursorRows, attachments: [], attachBeams, meshGroups: [], locked: [] };
   if (!a) return { focus };
 
   const nodeIndex = new Map<string, number>();

@@ -12,7 +12,8 @@ _Last updated: 2026-11-28_
 | M4 | Props, light markers + cones, per-PBR-layer views, UV checker, jbeam skins | ✅ done |
 | M5 | Live reload, direct DAE loading, paint picker, Problems filters, vehicle-type filter | ✅ done (awaiting user's check) |
 | E1 | Editor step 1 ([editor-spec.md](editor-spec.md)): edit mode, focus from the text cursor, decluttered tiers, attachments | ✅ done (awaiting user's check) |
-| E2–E6 | Gizmo + write-back, groups/mirror, snapping, creating nodes/beams, CLI/MCP for agents | planned |
+| E2 | Move gizmo on the selected node, written back into the jbeam text (unsaved, undoable) | ✅ done (awaiting user's check) |
+| E3–E6 | Groups/rotate/scale/mirror, snapping to the mesh, creating nodes/beams, CLI/MCP for agents | planned |
 
 ## What works now
 **Viewer**
@@ -115,5 +116,15 @@ _Last updated: 2026-11-28_
 - **Syntax errors while typing:** the game would drop the whole file, so the viewer keeps the last good version and the HUD shows `⚠ file:line: message`. Problems update live too.
 - Closing an edited file without saving shows the disk version again. Edit-mode cursor positions now match the unsaved text.
 
+## Editor E2: move gizmo (2026-11-28)
+- Selecting an own node in JBeam mode attaches a **move gizmo** (three.js TransformControls) in BeamNG axes: red X, green Y, blue Z (up). The wire follows the drag live.
+- **On release** the host writes the new coordinates into the part's jbeam row **in the editor buffer** (one edit, unsaved, Ctrl+Z undoes), and the live update redraws from the text. The edited file is shown if it wasn't visible.
+- The drag is sent as a **delta** and applied to the numbers currently in the text, so a drag right after typing (before the update lands) still lands right. Found by the VS Code test.
+- **Slot transforms are inverted:** the written numbers are solved against the real forward transform (nodeRotate / nodeOffset mirrored by X side / nodeMove, row-level or inherited). Verified on the spotlight's rows with row-level nodeOffset.
+- Only the three number cells change; formatting, comments and other cells stay. Numbers get up to 4 decimals, no trailing zeros.
+- **Snap** (edit bar): off / 1 mm (default) / 5 mm / 1 cm / 5 cm on the final position.
+- **Locked nodes** (🔒 on the label, no gizmo, reason in the HUD): file inside a game zip, `$variables`/expressions in the position, row not in the part text (e.g. from a component). A refused move snaps the node back and the HUD says why.
+- Nodes win over the gizmo: pressing on another node selects it even when an arrow covers it.
+
 ## Next step
-Wait for the user's check of JBeam mode and live updates, then E2 (gizmo on the selected node, write back to the jbeam), then triangles (collision / aero) as a toggle with a details card. Later ideas are in [ideas.md](ideas.md).
+Wait for the user's check of E2. Then E3 (multi-select, rotate/scale a group, pivots, mirror X), triangles as a toggle with a details card, then E4 (snapping to mesh vertices/edges/faces). Later ideas are in [ideas.md](ideas.md).

@@ -89,6 +89,25 @@ export async function run(): Promise<void> {
         await vscode.commands.executeCommand('workbench.action.files.revert');
       }
       if (doc.isDirty) throw new Error('could not revert the spotlight jbeam');
+      // gizmo release: the host writes the moved node into the buffer (unsaved), then the live update runs
+      const rowMatch = /\["(polSpot\w*)",\s*(-?[\d.]+)/.exec(doc.lineAt(nodeLine).text)!;
+      const nodeId = rowMatch[1]!;
+      const oldX = Number(rowMatch[2]);
+      api.logLines.length = 0;
+      const before = doc.getText();
+      try {
+        await api.moveNode(nodeId, [0.1, 0, 0]);
+        await waitFor(() => api.logLines.some((l) => l.startsWith(`Moved ${nodeId} in etk800_politi_spotlight`)), 10_000, 'node written');
+        await waitFor(() => api.logLines.some((l) => l.startsWith('Updated etk800 from etk800_politi_spotlight.jbeam')), 10_000, 'live update after the move');
+        if (!doc.isDirty || doc.getText() === before) throw new Error('the move did not change the buffer');
+        const newX = Number(/\["polSpot\w*",\s*(-?[\d.]+)/.exec(doc.lineAt(nodeLine).text)![1]);
+        if (Math.abs(newX - (oldX + 0.1)) > 1e-6) throw new Error(`expected X ${oldX} + 0.1, got ${newX}`);
+        step(`gizmo move wrote ${nodeId}: ${doc.lineAt(nodeLine).text.trim()}`);
+      } finally {
+        await vscode.window.showTextDocument(doc);
+        await vscode.commands.executeCommand('workbench.action.files.revert');
+      }
+      if (doc.isDirty) throw new Error('could not revert the spotlight jbeam after the move');
       const errors = api.panels().flatMap((p) => p.webviewErrors);
       if (errors.length) throw new Error(`Webview errors in edit mode:\n${errors.join('\n')}`);
       step(`edit mode follows the text cursor (${focusLog().join(' | ')})`);

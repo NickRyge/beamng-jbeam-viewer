@@ -51,7 +51,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   /* edit mode (docs/editor-spec.md): no side panel, a slim edit bar, node labels */
   body.editing { --side: 0px; }
   body.editing #side, body.editing #toolbar { display: none; }
-  #editbar { position: absolute; left: 150px; top: 8px; display: none; gap: 6px; flex-wrap: wrap; align-items: center; }
+  #editbar { position: absolute; left: 150px; right: calc(50% + 16px); top: 8px; display: none; gap: 6px; flex-wrap: wrap; align-items: center; }
   body.editing #editbar { display: flex; }
   #editbar > * { background: var(--vscode-editorWidget-background, #252526); padding: 3px 6px; border-radius: 3px; user-select: none; }
   /* edit mode: part overview (shown when nothing is focused, or via Parts) */
@@ -119,6 +119,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <label title="Opacity of all other meshes">Rest <input type="range" id="ctxOpacity" min="0" max="100" value="15"></label>
   <label title="Show the nodes and beams of other parts, dimmed"><input type="checkbox" id="ctxWire"> Other wire</label>
   <label title="Node names"><input type="checkbox" id="showLabels" checked> Labels</label>
+  <label title="Gizmo grid step (final positions snap to it)">Snap <select id="snap"><option value="0">off</option><option value="0.001" selected>1 mm</option><option value="0.005">5 mm</option><option value="0.01">1 cm</option><option value="0.05">5 cm</option></select></label>
 </div>
 <div id="labels"></div>
 <div id="overview"><div class="head">Pick a part to edit (or put the text cursor in a .jbeam part)</div><input id="partFilter" type="text" placeholder="Filter parts"><div id="partList"></div></div>

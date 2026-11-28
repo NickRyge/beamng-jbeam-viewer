@@ -1,7 +1,7 @@
 // Always-on webview test with a tiny synthetic vehicle (no game needed): exercises every message
 // type and UI path so a crash in the webview fails `npm test`.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { PROTOCOL_VERSION, type EditFocusMsg, type HostToWebview, type MeshDataMsg } from '../../src/protocol/messages';
+import { PROTOCOL_VERSION, type EditFocusMsg, type HostToWebview, type MeshDataMsg, type WebviewToHost } from '../../src/protocol/messages';
 import { findBrowser, WebviewHarness } from './harness';
 
 function cube(key: string, material: string, origin: [number, number, number]): MeshDataMsg {
@@ -520,6 +520,60 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect((await st()).visibleNodes).toBe(4);
     expect(h.problems()).toEqual([]);
   }, 60_000);
+
+  it('gizmo: on the selected own node, previews the drag, sends the move, reverts when refused, absent on locked nodes', async () => {
+    for (const m of MESSAGES) await h.send(m);
+    type V = {
+      __beamngViewer: {
+        setEditMode(on: boolean): void;
+        nodeScreen(i: number): [number, number];
+        focus(a: unknown, b: unknown, c: unknown): void;
+        gizmoDrag(d: [number, number, number]): void;
+      };
+    };
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setEditMode(true));
+    await h.send({ type: 'edit/focus', pinned: false, focus: { ...carFocus(), locked: [{ node: 1, reason: 'its position uses $variables or expressions' }] } });
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.focus([0.3, 0.3, 0.3], [0.4, -1, 0.7], 3.5));
+    await h.nextFrames(2);
+    type S = { edit: { sel: Record<string, number>; gizmo?: number; hud: string }; liveNote: string };
+    const st = async () => (await h.state()) as unknown as S;
+    const at = (i: number) => h.page.evaluate((n) => (window as unknown as V).__beamngViewer.nodeScreen(n), i);
+
+    // select node a: the gizmo attaches to it
+    let [x, y] = await at(0);
+    await h.page.mouse.click(x, y);
+    expect((await st()).edit.gizmo).toBe(0);
+    expect((await st()).edit.hud).toContain('Drag the arrows');
+    await h.screenshot('fixture-gizmo.png');
+
+    // drag +10 cm in X: the wire follows at once, the host is asked to write it
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.gizmoDrag([0.1, 0, 0]));
+    const moved = h.fromWebview.filter((m) => m.type === 'edit/moveNodes').at(-1) as Extract<WebviewToHost, { type: 'edit/moveNodes' }>;
+    expect(moved.moves).toHaveLength(1);
+    expect(moved.moves[0]!.node).toBe(0);
+    expect(moved.moves[0]!.delta[0]).toBeCloseTo(0.1, 6);
+    expect(moved.moves[0]!.delta[1]).toBeCloseTo(0, 6);
+    expect((await at(0))[0]).not.toBeCloseTo(x, 0);
+    expect((await st()).liveNote).toContain('writing a');
+
+    // the host refuses: the node goes back, the reason is shown
+    await h.send({ type: 'edit/result', ok: false, nodes: [0], message: 'a: its position uses $variables or expressions' });
+    await h.nextFrames(1);
+    const back = await at(0);
+    expect(back[0]).toBeCloseTo(x, 0);
+    expect((await st()).liveNote).toContain('not moved');
+
+    // a locked node gets no gizmo, and the HUD says why
+    [x, y] = await at(1);
+    await h.page.mouse.click(x, y);
+    const s = await st();
+    expect(s.edit.sel).toEqual({ node: 1 });
+    expect(s.edit.gizmo).toBeUndefined();
+    expect(s.edit.hud).toContain("can't move it: its position uses $variables");
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setEditMode(false));
+    expect((await st()).edit.gizmo).toBeUndefined();
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
 });
 
 /** Edit focus on part /car of the fixture: node a and beam b-c on the cursor line, wheel node c attached, d mesh-bound. */
@@ -535,5 +589,6 @@ function carFocus(): EditFocusMsg {
     ],
     attachBeams: [],
     meshGroups: ['wheelgroup'],
+    locked: [],
   };
 }

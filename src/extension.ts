@@ -19,6 +19,7 @@ import { MaterialIndex } from './material/MaterialIndex';
 import { SceneAssets } from './scene/SceneAssets';
 import { runVehicleUpdate, runVehicleView, type SentAssets, type ViewSink } from './scene/runVehicleView';
 import { OverlaySource } from './vfs/OverlaySource';
+import { lockedNodes, planNodeMoves } from './edit/nodeEdit';
 import { namespaceOfPath } from './scene/reload';
 import { affectsView, Debouncer, planReload, type ChangeType, type FileChange } from './scene/reload';
 import type { DiagnosticMsg, MaterialMsg } from './protocol/messages';
@@ -170,8 +171,8 @@ interface ViewSession {
   loaded?: LoadedVehicle;
   /** Meshes/materials the webview holds since the last full load (live updates may only use these). */
   sent?: SentAssets;
-  /** Edit mode (docs/editor-spec.md): on, pinned, and the last jbeam cursor seen. */
-  edit: { on: boolean; pinned: boolean; cursor?: Cursor };
+  /** Edit mode (docs/editor-spec.md): on, pinned, the last jbeam cursor seen, and a counter so only the newest focus is posted. */
+  edit: { on: boolean; pinned: boolean; cursor?: Cursor; seq?: number };
   /** serialises loads/reloads of this viewer */
   queue: Promise<void>;
 }
@@ -300,6 +301,12 @@ async function openViewer(context: vscode.ExtensionContext, model: string, confi
     },
     onEditMode: (on, partPath) => setEditMode(session, on, partPath),
     onFocusPart: (partPath) => focusPart(session, partPath),
+    onMoveNodes: (moves) => {
+      moveNodes(session, moves).catch((e) => {
+        log.appendLine(`ERROR moving nodes: ${String(e)}`);
+        session.panel.post({ type: 'edit/result', ok: false, nodes: moves.map((x) => x.node), message: String(e) });
+      });
+    },
     onInspectBeam: (index) => {
       const details = session.loaded && beamDetails(session.loaded, index);
       if (details) session.panel.post({ type: 'inspect/beam', index, details });
@@ -351,12 +358,61 @@ function focusPart(s: ViewSession, partPath: string): boolean {
   return true;
 }
 
-/** Send the edit-mode focus for the session's last cursor. */
+/** Send the edit-mode focus for the session's last cursor, with the nodes the gizmo can't move. */
 function postFocus(s: ViewSession): void {
   if (!s.edit.on || !s.loaded) return;
+  const seq = (s.edit.seq = (s.edit.seq ?? 0) + 1);
+  const loaded = s.loaded;
   const c = s.edit.cursor;
-  const r = c ? computeFocus(s.loaded, c) : { focus: null, note: 'Put the text cursor in a .jbeam part of this vehicle.' };
-  s.panel.post({ type: 'edit/focus', focus: r.focus, note: r.note, pinned: s.edit.pinned });
+  const r = c ? computeFocus(loaded, c) : { focus: null, note: 'Put the text cursor in a .jbeam part of this vehicle.' };
+  void (async () => {
+    const f = r.focus;
+    if (f && f.rows.nodes.length) {
+      const list = [...loaded.assembled!.nodes.values()];
+      const first = list[f.rows.nodes[0]!]!;
+      const vpath = first.src?.vpath;
+      const m = await getMount();
+      const readOnly = !vpath ? 'the node has no source row' : m.vfs.resolve(vpath)?.source.absPath?.(vpath) ? undefined : 'the file is inside a game zip (read-only)';
+      const text = vpath ? await m.vfs.read(vpath).then((b) => b.toString('utf8'), () => undefined) : undefined;
+      f.locked = lockedNodes(text, f.partName, f.rows.nodes.map((i) => [i, list[i]!.id]), readOnly);
+    }
+    if (seq === s.edit.seq) s.panel.post({ type: 'edit/focus', focus: f, note: r.note, pinned: s.edit.pinned });
+  })().catch((e) => log.appendLine(`ERROR focus: ${String(e)}`));
+}
+
+/**
+ * Gizmo released: write the final positions into the part's jbeam text as one undoable edit, unsaved.
+ * The text change then flows through the live update like typing does.
+ */
+async function moveNodes(s: ViewSession, moves: Array<{ node: number; delta: [number, number, number] }>): Promise<void> {
+  const refuse = (message: string) => s.panel.post({ type: 'edit/result', ok: false, nodes: moves.map((x) => x.node), message });
+  const a = s.loaded?.assembled;
+  if (!a || !moves.length) return refuse('nothing loaded');
+  const list = [...a.nodes.values()];
+  const nodes = moves.map((x) => list[x.node]);
+  if (nodes.some((n) => !n?.src)) return refuse('unknown node');
+  const vpath = nodes[0]!.src!.vpath;
+  const part = nodes[0]!.partOrigin;
+  if (nodes.some((n) => n!.src!.vpath !== vpath || n!.partOrigin !== part)) return refuse('nodes of several parts at once are not supported yet');
+  const m = await getMount();
+  const abs = m.vfs.resolve(vpath)?.source.absPath?.(vpath);
+  if (!abs) return refuse('the file is inside a game zip (read-only)');
+  const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(abs));
+  const plan = planNodeMoves(
+    doc.getText(),
+    part,
+    moves.map((x, k) => ({ id: nodes[k]!.id, ops: nodes[k]!.ops, delta: x.delta })),
+  );
+  if ('error' in plan) return refuse(plan.error);
+  const edit = new vscode.WorkspaceEdit();
+  for (const e of plan.edits) edit.replace(doc.uri, new vscode.Range(doc.positionAt(e.start), doc.positionAt(e.end)), e.text);
+  if (plan.edits.length && !(await vscode.workspace.applyEdit(edit))) return refuse('VS Code refused the edit');
+  // keep the edited file visible, so unsaved changes never hide in a background buffer
+  if (!vscode.window.visibleTextEditors.some((e) => e.document === doc)) {
+    await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true });
+  }
+  log.appendLine(`Moved ${nodes.map((n) => n!.id).join(', ')} in ${part} (${plan.edits.length} values)`);
+  s.panel.post({ type: 'edit/result', ok: true, nodes: moves.map((x) => x.node) });
 }
 
 /** A jbeam cursor moved: refocus every unpinned viewer in edit mode. */
@@ -469,6 +525,8 @@ export interface TestApi {
   setEditMode(on: boolean): void;
   /** What clicking a part in the viewer's overview does. */
   focusPart(partPath: string): void;
+  /** What releasing the gizmo does: move node `id` by `delta` (BeamNG space). */
+  moveNode(id: string, delta: [number, number, number]): Promise<void>;
   openViewer(model: string, config?: string): Promise<void>;
   closeViewers(): void;
 }
@@ -571,6 +629,13 @@ export function activate(context: vscode.ExtensionContext): { testApi: TestApi }
       },
       focusPart: (partPath) => {
         for (const s of sessions) focusPart(s, partPath);
+      },
+      moveNode: async (id, delta) => {
+        for (const s of sessions) {
+          const list = [...(s.loaded?.assembled?.nodes.values() ?? [])];
+          const i = list.findIndex((n) => n.id === id);
+          if (i >= 0) await moveNodes(s, [{ node: i, delta }]);
+        }
       },
       openViewer: (model, config) => openViewer(context, model, config),
       closeViewers: () => {

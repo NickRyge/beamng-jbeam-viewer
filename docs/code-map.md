@@ -36,6 +36,8 @@ src/
     loadVehicle.ts          The pipeline in loader.lua order; returns tree, assembled, variables, diagnostics, timings
     Diagnostics.ts          error/warning/info list with SrcRef
     util/jtable.ts          Lua-table helpers (deepcopy keeping SRC, isDict, tableMerge, sign)
+  edit/nodeEdit.ts          Write-back (pure): node rows + coordinate spans in the current text, lock reasons,
+                            solveWritten (inverts slot transforms), planNodeMoves (drag delta -> text edits)
   config/PcFile.ts          .pc parsing (format, parts, partsTree, vars, paints, mainPartName)
   mesh/cdae.ts              .cdae decoder (header-only read + full zstd/msgpack body); see docs/cdae.md
   mesh/dae.ts               Collada reader (tiny XML DOM, node matrices, triangles/polylist/polygons, 2 UV sets)
@@ -63,7 +65,7 @@ src/
   webview/
     main.ts                 three.js wireframe (Points + LineSegments, unlit), part tree with per-slot
                             visibility, Problems tab, hover/click picking -> 'reveal'; JBeam mode (Render|JBeam switch,
-                            edit bar, HUD, part overview, click cards, back/forward history, Frame / F); the extension
+                            edit bar, HUD, part overview, click cards, back/forward history, Frame / F, move gizmo -> edit/moveNodes); the extension
                             tracks the jbeam text cursor (cursorOf/postFocus/focusPart in extension.ts)
     editWire.ts             Edit-mode wire: focus / attachment / mesh-bound / cursor tiers drawn on top (round
                             nodes), selection rings, fat cursor/selected/attachment beams, overlap-culled HTML labels
@@ -79,6 +81,7 @@ test/
   resolve.test.ts           Expressions, tableSchema, node ops, fixture car (defaults/.pc/vars/fallbacks)
   focus.test.ts             Edit-mode focus: part from cursor, cursor rows, attachments, notes, part focus, beam details
   liveUpdate.test.ts        Unsaved text -> overlay -> vehicle/update; syntax errors keep the last good version
+  nodeEdit.test.ts          Row/cell spans, header order, locks, transform inversion, delta planning, number format
   helpers/fixtureCar.ts     Small jbeam fixture (one row per line) for focus and live-update tests
   integration/timing.probe.test.ts  Resolve / re-index timings on the patrol ETK800
   helpers/MemorySource.ts   In-memory IFileSource for tests

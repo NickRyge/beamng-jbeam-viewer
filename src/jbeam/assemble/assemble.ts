@@ -11,6 +11,10 @@ import { getSrc, isPlainObject, type JDict, type SrcRef } from '../util/jtable';
 export interface JNode {
   id: string;
   pos: Vec3;
+  /** posX/Y/Z as written in the row, before node ops (the editor writes these). */
+  written: Vec3;
+  /** The row's node ops (nodeRotate.., nodeOffset.., nodeMove.., ignoreNodeOffset): nodePosition(ops, ...written) = pos. */
+  ops: JDict;
   group: string[];
   partOrigin: string;
   partPath: string;
@@ -159,9 +163,13 @@ export function assemble(vehicle: JDict, diag: Diagnostics): AssembledVehicle {
     if (nodes.has(String(id))) {
       diag.warn(`Node "${id}" is defined again (part ${str(row.partOrigin)}); the later definition wins`, src);
     }
+    const ops: JDict = {};
+    for (const k of Object.keys(row)) if (/^node(Rotate|Offset|Move)/.test(k) || k === 'ignoreNodeOffset') ops[k] = row[k];
     nodes.set(String(id), {
       id: String(id),
       pos: nodePosition(row, posX, posY, posZ),
+      written: [posX, posY, posZ],
+      ops,
       group: groups(row.group),
       partOrigin: str(row.partOrigin),
       partPath: str(row.partPath),

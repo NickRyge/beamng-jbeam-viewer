@@ -1,6 +1,7 @@
 // Webview entry: rendering + UI only. No BeamNG logic here (see docs/DESIGN.md §3).
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import {
   PROTOCOL_VERSION,
   type DiagnosticMsg,
@@ -57,6 +58,7 @@ const ctxOpacity = $<HTMLInputElement>('ctxOpacity');
 const ctxWire = $<HTMLInputElement>('ctxWire');
 const showLabels = $<HTMLInputElement>('showLabels');
 const frameBtn = $<HTMLButtonElement>('frame');
+const snapSelect = $<HTMLSelectElement>('snap');
 
 // ---------------------------------------------------------------- three.js setup
 // Note: three.js always creates the context with alpha, so the framebuffer alpha must be kept at 1 by the
@@ -80,6 +82,24 @@ const grid = new THREE.GridHelper(10, 20, 0x555555, 0x333333);
 scene.add(grid);
 const meshes = new MeshLayer(vehicleRoot, renderer, send);
 const editWire = new EditWire(vehicleRoot, $<HTMLDivElement>('labels'));
+
+// ---------------------------------------------------------------- gizmo (E2): move the selected node
+// The target lives under vehicleRoot, so in 'local' space the arrows are BeamNG's X (red), Y (green), Z (blue, up).
+const gizmoTarget = new THREE.Object3D();
+vehicleRoot.add(gizmoTarget);
+const gizmo = new TransformControls(camera, canvas);
+gizmo.setMode('translate');
+gizmo.setSpace('local');
+gizmo.setSize(0.9);
+scene.add(gizmo.getHelper());
+/** Node the gizmo is attached to */
+let gizmoNode: number | undefined;
+/** Position at drag start (to put it back if the host refuses) */
+let dragFrom: [number, number, number] | undefined;
+/** The pointer went down on the gizmo: the matching pointerup is not a pick */
+let gizmoTouched = false;
+/** A move sent to the host, waiting for edit/result */
+let pendingMove: { node: number; from: [number, number, number] } | undefined;
 let meshStatus = '';
 /** HUD note after a live reload */
 let reloadNote = '';
@@ -199,6 +219,7 @@ function rebuildGeometry(): void {
   nodeSets = [];
   beamSets = [];
   editWire.clear();
+  syncGizmo();
   if (!wf) return;
   if (editMode) {
     editWire.build(wf, focus, { contextWire: ctxWire.checked, partHidden: wf.partPaths.map(isHidden), sel });
@@ -332,9 +353,25 @@ function describe(hit: Hit): { text: string; src?: SrcRef; part: string } {
 }
 
 let downAt: { x: number; y: number } | undefined;
+// Nodes win over the gizmo: its arrows often cover neighbouring nodes. Capture phase runs before the
+// gizmo's own pointerdown, so a press on another node never grabs an arrow.
+canvas.addEventListener(
+  'pointerdown',
+  (ev) => {
+    if (!editMode || ev.button !== 0 || !gizmo.object || !data?.wireframe) return;
+    const hit = pick(ev);
+    gizmo.enabled = !(hit?.kind === 'node' && hit.i !== gizmoNode);
+  },
+  { capture: true },
+);
 canvas.addEventListener('pointerdown', (ev) => (downAt = { x: ev.clientX, y: ev.clientY }));
 canvas.addEventListener('pointerup', (ev) => {
   if (ev.button !== 0) return; // right = pan, 3/4 = back/forward
+  gizmo.enabled = true;
+  if (gizmoTouched) {
+    gizmoTouched = false;
+    return;
+  }
   if (!downAt || Math.hypot(ev.clientX - downAt.x, ev.clientY - downAt.y) > 4) return; // it was a drag
   const hit = data?.wireframe ? pick(ev) : undefined;
   if (editMode) {
@@ -459,6 +496,59 @@ partsBtn.addEventListener('click', () => {
   renderOverview();
 });
 partFilter.addEventListener('input', renderOverview);
+
+// ---------------------------------------------------------------- gizmo behaviour
+/** Attach the gizmo to the selected, movable own node (and keep it there), or hide it. */
+function syncGizmo(): void {
+  const wf = data?.wireframe;
+  const i = editMode && focus ? sel.node : undefined;
+  if (i === undefined || !wf || focus?.locked.some((l) => l.node === i)) {
+    if (gizmo.object) gizmo.detach();
+    gizmoNode = undefined;
+    return;
+  }
+  if (gizmo.dragging) return;
+  gizmoTarget.position.set(wf.nodePos[3 * i]!, wf.nodePos[3 * i + 1]!, wf.nodePos[3 * i + 2]!);
+  gizmoNode = i;
+  if (gizmo.object !== gizmoTarget) gizmo.attach(gizmoTarget);
+}
+
+function applySnap(): void {
+  const step = Number(snapSelect.value);
+  gizmo.setTranslationSnap(step > 0 ? step : null);
+}
+snapSelect.addEventListener('change', applySnap);
+applySnap();
+
+gizmo.addEventListener('dragging-changed', (e) => {
+  controls.enabled = !e.value;
+});
+gizmo.addEventListener('mouseDown', () => {
+  gizmoTouched = true;
+  const wf = data?.wireframe;
+  if (gizmoNode === undefined || !wf) return;
+  dragFrom = [wf.nodePos[3 * gizmoNode]!, wf.nodePos[3 * gizmoNode + 1]!, wf.nodePos[3 * gizmoNode + 2]!];
+});
+// live preview: the wire follows the gizmo; nothing is written until release
+gizmo.addEventListener('objectChange', () => {
+  const wf = data?.wireframe;
+  if (gizmoNode === undefined || !wf || !dragFrom) return;
+  const p = gizmoTarget.position;
+  wf.nodePos.splice(3 * gizmoNode, 3, p.x, p.y, p.z);
+  rebuildGeometry();
+  renderHud();
+});
+gizmo.addEventListener('mouseUp', () => {
+  const from = dragFrom;
+  dragFrom = undefined;
+  if (gizmoNode === undefined || !from) return;
+  const p = gizmoTarget.position;
+  if (Math.hypot(p.x - from[0], p.y - from[1], p.z - from[2]) < 1e-7) return;
+  pendingMove = { node: gizmoNode, from };
+  liveNote = `writing ${data?.wireframe?.nodeIds[gizmoNode]}…`;
+  send({ type: 'edit/moveNodes', moves: [{ node: gizmoNode, delta: [p.x - from[0], p.y - from[1], p.z - from[2]] }] });
+  renderHud();
+});
 
 // ---------------------------------------------------------------- edit mode: clicks
 /** Part name of a slot path ("/a/b/part" -> "part"). */
@@ -754,6 +844,7 @@ window.addEventListener('keydown', (e) => {
   }
   if (!editMode || e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement).tagName === 'INPUT') return;
   if (e.key === 'f' || e.key === 'F') frameFocus();
+  if (e.key === 'w' || e.key === 'W') gizmo.setMode('translate');
   if (e.key === 'Escape') {
     remember();
     sel = {};
@@ -786,6 +877,8 @@ function focusHud(): string[] {
   if (sel.node !== undefined) {
     const p = wf.nodePos.slice(3 * sel.node, 3 * sel.node + 3).map((v) => v.toFixed(3));
     lines.push(`Selected: node ${wf.nodeIds[sel.node]}  (${p.join(', ')})`);
+    const lock = focus.locked.find((l) => l.node === sel.node);
+    lines.push(lock ? `🔒 can't move it: ${lock.reason}` : 'Drag the arrows to move it (W). Written to the jbeam unsaved; Ctrl+Z in the editor undoes.');
   }
   const structural = focus.attachments.filter((a) => a.via.some((v) => v !== 'flexbody'));
   const bound = focus.attachments.length - structural.length;
@@ -1031,6 +1124,7 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
       meshTiers: meshes.tierCounts(),
       hud: editMode ? hud.textContent : '',
       sel: { ...sel },
+      gizmo: gizmo.object ? gizmoNode : undefined,
       card: card.style.display === 'block' ? card.textContent : '',
       overviewRows: document.body.classList.contains('overview') ? partList.children.length : 0,
     },
@@ -1041,6 +1135,14 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
   nodeScreen,
   /** Mouse back (-1) / forward (1). */
   navigate,
+  /** What a gizmo drag does, without the mouse: move the gizmo by `d` (BeamNG space) and release. */
+  gizmoDrag: (d: [number, number, number]): void => {
+    gizmo.dispatchEvent({ type: 'mouseDown', mode: 'translate' } as never);
+    gizmoTarget.position.add(new THREE.Vector3(...d));
+    gizmo.dispatchEvent({ type: 'objectChange' } as never);
+    gizmo.dispatchEvent({ type: 'mouseUp', mode: 'translate' } as never);
+    gizmoTouched = false;
+  },
   frameFocus,
   /** Switch the PBR layer view like the dropdown does. */
   setLayer: (l: ViewLayer): void => {
@@ -1200,6 +1302,17 @@ function handleMessage(m: HostToWebview): void {
         pendingNav = undefined;
         if (focus && focus.partPaths[0] === step.partPath) applySel(step.sel);
       }
+      break;
+    case 'edit/result':
+      if (!m.ok && pendingMove) {
+        // refused: put the node back where the jbeam has it
+        const wf = data?.wireframe;
+        if (wf) wf.nodePos.splice(3 * pendingMove.node, 3, ...pendingMove.from);
+        liveNote = `⚠ not moved: ${m.message ?? 'refused'}`;
+      } else if (m.ok) liveNote = '';
+      pendingMove = undefined;
+      rebuildGeometry();
+      renderHud();
       break;
     case 'inspect/beam':
       fillBeamCard(m.index, m.details);
