@@ -1,6 +1,6 @@
 # Agent notes
 
-- Read `docs/README.md`, then `docs/status.md`, before doing anything.
+- Read `docs/README.md`, then `docs/status.md`, before doing anything. New to BeamNG? Read `docs/beamng-handbook.md`.
 - Develop iteratively: one small, runnable, committed step at a time, and report to the user after each one.
 - **Keep the docs current in the same commit** (rules in `docs/README.md`).
 - The host does all BeamNG logic; the webview only renders. Rendering is unlit and textures are mandatory.
