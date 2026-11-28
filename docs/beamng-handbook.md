@@ -76,6 +76,7 @@ Tags: **[verified]** = checked against game source or real data (test or probe n
 - Emissive is multiplied by camera exposure (`shaders/common/bng.hlsl` `compressEmissiveExposure`), then ACES tonemapping. At night exposure opens up, so lights bloom and saturated blues wash to white. Exposure comes from measured screen luminance and **cannot be read or reproduced from Lua**.
 - Runtime dimming: `obj:setMaterialEmissiveFactor` takes a **byte** colour → only 255 steps between off and the baked nits. Safe lever: change the glow trigger's `scaleEmissiveMaterialOnMax` and let stock `lua/vehicle/material.lua` apply it. Day/night proxy: sun elevation (`core_celestial`) via `obj:queueGameEngineLua`.
 - The viewer is deliberately **unlit**: it shows base colour etc., not in-game brightness. The opt-in **Lit (preview)** layer adds studio reflections to judge metallic/roughness/clear coat; it is not the game's lighting.
+- Skin data maps in the mod (`metallic.png`, `rough.png`) store values in the **red channel only** (G = B = 0) [verified by sampling]; the game reads `.r` of data maps. The colour map is fully opaque RGBA; the skin's opacity mask comes from the vehicle's `<vehicle>_main_c` map. Vanilla zips ship skin UV templates (`etk800_skin_UVs.png`, `etk800_skin_UVs_sedan.png`).
 - Clear coat lives per stage: `clearCoatFactor` + `clearCoatRoughnessFactor` (+ optional `clearCoatMap`). Police skins in the mod put it on the skin stage (1, 0.33).
 
 ## 7. Vehicle Lua and input (from the mod)

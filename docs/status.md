@@ -17,7 +17,7 @@ _Last updated: 2026-11-28_
 | E3 | Multi-select, rotate/scale a group, pivots, mirror X | ✅ done (awaiting user's check) |
 | E4 | Snapping to mesh vertices/edges/faces | deferred (user, 2026-11-28) |
 | E5–E6 | Creating nodes/beams, CLI/MCP for agents | planned |
-| TX | Texture editor | after E3 (user, 2026-11-28); scope to be discussed |
+| TX | Skin editor ([texture-editor-spec.md](texture-editor-spec.md)) | spec drafted 2026-11-29, awaiting review |
 
 ## What works now
 **Viewer**

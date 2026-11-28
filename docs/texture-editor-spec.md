@@ -1,0 +1,87 @@
+# Skin editor spec (draft)
+
+_Status: draft for review, 2026-11-29. Nothing built yet. The lit preview it relies on exists (Layer → Lit (preview))._
+
+## Goal
+Make full-body skins for BeamNG vehicles in a **simplified Photoshop**, inside the viewer:
+- **Draw on the flat skin image** (the skin UV, UV set 2). That is the main workspace.
+- **See it on the car instantly**, unlit or lit, while dragging.
+- **Small adjustments on the car**: select a shape by clicking the car, drag or nudge it along the body. No drawing on the car.
+- **Shapes, images and groups**, not brushes. No paint-tool zoo.
+- **Start from a blank skin.** (PSD import is out of scope for now.)
+- **Target:** rebuild the user's finished police skins 1:1, then export the same three PNGs the mod uses today.
+- **AI help** through the same operations (CLI/MCP), so an agent can lay out or adjust a skin and the user checks it on the car.
+
+## 1. What a finished skin contains (measured on `etk800/politi/skin`)
+Three maps, all **8192×4096**, all on the skin UV:
+| | Background | Navy blocks, POLITI, ticks | Yellow panels |
+|---|---|---|---|
+| Colour (`politi_patrol.png`, RGBA, fully opaque) | `#E8EEF0` | `#000714` | `#FFFF06` with a fine texture |
+| Metallic (`metallic.png`, **red channel only**) | 21 | 21 | 137 + the same texture (up to 250) |
+| Roughness (`rough.png`, **red channel only**) | 21 | 122 | 137 + the same texture |
+
+Elements: solid parallelograms; yellow panels with a **reflective-film texture that varies colour, metallic and roughness together**; **POLITI logo images** (PNGs from the web), rotated per area; **rows of slanted ticks** that **fade** into the background; small dark quadrilaterals. The two sides of the car differ (drawn by hand).
+
+The skin material (`etk800.skin.politi_patrol`) puts these three maps on stage 1 with `*UseUV: 1`, over the stock paint, masked by `etk800_main_c` (where a skin may appear), with clear coat 1 / 0.33.
+
+## 2. Document model (one JSON file per skin project)
+```
+SkinProject
+  vehicle, skinMaterial (e.g. etk800.skin.politi_patrol), canvas size (default = the vehicle's skin UV aspect, e.g. 2:1)
+  background: Material
+  layers: Layer[]            (top of the list = drawn last)
+Layer  = Group | Shape | Image
+Group  { name, visible, locked, opacity, children: Layer[] }
+Shape  { kind: rect | ellipse | polygon | path | line, points/rect in UV (0..1), rotation,
+         material: Material, opacity, fade?: Gradient, repeat?: Repeat }
+Image  { file (copied into the project), placement (UV rect + rotation), material overrides, opacity }
+Material { color: #rgb, metallic: 0..1, roughness: 0..1, pattern?: Pattern }
+Pattern  { image (greyscale, tiled), scale, rotation, amount per channel (colour, metallic, roughness) }
+Gradient { from, to (UV points), stops: opacity 0..1 }      e.g. the fading tick rows
+Repeat   { count, offset (UV), along a line }                e.g. one tick drawn once, repeated 30 times
+```
+- Coordinates are in **UV space** (0..1), so a project exports at any size without re-drawing.
+- Every element writes **all three maps at once** from its material. An image layer's alpha is its coverage; its metallic/roughness come from the layer's material.
+- The project lives in the mod (default `<mod>/DO NOT INCLUDE/skins/<name>.skin.json` plus copied images).
+
+## 3. Workspace
+- **Flat canvas** (main): the skin image with pan/zoom, the **UV layout** underneath as a guide (drawn from the meshes' UV set 2; the devs' `<vehicle>_skin_UVs.png` as an alternative), the **skin mask** (where a skin may appear) greyed outside.
+- **View channel:** colour / metallic / roughness / all, to check each map like the PNGs.
+- **Tools:** select/move (drag), resize and rotate handles, point editing for polygons/paths, rectangle, ellipse, polygon, line; place image; duplicate; align/distribute; snap to grid and to other shapes.
+- **Layers panel:** tree with groups; drag to reorder/nest; visibility, lock, opacity; rename.
+- **Properties panel:** the selected element's material (colour, metallic, roughness, pattern), fade, repeat, opacity, exact position/size/rotation.
+- **Material presets:** save a material (e.g. "reflective yellow") and reuse it.
+- **Undo/redo** for every operation.
+- **On the car:** the car view (unlit or lit) updates live from the canvas (rasterized in the webview, no round trip). Click the car to select the element under the pointer; drag it along the surface or nudge with arrow keys.
+- **Symmetry (later, off by default):** "mirror this element to the other side of the car", through the 3D model, because the two sides are separate areas on the skin UV.
+
+## 4. Export
+- **PNG** now: colour RGBA; metallic and roughness as **red channel only** (like the current files) or greyscale; size picked by the user (e.g. 2048×1024 … 8192×4096 for a 2:1 skin).
+- Written to the paths the skin material already uses, so live reload shows them and the game picks them up.
+- **DDS** later (the format and compression the game ships), same picker.
+- Creating a brand-new skin's jbeam part + materials.json entry + config hookup is a later step ("new skin" button).
+
+## 5. AI / agent functions (CLI + MCP)
+The editor's operations are host functions on the JSON document, so the UI, a CLI and an MCP server share them:
+- **Read:** list layers; get an element; list the vehicle's **named regions** on the skin UV (per mesh / panel, e.g. front-left door, bonnet, from flexbody meshes and their UV-2 bounds) so an agent can say "put the POLITI logo on both front doors".
+- **Write:** add/edit/delete/reorder elements and groups; set materials; place an image in a region (fit, centre, rotate to the panel's direction); apply a preset.
+- **Look:** render the flat canvas and the car (camera presets: left, right, front, rear, top; unlit or lit) to PNG, so an agent can check its own work before the user does.
+- **Export** as above.
+The user confirms in the viewer; nothing is exported without asking.
+
+## 6. Steps
+| | Step | Done when |
+|---|---|---|
+| S1 | Skin workspace: open a vehicle's skin, flat canvas with UV layout + mask, background material, live colour/metallic/roughness on the car (lit), export PNG | A blank skin with one colour exports and shows on the car |
+| S2 | Shapes (rect/ellipse/polygon/line), select/move/resize/rotate/point edit, layers + groups, undo/redo | The navy and yellow blocks can be rebuilt |
+| S3 | Image layers (place, scale, rotate), material per image | The POLITI logos can be placed |
+| S4 | Patterns, fades (gradients), repeat | The reflective yellow and the tick rows match the original |
+| S5 | On-car selection and dragging; material presets | Small adjustments on the car work |
+| S6 | Agent functions (CLI/MCP) + named regions + render-to-PNG | An agent can lay out a skin the user checks |
+| later | Symmetry, DDS export, "new skin" scaffolding, PSD import | |
+
+**Acceptance for the target:** rebuild `etk800.skin.politi_patrol` and compare the exported maps with the originals at a few sample points (as in §1).
+
+## Open questions
+- Project location: `<mod>/DO NOT INCLUDE/skins/` OK?
+- Should the skin editor be its own panel (flat canvas + car side by side) or a third mode next to Render | JBeam?
