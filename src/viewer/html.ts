@@ -76,6 +76,17 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   #editbar .seg { padding: 0; display: inline-flex; }
   #editbar .seg button { border-radius: 0; background: transparent; padding: 3px 8px; }
   #editbar .seg button.on { background: var(--vscode-button-background, #0e639c); color: var(--vscode-button-foreground, #fff); }
+  /* skin editor: flat canvas left, car right */
+  #flat { position: absolute; left: 0; top: 0; width: 50%; height: 100%; display: none; }
+  body.skinning { --side: 0px; }
+  body.skinning #side, body.skinning #toolbar { display: none; }
+  body.skinning #flat { display: block; }
+  body.skinning #view { left: 50%; width: 50%; }
+  #skinbar { position: absolute; left: 230px; right: calc(50% + 8px); top: 8px; display: none; gap: 6px; flex-wrap: wrap; align-items: center; }
+  body.skinning #skinbar { display: flex; }
+  #skinbar > * { background: var(--vscode-editorWidget-background, #252526); padding: 3px 6px; border-radius: 3px; user-select: none; }
+  #skinbar input[type=range] { width: 70px; vertical-align: middle; }
+  #skinbar button { color: inherit; border: 1px solid var(--vscode-panel-border, #555); cursor: pointer; font: inherit; }
   #boxsel { position: absolute; display: none; border: 1px dashed #fff; background: rgba(255,255,255,.08); pointer-events: none; z-index: 4; }
   #editbar button, #toolbar button.edit { color: inherit; border: 1px solid var(--vscode-panel-border, #555); cursor: pointer; font: inherit; }
   #editbar button.on { border-color: var(--vscode-focusBorder); background: var(--vscode-list-activeSelectionBackground); }
@@ -116,7 +127,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <label><input type="checkbox" id="colorByPart" checked> Colour by part</label>
   <label title="Flexbodies whose node groups are empty (the game does not draw them)"><input type="checkbox" id="showHidden"> Unbound</label>
 </div>
-<div id="modeSwitch" title="Render: the textured car. JBeam: edit one part, the rest fades out."><span data-mode="render" class="on">Render</span><span data-mode="jbeam">JBeam</span></div>
+<div id="modeSwitch" title="Render: the textured car. JBeam: edit one part, the rest fades out."><span data-mode="render" class="on">Render</span><span data-mode="jbeam">JBeam</span><span data-mode="skin">Skin</span></div>
 <div id="editbar">
   <button id="partsBtn" type="button" title="Pick the part to edit from a list">Parts</button>
   <button id="pin" type="button" title="Keep this part focused while the cursor moves elsewhere">📌 Pin</button>
@@ -132,6 +143,18 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <label title="Move each node's left/right partner (same name with l/r swapped, or the node at -x) mirrored"><input type="checkbox" id="mirrorX" checked> Mirror X</label>
   <button id="selAll" type="button" title="Select every node of this part (Ctrl+A). Shift+click adds/removes one node, Alt+drag selects a box.">All</button>
   <label title="Gizmo grid step (final positions snap to it)">Snap <select id="snap"><option value="0">off</option><option value="0.001" selected>1 mm</option><option value="0.005">5 mm</option><option value="0.01">1 cm</option><option value="0.05">5 cm</option></select></label>
+</div>
+<canvas id="flat"></canvas>
+<div id="skinbar">
+  <label title="Background material: colour">Background <input type="color" id="skinColor" value="#ffffff"></label>
+  <label title="Background metallic (0 = paint, 1 = metal)">Metal <input type="range" id="skinMetal" min="0" max="100" value="0"></label>
+  <label title="Background roughness (0 = glossy, 1 = matte)">Rough <input type="range" id="skinRough" min="0" max="100" value="50"></label>
+  <label title="Which map the flat view shows">View <select id="skinChannel"><option value="0">colour</option><option value="1">metallic</option><option value="2">roughness</option></select></label>
+  <label title="The skin UV layout of the meshes"><input type="checkbox" id="gLayout" checked> Layout</label>
+  <label title="Darken where the game never shows a skin (the skin mask)"><input type="checkbox" id="gMask" checked> Mask</label>
+  <label title="The vehicle's current skin, faded under the canvas, to rebuild it"><input type="checkbox" id="gRef"> Reference <input type="range" id="gRefOpacity" min="0" max="100" value="50"></label>
+  <label title="Show the car with studio lighting (metallic, roughness, clear coat)"><input type="checkbox" id="skinLit" checked> Lit car</label>
+  <button id="skinFit" type="button" title="Show the whole skin image">Fit</button>
 </div>
 <div id="labels"></div>
 <div id="overview"><div class="head">Pick a part to edit (or put the text cursor in a .jbeam part)</div><input id="partFilter" type="text" placeholder="Filter parts"><div id="partList"></div></div>

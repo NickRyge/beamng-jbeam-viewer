@@ -92,6 +92,26 @@ describe.skipIf(!GAME || !findBrowser())('webview with real vehicles', () => {
           }
           expect(h.problems()).toEqual([]);
 
+          // skin editor: layout lines over the current skin (reference) must line up
+          await h.page.evaluate(() => (window as unknown as { __beamngViewer: { setMode(m: string): void } }).__beamngViewer.setMode('skin'));
+          for (let i = 0; i < 60; i++) {
+            const n = pending.length;
+            await Promise.all(pending);
+            await h.page.waitForTimeout(200);
+            if (pending.length === n) break;
+          }
+          await h.page.click('#gRef');
+          await h.page.locator('#gRefOpacity').evaluate((el: HTMLInputElement) => {
+            el.value = '100';
+            el.dispatchEvent(new Event('input'));
+          });
+          await h.nextFrames(3);
+          const sk = ((await h.state()) as unknown as { skin: unknown }).skin;
+          console.log('skin mode:', JSON.stringify(sk).slice(0, 400));
+          await h.screenshot(`${c.model}-skin-reference.png`);
+          await h.page.click('#gRef');
+          await h.page.evaluate(() => (window as unknown as { __beamngViewer: { setMode(m: string): void } }).__beamngViewer.setMode('render'));
+
           // collision / aero triangles over the whole car
           await h.page.click('#showTris');
           await h.nextFrames(2);

@@ -1,6 +1,6 @@
 # Skin editor spec (draft)
 
-_Status: agreed 2026-11-29; S1 in progress. The lit preview it relies on exists (Layer → Lit (preview))._
+_Status: agreed 2026-11-29. S1a built (Skin mode, flat view with layout/mask/reference, background material, live car); S1b (save/open/export) next._
 
 ## Goal
 Make full-body skins for BeamNG vehicles in a **simplified Photoshop**, inside the viewer:

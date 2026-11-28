@@ -17,7 +17,7 @@ _Last updated: 2026-11-28_
 | E3 | Multi-select, rotate/scale a group, pivots, mirror X | ✅ done (awaiting user's check) |
 | E4 | Snapping to mesh vertices/edges/faces | deferred (user, 2026-11-28) |
 | E5–E6 | Creating nodes/beams, CLI/MCP for agents | planned |
-| TX | Skin editor ([texture-editor-spec.md](texture-editor-spec.md)) | spec drafted 2026-11-29, awaiting review |
+| TX | Skin editor ([texture-editor-spec.md](texture-editor-spec.md)) | S1a done (Skin mode, flat view, background, live car); S1b next |
 
 ## What works now
 **Viewer**
@@ -150,6 +150,14 @@ _Last updated: 2026-11-28_
 ## Lit preview (2026-11-29)
 - **Layer → Lit (preview)**: image-based PBR on the same composited maps as the other views (stage 0 + skin layer on UV set 2): diffuse + specular reflections of a studio room (three.js RoomEnvironment, pre-blurred per roughness), metallic, roughness, AO, emissive, and a **clear coat** lobe per stage (`clearCoatFactor`, `clearCoatRoughnessFactor`, now read from materials.json). ACES tone mapping.
 - Not the game's lighting (no exposure, sun or game environment), and normal maps and the clear-coat map are not used yet. Unlit stays the default (user-approved exception, see CLAUDE.md).
+
+## Skin editor S1a (2026-11-29)
+- **Skin** is the third position of the mode switch (Render | JBeam | Skin). The flat skin image fills the left half, the car the right half; the node wire is hidden.
+- The skin stage (stage 1 on UV set 2) of every **skin material** on the car draws from three live canvases (colour, metallic, roughness) instead of its files while Skin mode is on; leaving puts the files back. File textures arriving meanwhile are kept, not shown.
+- **Background material** (colour, metal, rough) for a blank skin; the car updates as you drag (lit by default, "Lit car" toggles).
+- **Flat view guides:** the **skin UV layout** drawn from the meshes (132k edges on the patrol ETK800), the **skin mask** (darkened where the game never shows a skin), and the vehicle's **current skin as a faded reference**. View colour / metallic / roughness. Wheel zooms around the pointer; right/middle (or Alt) drag pans; Fit.
+- Verified on the patrol ETK800: the layout lines sit on the panels of the real `politi_patrol.png` (no flip or mirror); the canvas aspect follows the reference (2:1).
+- Next: S1b (project save/open in `<mod>/skins/`, PNG export at a chosen size, never over the current skin files).
 
 ## Next step
 Wait for the user's check of E2, triangles and E3. Then the texture editor (scope to be discussed with the user first); E4 is deferred. Then E3 (multi-select, rotate/scale a group, pivots, mirror X), triangles as a toggle with a details card, then E4 (snapping to mesh vertices/edges/faces). Later ideas are in [ideas.md](ideas.md).

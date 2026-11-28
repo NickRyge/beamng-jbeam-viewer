@@ -68,6 +68,10 @@ src/
                             edit bar, HUD, part overview, click cards, back/forward history, Frame / F, move gizmo -> edit/moveNodes); the extension
                             tracks the jbeam text cursor (cursorOf/postFocus/focusPart in extension.ts)
     groupEdit.ts            E3 math (pure): group transform about a pivot, mirror partners (l/r name, else -x), centre
+    skinEdit.ts             Skin editor document (JSON, UV space) + SkinRaster: colour/metallic/roughness canvases as
+                            live CanvasTextures (flipY off: row 0 = v 0, like the skin PNGs)
+    skinView.ts             Skin editor flat view: own WebGL context, pan/zoom, channel view, layout/mask/reference guides
+    textures.ts             Host texture message -> three.js texture (shared by the car view and the flat view)
     triangles.ts            Collision/aero triangles: front face by type, back face magenta, outlines, picking
     editWire.ts             Edit-mode wire: focus / attachment / mesh-bound / cursor tiers drawn on top (round
                             nodes), selection rings, fat cursor/selected/attachment beams, overlap-culled HTML labels

@@ -15,6 +15,8 @@ import {
 } from '../protocol/messages';
 import { EditWire, type EditSelection, type PickSet } from './editWire';
 import { TriangleLayer } from './triangles';
+import { blankSkin, SkinRaster, type SkinDoc } from './skinEdit';
+import { SkinView } from './skinView';
 import { centre, groupTransform, mirrorPartNames, mirrorPartner, mirrorX, selectionAxes, type Vec3 } from './groupEdit';
 import { MeshLayer, type Instance, type MaterialInfo, type MeshTier, type ViewLayer } from './meshes';
 
@@ -62,6 +64,19 @@ const showLabels = $<HTMLInputElement>('showLabels');
 const frameBtn = $<HTMLButtonElement>('frame');
 const snapSelect = $<HTMLSelectElement>('snap');
 const showTris = $<HTMLInputElement>('showTris');
+const flatCanvas = $<HTMLCanvasElement>('flat');
+const skinIn = {
+  color: $<HTMLInputElement>('skinColor'),
+  metal: $<HTMLInputElement>('skinMetal'),
+  rough: $<HTMLInputElement>('skinRough'),
+  channel: $<HTMLSelectElement>('skinChannel'),
+  layout: $<HTMLInputElement>('gLayout'),
+  mask: $<HTMLInputElement>('gMask'),
+  ref: $<HTMLInputElement>('gRef'),
+  refOpacity: $<HTMLInputElement>('gRefOpacity'),
+  lit: $<HTMLInputElement>('skinLit'),
+  fit: $<HTMLButtonElement>('skinFit'),
+};
 const gmButtons = { translate: $<HTMLButtonElement>('gmMove'), rotate: $<HTMLButtonElement>('gmRotate'), scale: $<HTMLButtonElement>('gmScale') };
 const pivotSelect = $<HTMLSelectElement>('pivot');
 const axesSelect = $<HTMLSelectElement>('gizmoAxes');
@@ -176,6 +191,7 @@ renderer.setAnimationLoop(() => {
   renderer.render(scene, camera);
   editWire.updateLabels(camera, canvas, editMode && showLabels.checked);
   tris.resize(canvas.clientWidth, canvas.clientHeight);
+  if (skinMode) skinView?.render();
 });
 
 // ---------------------------------------------------------------- state
@@ -264,6 +280,7 @@ function rebuildGeometry(): void {
   tris.clear();
   if (!wf) return;
   buildTriangles(wf);
+  if (skinMode) return; // the skin editor shows meshes only
   if (editMode) {
     editWire.build(wf, focus, { contextWire: ctxWire.checked, partHidden: wf.partPaths.map(isHidden), sel, partners: gizmoPartners });
     nodeSets = editWire.nodeSets;
@@ -480,7 +497,7 @@ canvas.addEventListener(
 );
 canvas.addEventListener('pointerdown', (ev) => (downAt = { x: ev.clientX, y: ev.clientY }));
 canvas.addEventListener('pointerup', (ev) => {
-  if (ev.button !== 0) return; // right = pan, 3/4 = back/forward
+  if (ev.button !== 0 || skinMode) return; // right = pan, 3/4 = back/forward; skin mode: car clicks come in S5
   gizmo.enabled = true;
   if (gizmoTouched) {
     gizmoTouched = false;
@@ -593,7 +610,7 @@ function setEditMode(on: boolean): void {
   editMode = on;
   document.body.classList.toggle('editing', on);
   cursorMarker.visible = on && !!cursor3d;
-  for (const s of modeSwitch.querySelectorAll('span')) s.classList.toggle('on', (s.dataset.mode === 'jbeam') === on);
+  updateSwitch();
   hover.style.display = 'none';
   sel = {};
   hideCard();
@@ -614,8 +631,122 @@ function setEditMode(on: boolean): void {
 }
 modeSwitch.addEventListener('click', (e) => {
   const mode = (e.target as HTMLElement).dataset.mode;
-  if (mode) setEditMode(mode === 'jbeam');
+  if (mode === 'render' || mode === 'jbeam' || mode === 'skin') setMode(mode);
 });
+
+function updateSwitch(): void {
+  const mode = skinMode ? 'skin' : editMode ? 'jbeam' : 'render';
+  for (const s of modeSwitch.querySelectorAll('span')) s.classList.toggle('on', s.dataset.mode === mode);
+}
+
+/** Render | JBeam | Skin */
+function setMode(mode: 'render' | 'jbeam' | 'skin'): void {
+  if (mode === 'skin') {
+    if (editMode) setEditMode(false);
+    enterSkin();
+  } else {
+    if (skinMode) leaveSkin();
+    setEditMode(mode === 'jbeam');
+  }
+  updateSwitch();
+}
+
+// ---------------------------------------------------------------- skin editor (docs/texture-editor-spec.md)
+let skinMode = false;
+const skinRaster = new SkinRaster();
+let skinDoc: SkinDoc | undefined;
+/** created on first use: a second WebGL context only when the skin editor is opened */
+let skinView: SkinView | undefined;
+let skinInfo: ReturnType<MeshLayer['skinInfo']> | undefined;
+let layerBeforeSkin: ViewLayer = 'full';
+
+function enterSkin(): void {
+  if (skinMode) return;
+  skinMode = true;
+  document.body.classList.add('skinning');
+  hover.style.display = 'none';
+  if (!skinView) {
+    skinView = new SkinView(flatCanvas, send, skinRaster.textures);
+    skinView.onChange = renderHud;
+  }
+  skinDoc ??= blankSkin(summary?.model ?? 'vehicle');
+  syncSkinInputs();
+  skinRaster.render(skinDoc);
+  meshes.setSkinOverride(skinRaster.textures);
+  layerBeforeSkin = meshes.getLayer();
+  applyCarLayer();
+  resize();
+  rebuildGeometry(); // no node/beam wire while painting
+  refreshSkin();
+  skinView.fit();
+  renderHud();
+}
+
+function leaveSkin(): void {
+  if (!skinMode) return;
+  skinMode = false;
+  document.body.classList.remove('skinning');
+  meshes.setSkinOverride(undefined);
+  layerSelect.value = layerBeforeSkin;
+  meshes.setLayer(layerBeforeSkin);
+  resize();
+  rebuildGeometry();
+  renderHud();
+}
+
+function applyCarLayer(): void {
+  const l: ViewLayer = skinIn.lit.checked ? 'lit' : 'full';
+  layerSelect.value = l;
+  meshes.setLayer(l);
+}
+
+/** Skin materials, layout, reference and mask from what is loaded now (after meshes/materials arrive). */
+function refreshSkin(): void {
+  if (!skinMode || !skinView) return;
+  skinInfo = meshes.skinInfo();
+  skinView.setLayout(skinInfo.layout);
+  skinView.setSources(skinInfo.colorMap, skinInfo.mask);
+  applyGuides();
+  renderHud();
+}
+
+function applyGuides(): void {
+  skinView?.setGuides({ layout: skinIn.layout.checked, mask: skinIn.mask.checked, reference: skinIn.ref.checked, refOpacity: Number(skinIn.refOpacity.value) / 100 });
+}
+
+function syncSkinInputs(): void {
+  if (!skinDoc) return;
+  skinIn.color.value = skinDoc.background.color;
+  skinIn.metal.value = String(Math.round(skinDoc.background.metallic * 100));
+  skinIn.rough.value = String(Math.round(skinDoc.background.roughness * 100));
+}
+
+for (const el2 of [skinIn.color, skinIn.metal, skinIn.rough]) {
+  el2.addEventListener('input', () => {
+    if (!skinDoc) return;
+    skinDoc.background = { color: skinIn.color.value, metallic: Number(skinIn.metal.value) / 100, roughness: Number(skinIn.rough.value) / 100 };
+    skinRaster.render(skinDoc);
+  });
+}
+skinIn.channel.addEventListener('change', () => skinView?.setChannel(Number(skinIn.channel.value)));
+for (const el2 of [skinIn.layout, skinIn.mask, skinIn.ref, skinIn.refOpacity]) el2.addEventListener('input', applyGuides);
+skinIn.lit.addEventListener('change', applyCarLayer);
+skinIn.fit.addEventListener('click', () => skinView?.fit());
+
+function skinHud(): string[] {
+  const lines = ['🎨 Skin editor (S1: background only so far)'];
+  const info = skinInfo;
+  if (!info || !info.materials.length) {
+    lines.push('This config has no skin: it needs a paint_design / skin part whose material puts a layer on the skin UV.');
+  } else {
+    lines.push(`Skin materials: ${info.materials.join(', ')}`);
+    const st = skinView?.state();
+    if (skinDoc) lines.push(`Canvas ${skinDoc.width}×${skinDoc.height} · layout ${st?.layoutLines ?? 0} edges · mask ${st?.maskLoaded ? '✓' : '–'} · reference ${st?.refLoaded ? '✓' : '–'}`);
+  }
+  lines.push('Flat view: wheel = zoom, right/middle drag (or Alt+drag) = pan.');
+  if (liveNote) lines.push(liveNote);
+  return lines;
+}
 partsBtn.addEventListener('click', () => {
   overviewOpen = !overviewOpen;
   renderOverview();
@@ -1359,6 +1490,10 @@ function renderSide(): void {
 }
 
 function renderHud(): void {
+  if (skinMode) {
+    hud.textContent = skinHud().join('\n');
+    return;
+  }
   if (editMode) {
     const lines = focusHud();
     if (errors.length) lines.unshift(`⚠ ${errors.length} viewer error(s), see Output → BeamNG Viewer`);
@@ -1422,6 +1557,14 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
     hidden: [...hidden],
     selectedPart,
     reloadNote,
+    skin: {
+      mode: skinMode,
+      materials: skinInfo?.materials ?? [],
+      view: skinView?.state(),
+      overridden: meshes.skinOverridden(),
+      centre: skinMode ? skinRaster.sample(0.5, 0.5) : undefined,
+      doc: skinDoc,
+    },
     liveNote,
     triangles: tris.count(),
     edit: {
@@ -1443,6 +1586,8 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
   }),
   /** Toggle edit mode like the Render | JBeam switch. */
   setEditMode: (on: boolean): void => modeSwitch.querySelector<HTMLElement>(`[data-mode="${on ? 'jbeam' : 'render'}"]`)!.click(),
+  /** Render | JBeam | Skin, like the switch. */
+  setMode: (mode: 'render' | 'jbeam' | 'skin'): void => modeSwitch.querySelector<HTMLElement>(`[data-mode="${mode}"]`)!.click(),
   /** Client (page) coordinates of a node, for clicking it in tests. */
   nodeScreen,
   /** A node's position as the viewer has it (BeamNG space). */
@@ -1619,6 +1764,7 @@ function handleMessage(m: HostToWebview): void {
       rebuildGeometry();
       renderSide();
       renderHud();
+      refreshSkin();
       break;
     case 'edit/focus':
       if (m.focus?.partName !== focusPartName) {
@@ -1661,6 +1807,7 @@ function handleMessage(m: HostToWebview): void {
       fillBeamCard(m.index, m.details);
       break;
     case 'texture/data':
+      skinView?.onTexture(m.texture).catch((e: unknown) => reportError(`Skin texture ${m.texture.vpath}: ${String(e)}`));
       meshes.onTexture(m.texture).catch((e: unknown) => reportError(`Texture ${m.texture.vpath}: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`));
       break;
   }

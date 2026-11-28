@@ -2,6 +2,7 @@
 // per slot, compressed textures, and per-PBR-layer inspection views.
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { makeTexture, textureCaps } from './textures';
 import type {
   FlexbodyMsg,
   LayerKind,
@@ -275,16 +276,13 @@ void main() {
   gl_FragColor = vec4(color * (0.55 + 0.45 * f), opacity * (0.3 + 0.7 * f * f));
 }`;
 
+/** Skin stage uniforms the skin editor replaces with its live canvases. */
+const SKIN_UNIFORMS = ['map2', 'metallicMap2', 'roughnessMap2'] as const;
+/** A skin material: a layered material whose stage 1 colour is on UV set 2 (the skin UV). */
+export const isSkinMaterial = (def: MaterialMsg | null | undefined): boolean => (def?.layer2?.uv.baseColor ?? 0) === 1;
+
 /** Edit-mode tier of a mesh (docs/editor-spec.md section 2). */
 export type MeshTier = 'cursor' | 'focus' | 'context';
-const FORMATS: Record<string, { format: THREE.CompressedPixelFormat; ext: string }> = {
-  bc1: { format: THREE.RGBA_S3TC_DXT1_Format, ext: 'WEBGL_compressed_texture_s3tc' },
-  bc2: { format: THREE.RGBA_S3TC_DXT3_Format, ext: 'WEBGL_compressed_texture_s3tc' },
-  bc3: { format: THREE.RGBA_S3TC_DXT5_Format, ext: 'WEBGL_compressed_texture_s3tc' },
-  bc4: { format: THREE.RED_RGTC1_Format, ext: 'EXT_texture_compression_rgtc' },
-  bc5: { format: THREE.RED_GREEN_RGTC2_Format, ext: 'EXT_texture_compression_rgtc' },
-  bc7: { format: THREE.RGBA_BPTC_Format, ext: 'EXT_texture_compression_bptc' },
-};
 
 type Send = (m: WebviewToHost) => void;
 
@@ -342,6 +340,8 @@ export class MeshLayer {
   /** slot material -> see-through variant sharing its uniforms (textures arriving later show up in both) */
   private readonly fadeVariants = new Map<THREE.Material, THREE.ShaderMaterial>();
   private readonly cursorOverlays: THREE.Object3D[] = [];
+  /** Skin editor: live canvases replacing the skin stage of every skin material (undefined = the files) */
+  private skinOverride: { color: THREE.Texture; metallic: THREE.Texture; roughness: THREE.Texture } | undefined;
   /** Lit preview environment: a studio room, pre-blurred per roughness (PMREM) */
   private env: THREE.Texture | undefined;
   private envMaxLod = 0;
@@ -352,11 +352,7 @@ export class MeshLayer {
     private readonly send: Send,
   ) {
     parent.add(this.root);
-    this.caps = new Set(
-      ['WEBGL_compressed_texture_s3tc', 'WEBGL_compressed_texture_s3tc_srgb', 'EXT_texture_compression_rgtc', 'EXT_texture_compression_bptc'].filter(
-        (e) => renderer.extensions.has(e),
-      ),
-    );
+    this.caps = textureCaps(renderer);
     this.send({ type: 'capabilities', compressed: [...this.caps] });
     this.fallback = this.makeMaterial(null);
     this.ghost = new THREE.ShaderMaterial({
@@ -629,6 +625,82 @@ export class MeshLayer {
     return p ? [p[0], p[1], p[2]] : undefined;
   }
 
+  /**
+   * Skin editor: draw the skin stage of every skin material from the given live textures (all on UV set 2,
+   * absolute values, factors 1), or put the material's own maps back (undefined).
+   */
+  setSkinOverride(o: { color: THREE.Texture; metallic: THREE.Texture; roughness: THREE.Texture } | undefined): void {
+    this.skinOverride = o;
+    for (const m of this.materials.values()) this.applySkin(m);
+  }
+
+  private applySkin(m: THREE.ShaderMaterial): void {
+    if (!isSkinMaterial(m.userData.def as MaterialMsg | null)) return;
+    const u = m.uniforms;
+    const keys = ['map2', 'hasMap2', 'map2UV', 'metallicMap2', 'hasMetallicMap2', 'metallicMap2UV', 'roughnessMap2', 'hasRoughnessMap2', 'roughnessMap2UV', 'metallic2Factor', 'roughness2Factor'];
+    let saved = m.userData.skinSaved as Record<string, unknown> | undefined;
+    if (this.skinOverride) {
+      if (!saved) {
+        saved = {};
+        for (const k of keys) saved[k] = u[k]!.value;
+        saved.color2 = (u.color2!.value as THREE.Vector4).clone();
+        m.userData.skinSaved = saved;
+      }
+      const o = this.skinOverride;
+      Object.assign(u.map2!, { value: o.color });
+      Object.assign(u.metallicMap2!, { value: o.metallic });
+      Object.assign(u.roughnessMap2!, { value: o.roughness });
+      for (const k of ['hasMap2', 'hasMetallicMap2', 'hasRoughnessMap2', 'map2UV', 'metallicMap2UV', 'roughnessMap2UV', 'metallic2Factor', 'roughness2Factor']) u[k]!.value = 1;
+      (u.color2!.value as THREE.Vector4).set(1, 1, 1, 1);
+    } else if (saved) {
+      for (const k of keys) u[k]!.value = saved[k];
+      (u.color2!.value as THREE.Vector4).copy(saved.color2 as THREE.Vector4);
+      delete m.userData.skinSaved;
+    }
+  }
+
+  /** Skin materials on the car, the files their skin stage uses, and the skin UV layout (line pairs in UV set 2). */
+  skinInfo(): { materials: string[]; colorMap?: string; mask?: string; layout: Float32Array } {
+    const materials = new Set<string>();
+    let colorMap: string | undefined;
+    let mask: string | undefined;
+    const seen = new Set<string>();
+    const lines: number[] = [];
+    for (const { obj, inst } of this.objects) {
+      if (!(obj instanceof THREE.Mesh) || inst.kind === 'light') continue;
+      const g = obj.geometry as THREE.BufferGeometry;
+      const slots = g.userData.slots as string[] | undefined;
+      const uvB = g.getAttribute('uvB') as THREE.BufferAttribute | undefined;
+      const index = g.getIndex();
+      if (!slots || !uvB || !index) continue;
+      g.groups.forEach((grp, gi) => {
+        const name = override(slots[grp.materialIndex ?? gi] ?? '', inst);
+        const def = this.materialDefs[name];
+        if (!isSkinMaterial(def)) return;
+        materials.add(def!.name);
+        colorMap ??= def!.layer2!.maps.baseColor;
+        mask ??= def!.layer2!.maps.opacity;
+        const key = `${g.uuid}|${gi}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        for (let i = grp.start; i + 2 < grp.start + grp.count; i += 3) {
+          const a = index.getX(i);
+          const b = index.getX(i + 1);
+          const c = index.getX(i + 2);
+          for (const [p, q] of [[a, b], [b, c], [c, a]] as const) lines.push(uvB.getX(p), uvB.getY(p), uvB.getX(q), uvB.getY(q));
+        }
+      });
+    }
+    return { materials: [...materials].sort(), colorMap, mask, layout: Float32Array.from(lines) };
+  }
+
+  /** How many skin materials currently draw from the skin editor (for tests). */
+  skinOverridden(): number {
+    let n = 0;
+    for (const m of this.materials.values()) if (m.userData.skinSaved) n++;
+    return n;
+  }
+
   /** The lit preview's environment (created on first use; the studio room three.js ships). */
   private environment(): THREE.Texture {
     if (!this.env) {
@@ -762,6 +834,7 @@ export class MeshLayer {
     m.userData.blended = blended;
     m.userData.zWrite = !!def?.zWrite;
     m.userData.def = def;
+    if (this.skinOverride) this.applySkin(m);
     return m;
   }
 
@@ -782,6 +855,13 @@ export class MeshLayer {
   }
 
   private bind(slot: TexSlot, t: THREE.Texture): void {
+    // while the skin editor drives the skin stage, a file texture arriving late is kept for later, not shown
+    const saved = slot.material.userData.skinSaved as Record<string, unknown> | undefined;
+    if (saved && (SKIN_UNIFORMS as readonly string[]).includes(slot.uniform)) {
+      saved[slot.uniform] = t;
+      saved[hasName(slot.uniform)] = 1;
+      return;
+    }
     slot.material.uniforms[slot.uniform]!.value = t;
     slot.material.uniforms[hasName(slot.uniform)]!.value = 1;
   }
@@ -803,42 +883,10 @@ export class MeshLayer {
     }
   }
 
-  private async makeTexture(msg: Exclude<TextureMsg, { kind: 'error' }>, srgb: boolean): Promise<THREE.Texture | undefined> {
-    let tex: THREE.Texture;
-    if (msg.kind === 'image') {
-      const bmp = await createImageBitmap(new Blob([msg.bytes as BlobPart], { type: msg.mime }), { imageOrientation: 'none' });
-      tex = new THREE.Texture(bmp);
-      tex.flipY = false;
-      tex.generateMipmaps = true;
-      tex.minFilter = THREE.LinearMipmapLinearFilter;
-    } else if (msg.format === 'rgba8') {
-      const mips = msg.mips.map((data, i) => ({ data, width: Math.max(1, msg.width >> i), height: Math.max(1, msg.height >> i) }));
-      const d = new THREE.DataTexture(mips[0]!.data, msg.width, msg.height, THREE.RGBAFormat);
-      d.mipmaps = msg.completeChain ? (mips as unknown as THREE.DataTexture['mipmaps']) : [];
-      d.minFilter = msg.completeChain ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter;
-      tex = d;
-    } else {
-      const f = FORMATS[msg.format];
-      if (!f || !this.caps.has(f.ext)) {
-        this.warnOnce(`fmt:${msg.format}`, `This GPU/webview cannot decode ${msg.format.toUpperCase()} textures (${f?.ext}); those maps are skipped.`);
-        return undefined;
-      }
-      const mips = msg.mips.map((data, i) => ({ data, width: Math.max(1, msg.width >> i), height: Math.max(1, msg.height >> i) }));
-      const c = new THREE.CompressedTexture(mips as unknown as ImageData[], msg.width, msg.height, f.format);
-      c.minFilter = msg.completeChain ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter;
-      c.generateMipmaps = false;
-      tex = c;
-    }
-    let useSrgb = srgb;
-    if (srgb && msg.kind === 'compressed' && ['bc1', 'bc2', 'bc3'].includes(msg.format) && !this.caps.has('WEBGL_compressed_texture_s3tc_srgb')) {
-      useSrgb = false; // no sRGB DXT support: upload as linear (slightly too bright) rather than fail
-    }
-    tex.colorSpace = useSrgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-    tex.anisotropy = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
-    tex.needsUpdate = true;
-    return tex;
+  private makeTexture(msg: Exclude<TextureMsg, { kind: 'error' }>, srgb: boolean): Promise<THREE.Texture | undefined> {
+    return makeTexture(msg, srgb, this.renderer, this.caps, (k, m) => this.warnOnce(k, m));
   }
+
 
   private warnOnce(key: string, message: string): void {
     if (this.warned.has(key)) return;

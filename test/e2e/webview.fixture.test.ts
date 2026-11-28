@@ -530,8 +530,11 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setEditMode(false));
     // render mode takes updates too
     await h.send({ type: 'vehicle/update', version: PROTOCOL_VERSION, data: loaded.data, changed: ['car.jbeam'], millis: 3 });
-    await h.nextFrames(1);
-    expect((await st()).visibleNodes).toBe(4);
+    // wait for the real condition (postMessage is async); on failure say what the page had
+    await h.waitFor('s.visibleNodes === 4', 5000).catch(async () => {
+      const x = (await h.state()) as unknown as { visibleNodes: number; hidden: string[] };
+      throw new Error(`visibleNodes ${x.visibleNodes}, hidden ${JSON.stringify(x.hidden)}`);
+    });
     expect(h.problems()).toEqual([]);
   }, 60_000);
 
@@ -832,6 +835,83 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     e = await st();
     expect(e.gizmo!.pivot.map((v) => +v.toFixed(6))).toEqual([0.5, 0.5, 0]);
     await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setEditMode(false));
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
+
+  it('Skin mode (S1a): flat canvas + car share the live skin, background material, guides, back to render restores the files', async () => {
+    for (const m of MESSAGES) await h.send(m);
+    await h.nextFrames(2);
+    type V = { __beamngViewer: { setMode(m: string): void } };
+    type Skin = {
+      mode: boolean;
+      materials: string[];
+      view?: { layoutLines: number; refLoaded: boolean; maskLoaded: boolean; aspect: number };
+      overridden: number;
+      centre?: { color: number[]; metallic: number[]; roughness: number[] };
+    };
+    const skin = async () => ((await h.state()) as unknown as { skin: Skin; layer: string }).skin;
+    const layer = async () => (await h.state()).layer;
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    expect(await h.page.evaluate(() => document.body.classList.contains('skinning'))).toBe(true);
+    let s = await skin();
+    expect(s.mode).toBe(true);
+    expect(s.materials).toEqual(['car.skin.politi']); // the material's own name, not the slot
+    expect(s.overridden).toBe(1);
+    expect(s.view!.layoutLines).toBe(36); // the cube's 12 triangles
+    expect(await layer()).toBe('lit'); // the car is lit while painting
+    // the reference (current skin colour) and the skin mask come from the host like any texture
+    for (let i = 0; i < 50 && h.fromWebview.filter((m) => m.type === 'texture/request').length > replies.length; i++) await h.page.waitForTimeout(50);
+    await Promise.all(replies);
+    await h.nextFrames(2);
+    s = await skin();
+    expect(s.view!.refLoaded && s.view!.maskLoaded).toBe(true);
+    // blank skin: white, metallic 0, roughness 0.5
+    expect(s.centre!.color).toEqual([255, 255, 255, 255]);
+    expect(s.centre!.metallic[0]).toBe(0);
+    expect(s.centre!.roughness[0]).toBe(128);
+
+    // background material
+    const set = (id: string, v: string) =>
+      h.page.locator(`#${id}`).evaluate((el: HTMLInputElement, val) => {
+        el.value = val;
+        el.dispatchEvent(new Event('input'));
+      }, v);
+    await set('skinColor', '#ff0000');
+    await set('skinMetal', '100');
+    await set('skinRough', '20');
+    s = await skin();
+    expect(s.centre!.color).toEqual([255, 0, 0, 255]);
+    expect(s.centre!.metallic[0]).toBe(255);
+    expect(s.centre!.roughness[0]).toBe(51);
+
+    // channel view, guides, fit, zoom and pan in the flat view, unlit car
+    await h.page.selectOption('#skinChannel', '1');
+    await h.page.selectOption('#skinChannel', '0');
+    for (const id of ['gLayout', 'gMask', 'gRef', 'gRef', 'skinLit']) await h.page.click(`#${id}`);
+    expect(await layer()).toBe('full');
+    await h.page.click('#skinLit');
+    await h.page.click('#skinFit');
+    const flat = (await h.page.locator('#flat').boundingBox())!;
+    await h.page.mouse.move(flat.x + flat.width / 2, flat.y + flat.height / 2);
+    await h.page.mouse.wheel(0, -300);
+    await h.page.mouse.down({ button: 'right' });
+    await h.page.mouse.move(flat.x + flat.width / 2 + 60, flat.y + flat.height / 2 + 30, { steps: 3 });
+    await h.page.mouse.up({ button: 'right' });
+    await h.nextFrames(2);
+    await h.screenshot('fixture-skin.png');
+
+    // back to render: the skin stage draws from its files again, the layer is restored
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    s = await skin();
+    expect(s.mode).toBe(false);
+    expect(s.overridden).toBe(0);
+    expect(await layer()).toBe('full');
+    // JBeam <-> Skin directly
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('jbeam'));
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    expect((await skin()).mode).toBe(true);
+    expect(await h.page.evaluate(() => document.body.classList.contains('editing'))).toBe(false);
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
     expect(h.problems()).toEqual([]);
   }, 60_000);
 });
