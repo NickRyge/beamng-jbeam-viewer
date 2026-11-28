@@ -242,6 +242,8 @@ export class MeshLayer {
   private readonly fallback: THREE.ShaderMaterial;
   private readonly lightGeo = new THREE.SphereGeometry(0.02, 12, 8);
   private layer: ViewLayer = 'full';
+  /** Paint override (linear RGB); undefined = the .pc paint */
+  private paint: [number, number, number] | undefined;
 
   constructor(
     parent: THREE.Object3D,
@@ -379,6 +381,31 @@ export class MeshLayer {
     }
   }
 
+  /** Set the paint (linear RGB) for paint-taking materials; undefined = back to the .pc paint. */
+  setPaint(rgb: [number, number, number] | undefined): void {
+    this.paint = rgb;
+    for (const m of this.materials.values()) {
+      const def = m.userData.def as MaterialMsg | null;
+      if (!def?.usesPaint) continue;
+      const f = def.baseColorFactor;
+      const p = rgb ?? this.paints[0]?.baseColor ?? [1, 1, 1];
+      (m.uniforms.color!.value as THREE.Vector4).set(f[0] * p[0], f[1] * p[1], f[2] * p[2], f[3]);
+    }
+  }
+
+  /** The .pc's first paint (linear RGB), if any. */
+  pcPaint(): [number, number, number] | undefined {
+    const p = this.paints[0]?.baseColor;
+    return p ? [p[0], p[1], p[2]] : undefined;
+  }
+
+  /** Base-colour uniform per slot (for tests). */
+  materialColors(): Record<string, number[]> {
+    const out: Record<string, number[]> = {};
+    for (const [slot, m] of this.materials) out[slot] = (m.uniforms.color!.value as THREE.Vector4).toArray();
+    return out;
+  }
+
   getLayer(): ViewLayer {
     return this.layer;
   }
@@ -426,9 +453,9 @@ export class MeshLayer {
   private makeMaterial(def: MaterialMsg | null): THREE.ShaderMaterial {
     const f = def?.baseColorFactor ?? [0.6, 0.6, 0.62, 1];
     const color = new THREE.Vector4(f[0], f[1], f[2], f[3]);
-    if (def?.usesPaint && this.paints[0]) {
-      const p = this.paints[0].baseColor;
-      color.set(color.x * p[0], color.y * p[1], color.z * p[2], color.w);
+    if (def?.usesPaint) {
+      const p = this.paint ?? this.paints[0]?.baseColor;
+      if (p) color.set(color.x * p[0], color.y * p[1], color.z * p[2], color.w);
     }
     if (def?.opacityFactor !== undefined) color.w *= def.opacityFactor;
     // only materials that actually blend are transparent (see MaterialIndex.translucent)

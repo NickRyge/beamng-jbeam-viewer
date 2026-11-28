@@ -10,7 +10,7 @@ _Last updated: 2026-11-27_
 | M2 | .pc → slot tree → variables → unify → nodes/beams wireframe, part tree, click-to-source | ✅ done |
 | M3 | Flexbodies (.cdae) + materials + textures (DDS incl. BC7), unlit | ✅ done |
 | M4 | Props, light markers + cones, per-PBR-layer views, UV checker | ✅ done (awaiting user's check) |
-| M5 | Live reload ✅, direct DAE loading ✅, paint picker, Problems/vehicle-list polish | ⏭ in progress |
+| M5 | Live reload ✅, direct DAE loading ✅, paint picker ✅, Problems/vehicle-list polish | ⏭ in progress |
 
 ## What works now
 **Viewer**
@@ -23,6 +23,7 @@ _Last updated: 2026-11-27_
   - Flexbodies / Props / Lights / Cones / Nodes / Beams / Colour by part / Unbound.
 - **Hover a mesh:** shows its material and the map shown in the current layer.
 - **Shift+click:** opens the material definition in materials.json.
+- **Paint picker:** toolbar colour picker recolours materials that take the vehicle paint (instanceDiffuse / colour palette); Reset returns to the .pc paint. Live reloads keep an override; a new vehicle resets it.
 - **Direct .dae loading:** loose mod .dae files are read directly (no game spawn needed); the game's 	emp/ cdae is only a fallback. Verified identical to the compiled .cdae on vanilla etk800 and all 69 police-mod objects.
 - **Live reload:** saving a .jbeam, .pc, *materials.json, .dae/.cdae or texture (or the game recompiling a mesh into 	emp/) reloads affected viewers (own vehicle dir, common, or own .pc). Camera, layer, hidden slots and selection are kept; the HUD says what changed. New/deleted files remount the sources.
 - **Skins:** `paint_design` / `skin_*` parts pick `M.skin.<name>` / `M.<skinType>.<name>` materials from any materials.json (e.g. the police livery). Layered materials (stage 1 on UV set 2, masked by an opacity map) are composited.

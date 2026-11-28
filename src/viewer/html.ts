@@ -64,6 +64,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
       <option value="uv">UV checker</option>
     </select>
   </label>
+  <label title="Vehicle paint (applies to materials that take the .pc paint: instanceDiffuse / colour palette)">Paint <input type="color" id="paintColor" value="#cccccc"> <button id="paintReset" type="button" title="Back to the .pc paint">Reset</button></label>
   <label><input type="checkbox" id="showMeshes" checked> Flexbodies</label>
   <label><input type="checkbox" id="showProps" checked> Props</label>
   <label title="SPOTLIGHT / POINTLIGHT props (position markers)"><input type="checkbox" id="showLights" checked> Lights</label>

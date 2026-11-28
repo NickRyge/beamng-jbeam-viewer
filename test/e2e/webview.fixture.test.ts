@@ -244,4 +244,23 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(fresh.selectedPart).toBeUndefined();
     expect(h.problems()).toEqual([]);
   }, 60_000);
+  it('paint picker recolours only paint-taking materials; reset returns to the .pc paint', async () => {
+    // replay the vehicle (the previous test ended with a bare reload)
+    for (const m of MESSAGES) await h.send(m);
+    await h.nextFrames(2);
+    const colors = async () => ((await h.state()) as unknown as { materialColors: Record<string, number[]> }).materialColors;
+    const close = (a: number[], b: number[]) => a.every((v, i) => Math.abs(v - b[i]!) < 1e-3);
+    const before = await colors();
+    expect(close(before.paint!, [0.8, 0.1, 0.1, 1])).toBe(true); // fixture .pc paint
+    await h.page.locator('#paintColor').evaluate((el: HTMLInputElement) => {
+      el.value = '#00ff00';
+      el.dispatchEvent(new Event('input'));
+    });
+    const after = await colors();
+    expect(close(after.paint!, [0, 1, 0, 1])).toBe(true);
+    expect(after.glass).toEqual(before.glass); // not a paint material
+    await h.page.click('#paintReset');
+    expect(close((await colors()).paint!, [0.8, 0.1, 0.1, 1])).toBe(true);
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
 });

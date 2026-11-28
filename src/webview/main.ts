@@ -330,6 +330,22 @@ function materialLines(mat: MaterialInfo | undefined): string[] {
   return lines;
 }
 
+const paintColor = $<HTMLInputElement>('paintColor');
+const paintReset = $<HTMLButtonElement>('paintReset');
+/** Show the .pc paint in the picker (three.js converts linear <-> sRGB hex). */
+function syncPaintPicker(): void {
+  const p = meshes.pcPaint();
+  paintColor.value = p ? `#${new THREE.Color(p[0], p[1], p[2]).getHexString()}` : '#cccccc';
+}
+paintColor.addEventListener('input', () => {
+  const c = new THREE.Color(paintColor.value); // sRGB hex -> linear working space
+  meshes.setPaint([c.r, c.g, c.b]);
+});
+paintReset.addEventListener('click', () => {
+  meshes.setPaint(undefined);
+  syncPaintPicker();
+});
+
 const layerSelect = $<HTMLSelectElement>('layer');
 layerSelect.addEventListener('change', () => {
   meshes.setLayer(layerSelect.value as ViewLayer);
@@ -512,6 +528,7 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
     materials: meshes.materialFlags(),
     layer: meshes.getLayer(),
     camera: camera.position.toArray(),
+    materialColors: meshes.materialColors(),
     hidden: [...hidden],
     selectedPart,
     reloadNote,
@@ -568,7 +585,9 @@ function handleMessage(m: HostToWebview): void {
         hidden.clear();
         selectedPart = undefined;
       }
+      if (!keepView) meshes.setPaint(undefined); // a new vehicle starts with its .pc paint; reloads keep an override
       meshes.setVehicle(data);
+      if (!keepView) syncPaintPicker();
       partColors.length = 0;
       for (let i = 0; i < (data.wireframe?.partPaths.length ?? 0); i++) partColors.push(partColor(i));
       vehicleRoot.updateMatrixWorld(true);
