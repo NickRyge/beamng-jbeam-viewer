@@ -44,6 +44,17 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   .sev-error { color: var(--vscode-errorForeground); }
   .sev-warning { color: var(--vscode-editorWarning-foreground); }
   .muted { opacity: .6; padding: 8px; }
+  /* edit mode (docs/editor-spec.md): no side panel, a slim edit bar, node labels */
+  body.editing { --side: 0px; }
+  body.editing #side, body.editing #toolbar { display: none; }
+  #editbar { position: absolute; left: 8px; top: 8px; display: none; gap: 6px; flex-wrap: wrap; align-items: center; }
+  body.editing #editbar { display: flex; }
+  #editbar > * { background: var(--vscode-editorWidget-background); padding: 3px 6px; border-radius: 3px; user-select: none; }
+  #editbar button, #toolbar button.edit { color: inherit; border: 1px solid var(--vscode-panel-border, #555); cursor: pointer; font: inherit; }
+  #editbar button.on { border-color: var(--vscode-focusBorder); background: var(--vscode-list-activeSelectionBackground); }
+  #editbar input[type=range] { width: 80px; vertical-align: middle; }
+  #labels { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none; }
+  .nlabel { position: absolute; left: 0; top: 0; font: 10px var(--vscode-editor-font-family, monospace); text-shadow: 0 0 2px #000, 0 0 2px #000; white-space: nowrap; display: none; }
 </style>
 </head>
 <body>
@@ -53,6 +64,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
 </div>
 <canvas id="view"></canvas>
 <div id="toolbar">
+  <button id="editEnter" class="edit" type="button" title="Edit mode: the part under the text cursor is highlighted, the rest fades out">✎ Edit</button>
   <label title="Show one PBR layer of every material. Hatched = no map, the material's factor is shown.">Layer
     <select id="layer">
       <option value="full">Full (base colour)</option>
@@ -76,6 +88,16 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <label><input type="checkbox" id="colorByPart" checked> Colour by part</label>
   <label title="Flexbodies whose node groups are empty (the game does not draw them)"><input type="checkbox" id="showHidden"> Unbound</label>
 </div>
+<div id="editbar">
+  <button id="editExit" type="button" class="on" title="Leave edit mode">✎ Edit</button>
+  <button id="pin" type="button" title="Keep this part focused while the cursor moves elsewhere">📌 Pin</button>
+  <button id="frame" type="button" title="Point the camera at the focused part (F)">Frame</button>
+  <label title="Opacity of the focused part's meshes">Part <input type="range" id="focusOpacity" min="0" max="100" value="60"></label>
+  <label title="Opacity of all other meshes">Rest <input type="range" id="ctxOpacity" min="0" max="100" value="15"></label>
+  <label title="Show the nodes and beams of other parts, dimmed"><input type="checkbox" id="ctxWire"> Other wire</label>
+  <label title="Node names"><input type="checkbox" id="showLabels" checked> Labels</label>
+</div>
+<div id="labels"></div>
 <div id="hud">Loading…</div>
 <div id="hover"></div>
 <script nonce="${o.nonce}" src="${o.scriptUri}"></script>

@@ -94,7 +94,7 @@ Tags: **[verified]** = checked against game source or real data (test or probe n
   - `*.probe.test.ts` (`BEAMNG_PROBES=1`) are fitting experiments against vanilla data — how unknown engine conventions were discovered. Keep them; rerun after game updates.
   - Tests run with `--throw-deprecation`: the user wants zero deprecation warnings.
 - **Crash triage:** VS Code logs at `%APPDATA%/Code/logs/<latest>/` (`main.log`, `window*/exthost/`).
-- **Tooling traps (Windows):** PowerShell eats backticks and `$` in replacement strings and turns `` `n `` into newlines — prefer the Edit tool or a Python heredoc for code edits. Node is 20.4. Git warns about CRLF→LF; harmless.
+- **Tooling traps (Windows):** PowerShell eats backticks and `$` in replacement strings and turns `` `n `` into newlines — prefer the Edit tool or a Python heredoc for code edits. Python run from a Bash-tool heredoc also mangled escapes: a backslash-n in a Python string became a real newline and backslash-r a raw CR in the patched file. For code with escapes, write the patch script to a file first (scratchpad), or use the Edit tool. Node is 20.4. Git warns about CRLF→LF; harmless.
 
 ## 9. How to find out something new
 

@@ -5,7 +5,7 @@
  */
 import { parsePc, type VehicleConfig } from '../config/PcFile';
 import type { PartIndex } from '../jbeam/index/PartIndex';
-import { loadVehicle } from '../jbeam/loadVehicle';
+import { loadVehicle, type LoadedVehicle } from '../jbeam/loadVehicle';
 import type { MaterialIndex } from '../material/MaterialIndex';
 import type { MeshIndex } from '../mesh/MeshIndex';
 import { PROTOCOL_VERSION, type DiagnosticMsg, type HostToWebview, type MaterialMsg } from '../protocol/messages';
@@ -23,6 +23,8 @@ export interface ViewContext {
 export interface ViewSink {
   post(msg: HostToWebview): void;
   log(line: string): void;
+  /** The resolved vehicle, before any message is posted (edit mode computes focus from it). */
+  loaded?(v: LoadedVehicle): void;
 }
 
 /** Loads the vehicle and posts vehicle/loaded, mesh/data…, materials, meshes/done. Returns the assets (textures are served on request). */
@@ -43,6 +45,7 @@ export async function runVehicleView(
     pc = parsed.config;
   }
   const loaded = await loadVehicle(ctx.index, model, pc);
+  sink.loaded?.(loaded);
   const counts = loaded.assembled ? `${loaded.assembled.nodes.size} nodes, ${loaded.assembled.beams.length} beams` : 'nothing assembled';
   sink.log(`Loaded ${model} ${config ?? '(defaults)'}: ${counts} ${JSON.stringify(loaded.timings)}`);
   for (const d of loaded.diagnostics.list) {

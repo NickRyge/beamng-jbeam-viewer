@@ -45,6 +45,34 @@ export async function run(): Promise<void> {
       api.closeViewers();
       api.logLines.length = 0;
     }
+    // edit mode: the jbeam text cursor drives the viewer's focus
+    const modPath = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    const spotFile = modPath && `${modPath}/vehicles/etk800/etk800_politi_spotlight.jbeam`;
+    if (spotFile && fs.existsSync(spotFile)) {
+      await api.openViewer('etk800', process.env.BEAMNG_TEST_CONFIG || '/vehicles/etk800/854_politi_patrol_A.pc');
+      await waitFor(() => api.panels().length > 0 && api.panels().every((p) => p.ready), 60_000, 'edit viewer ready');
+      await waitFor(() => api.logLines.some((l) => l.startsWith('Meshes:')), 60_000, 'edit viewer meshes');
+      const focusLog = () => api.panels()[0]!.focusLog;
+      api.setEditMode(true);
+      await waitFor(() => focusLog().length > 0, 10_000, 'first focus');
+      const doc = await vscode.workspace.openTextDocument(spotFile);
+      const ed = await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.Beside, preserveFocus: false });
+      const lines = doc.getText().split(/\r?\n/);
+      const nodeLine = lines.findIndex((l, i) => i > lines.findIndex((x) => /"etk800_politi_spotlight"\s*:/.test(x)) && /\["polSpot/.test(l));
+      if (nodeLine < 0) throw new Error('no polSpot node row in the spotlight part');
+      ed.selection = new vscode.Selection(nodeLine, 8, nodeLine, 8);
+      await waitFor(() => focusLog().some((f) => f.startsWith('etk800_politi_spotlight cursor:1n')), 10_000, `focus on the spotlight node row (log: ${focusLog().join(' | ')})`);
+      // outside any part
+      ed.selection = new vscode.Selection(0, 0, 0, 0);
+      await waitFor(() => focusLog().some((f) => f.startsWith('none: The cursor is not inside a part')), 10_000, 'no focus outside parts');
+      const errors = api.panels().flatMap((p) => p.webviewErrors);
+      if (errors.length) throw new Error(`Webview errors in edit mode:\n${errors.join('\n')}`);
+      step(`edit mode follows the text cursor (${focusLog().join(' | ')})`);
+      api.setEditMode(false);
+      api.closeViewers();
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      api.logLines.length = 0;
+    }
     // live reload: edit a scratch .pc (in a second workspace folder) while its viewer is open
     const reloadPc = process.env.BEAMNG_TEST_RELOAD_PC;
     if (reloadPc) {

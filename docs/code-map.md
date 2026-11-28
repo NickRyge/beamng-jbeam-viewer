@@ -47,26 +47,33 @@ src/
   scene/runVehicleView.ts   Host pipeline for one view (no vscode import): load -> post all messages; used by
                             the extension and the e2e tests
   scene/buildWireframe.ts   LoadedVehicle -> compact WireframeMsg + flexbody instances + TreeNode for the webview
+  scene/focus.ts            Edit mode (pure): text cursor -> focus part, rows on the cursor line, attachment nodes
+                            (beams / other parts' beams / props / flexbody groups) as indices for the webview
   util/pmap.ts              Promise map with a concurrency limit
   protocol/
     messages.ts             Typed host <-> webview messages (PROTOCOL_VERSION)
   viewer/
-    ViewerPanel.ts          Webview panel: message queue until 'ready', records webview errors (openPanels)
+    ViewerPanel.ts          Webview panel: message queue until 'ready', records webview errors and sent focus (openPanels)
     html.ts                 The page HTML (pure function; shared with the e2e harness)
     problems.ts             Index diagnostics -> Problems panel (files on disk only)
     reveal.ts               Click-to-source: open file (disk) or beamng-vfs: read-only doc (zip) at the line
   webview/
     main.ts                 three.js wireframe (Points + LineSegments, unlit), part tree with per-slot
-                            visibility, Problems tab, hover/click picking -> 'reveal'
+                            visibility, Problems tab, hover/click picking -> 'reveal'; edit mode (edit bar, HUD,
+                            Frame / F); the extension tracks the jbeam text cursor (cursorOf/postFocus in extension.ts)
+    editWire.ts             Edit-mode wire: focus / attachment / mesh-bound / cursor tiers drawn on top, fat cursor
+                            beams, overlap-culled HTML node labels
     meshes.ts               Flexbody + prop meshes, light markers + cones (Instance), PBR layer views (one shader,
                             uniform 'layer'; lazy per-layer textures), materialAt() for hover, shared geometry, unlit
                             ShaderMaterial per slot (decal polygon offset), compressed texture upload
-                            (S3TC/RGTC/BPTC), selection overlay, picking targets
+                            (S3TC/RGTC/BPTC), selection overlay, picking targets; edit-mode tiers (x-ray ghost for
+                            context, see-through 'fade' variants sharing the slot material's uniforms)
 test/
   vfs.test.ts               Unit tests (vpath, layering, catalog)
   sjson.test.ts             Grammar cases from ljson.lua, spans, lines
   partIndex.test.ts         Skim, duplicates, rejected files, namespace order, cache
   resolve.test.ts           Expressions, tableSchema, node ops, fixture car (defaults/.pc/vars/fallbacks)
+  focus.test.ts             Edit-mode focus: part from cursor, cursor rows, attachments, notes
   helpers/MemorySource.ts   In-memory IFileSource for tests
   integration/game.test.ts  Real install + mod: mounting, catalog (env-gated)
   integration/jbeam.test.ts Real install + mod: index all jbeam, skim vs full parse, .pc/materials (env-gated)

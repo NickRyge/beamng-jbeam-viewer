@@ -8,6 +8,7 @@ Start here, whether you are a human or an agent.
 | [getting-started.md](getting-started.md) | Install, build, run, test. |
 | [beamng-handbook.md](beamng-handbook.md) | **BeamNG knowledge for newcomers:** paths, file formats, loader/material/rendering facts, modding traps, how to discover more. |
 | [code-map.md](code-map.md) | Where each piece of code lives and what it does. |
+| [editor-spec.md](editor-spec.md) | Spec for the in-viewer jbeam editor (focus, decluttering, gizmo, write-back). Draft. |
 | [ideas.md](ideas.md) | Nice-to-haves for later, roughly by value. |
 | [DESIGN.md](DESIGN.md) | The full design: the BeamNG domain primer, architecture, milestones and open questions. |
 

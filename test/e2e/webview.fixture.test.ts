@@ -289,4 +289,93 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.page.click('#tabs button[data-tab="parts"]');
     expect(h.problems()).toEqual([]);
   }, 60_000);
+  it('edit mode: focus tiers, attachments, cursor rows, controls; framebuffer stays opaque', async () => {
+    for (const m of MESSAGES) await h.send(m);
+    await h.nextFrames(2);
+    type Edit = { mode: boolean; pinned: boolean; part?: string; note: string; hud: string; wire: Record<string, number>; meshTiers: Record<string, number> };
+    const edit = async () => ((await h.state()) as unknown as { edit: Edit }).edit;
+    await h.page.click('#editEnter');
+    expect(h.fromWebview.some((m) => m.type === 'edit/mode' && m.on)).toBe(true);
+    expect(await h.page.evaluate(() => document.body.classList.contains('editing'))).toBe(true);
+    expect((await edit()).hud).toContain('Put the text cursor');
+    // the host focuses part /car: node a is on the cursor line, flexbody "lit" too; node c (wheel) is attached by beam b-c
+    await h.send({
+      type: 'edit/focus',
+      pinned: false,
+      focus: {
+        partName: 'car',
+        partPaths: ['/car'],
+        rows: { nodes: [0, 1], beams: [0, 1], flexbodies: [0, 2], props: [1, 2, 3] },
+        cursor: { nodes: [0], beams: [1], flexbodies: [2], props: [] },
+        attachments: [
+          { node: 2, via: ['beam'], partPath: '/car_wheel/wheel' },
+          { node: 3, via: ['flexbody'], partPath: '/car_wheel/wheel' },
+        ],
+        attachBeams: [],
+        meshGroups: ['wheelgroup'],
+      },
+    });
+    await h.nextFrames(2);
+    let e = await edit();
+    expect(e.part).toBe('car');
+    // cursor beam b-c lights up both its ends
+    // node d is only bound through a flexbody group: drawn quietly, not listed as an attachment
+    expect(e.wire).toMatchObject({ focusNodes: 2, focusBeams: 2, attachments: 1, boundNodes: 1, cursorNodes: 3, cursorBeams: 1, contextNodes: 0 });
+    expect(e.wire.labels).toBeGreaterThan(0);
+    // 9 mesh objects: flexbody 2 is on the cursor line; the wheel's prop and 3 other flexbodies are context
+    expect(e.meshTiers).toEqual({ cursor: 1, focus: 4, context: 4 });
+    expect(e.hud).toContain('Attached to (1 nodes, by beams/props)');
+    expect(e.hud).toContain('bound to 1 nodes of other parts (groups: wheelgroup)');
+    expect(e.hud).toContain('wheel: c');
+    expect(e.hud).toContain('Cursor: node a · beam b–c · flexbody lit');
+    let alphas = await h.page.evaluate(() => (window as unknown as { __beamngViewer: { alphaGrid(n: number): number[] } }).__beamngViewer.alphaGrid(40));
+    expect(alphas.filter((a) => a !== 255).length, 'edit mode: pixels with alpha < 255').toBe(0);
+    await h.screenshot('fixture-edit.png');
+
+    // controls
+    for (const [id, v] of [['focusOpacity', '100'], ['focusOpacity', '30'], ['ctxOpacity', '0'], ['ctxOpacity', '40']] as const) {
+      await h.page.locator(`#${id}`).evaluate((el: HTMLInputElement, val) => {
+        el.value = val;
+        el.dispatchEvent(new Event('input'));
+      }, v);
+    }
+    await h.page.click('#ctxWire');
+    expect((await edit()).wire.contextNodes).toBe(0); // d is drawn as mesh-bound
+    await h.page.click('#ctxWire');
+    await h.page.click('#showLabels');
+    await h.nextFrames(1);
+    expect((await edit()).wire.labels).toBe(0);
+    await h.page.click('#showLabels');
+    await h.page.click('#pin');
+    expect(h.fromWebview.some((m) => m.type === 'edit/pin' && m.pinned)).toBe(true);
+    await h.page.click('#frame');
+    await h.page.keyboard.press('f');
+    const box = (await h.page.locator('#view').boundingBox())!;
+    for (const [fx, fy] of [[0.5, 0.5], [0.4, 0.6]] as const) {
+      await h.page.mouse.move(box.x + box.width * fx, box.y + box.height * fy);
+      await h.page.mouse.down();
+      await h.page.mouse.up();
+    }
+    alphas = await h.page.evaluate(() => (window as unknown as { __beamngViewer: { alphaGrid(n: number): number[] } }).__beamngViewer.alphaGrid(40));
+    expect(alphas.filter((a) => a !== 255).length, 'see-through focus: pixels with alpha < 255').toBe(0);
+
+    // nothing focused: the note is shown
+    await h.send({ type: 'edit/focus', pinned: true, focus: null, note: '"x" is not used by this config.' });
+    e = await edit();
+    expect(e.hud).toContain('not used by this config');
+    expect(e.hud).toContain('pinned');
+    expect(e.meshTiers.context).toBe(9);
+
+    // a reload drops the stale focus until the host sends a new one
+    await h.send({ ...MESSAGES.find((m) => m.type === 'vehicle/loaded')!, reload: { changed: ['car.jbeam'] } } as HostToWebview);
+    expect((await edit()).mode).toBe(true);
+
+    await h.page.click('#editExit');
+    e = await edit();
+    expect(e.mode).toBe(false);
+    expect(e.meshTiers).toEqual({ cursor: 0, focus: 0, context: 0 });
+    expect(h.fromWebview.some((m) => m.type === 'edit/mode' && !m.on)).toBe(true);
+    expect(await h.page.evaluate(() => document.body.classList.contains('editing'))).toBe(false);
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
 });

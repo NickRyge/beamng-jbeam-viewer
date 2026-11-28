@@ -21,6 +21,8 @@ import { runVehicleView } from './scene/runVehicleView';
 import { affectsView, Debouncer, planReload, type ChangeType, type FileChange } from './scene/reload';
 import type { DiagnosticMsg, MaterialMsg } from './protocol/messages';
 import { openPanels, ViewerPanel } from './viewer/ViewerPanel';
+import type { LoadedVehicle } from './jbeam/loadVehicle';
+import { computeFocus, type Cursor } from './scene/focus';
 
 interface Mounted extends MountResult {
   catalog: VehicleEntry[];
@@ -155,6 +157,10 @@ interface ViewSession {
   model: string;
   config?: string;
   assets?: SceneAssets;
+  /** The last resolved vehicle (edit-mode focus is computed from it). */
+  loaded?: LoadedVehicle;
+  /** Edit mode (docs/editor-spec.md): on, pinned, and the last jbeam cursor seen. */
+  edit: { on: boolean; pinned: boolean; cursor?: Cursor };
   /** serialises loads/reloads of this viewer */
   queue: Promise<void>;
 }
@@ -186,7 +192,15 @@ function loadSession(s: ViewSession, m: Mounted, reload?: { changed: string[] })
               index: index.map(summarize),
             });
           }
-          await runVehicleView(m, v.model, s.config, { post: (msg) => s.panel.post(msg), log: (line) => log.appendLine(line) }, assets, reload);
+          await runVehicleView(
+            m,
+            v.model,
+            s.config,
+            { post: (msg) => s.panel.post(msg), log: (line) => log.appendLine(line), loaded: (lv) => (s.loaded = lv) },
+            assets,
+            reload,
+          );
+          postFocus(s);
         },
       );
     } catch (e) {
@@ -206,7 +220,7 @@ async function openViewer(context: vscode.ExtensionContext, model: string, confi
     return;
   }
   log.appendLine(`Open ${v.model} ${config ?? '(slot defaults)'}`);
-  const session: ViewSession = { model: v.model, config, queue: Promise.resolve() } as ViewSession;
+  const session: ViewSession = { model: v.model, config, queue: Promise.resolve(), edit: { on: false, pinned: false } } as ViewSession;
   session.panel = new ViewerPanel(context.extensionUri, log, v.model, {
     onReveal: (src) => {
       void getMount().then((mm) => revealSrc(mm.vfs, src).catch((e) => log.appendLine(`ERROR reveal: ${String(e)}`)));
@@ -219,10 +233,61 @@ async function openViewer(context: vscode.ExtensionContext, model: string, confi
         session.panel.post({ type: 'texture/data', texture });
       });
     },
+    onEditMode: (on) => setEditMode(session, on),
+    onEditPin: (pinned) => {
+      session.edit.pinned = pinned;
+      if (!pinned) {
+        const c = vscode.window.activeTextEditor ? cursorOf(vscode.window.activeTextEditor) : undefined;
+        if (c) session.edit.cursor = c;
+      }
+      postFocus(session);
+    },
   });
   sessions.add(session);
   session.panel.onDidDispose(() => sessions.delete(session));
   await loadSession(session, m);
+}
+
+/** The cursor of a .jbeam editor as a VPath position (undefined for other editors). */
+function cursorOf(ed: vscode.TextEditor): Cursor | undefined {
+  const doc = ed.document;
+  let vpath: string | undefined;
+  if (doc.uri.scheme === VFS_SCHEME) vpath = doc.uri.path;
+  else if (doc.uri.scheme === 'file') vpath = toVPath(doc.uri.fsPath);
+  if (!vpath || !vpath.toLowerCase().endsWith('.jbeam')) return undefined;
+  const pos = ed.selection.active;
+  return { vpath, offset: doc.offsetAt(pos), line: pos.line };
+}
+
+function setEditMode(s: ViewSession, on: boolean): void {
+  s.edit.on = on;
+  if (!on) return;
+  // the viewer has focus when its button is clicked, so look at the visible jbeam editors too
+  const ed = [vscode.window.activeTextEditor, ...vscode.window.visibleTextEditors].find((e) => e && cursorOf(e));
+  const c = ed ? cursorOf(ed) : undefined;
+  if (c) s.edit.cursor = c;
+  postFocus(s);
+}
+
+/** Send the edit-mode focus for the session's last cursor. */
+function postFocus(s: ViewSession): void {
+  if (!s.edit.on || !s.loaded) return;
+  const c = s.edit.cursor;
+  const r = c ? computeFocus(s.loaded, c) : { focus: null, note: 'Put the text cursor in a .jbeam part of this vehicle.' };
+  s.panel.post({ type: 'edit/focus', focus: r.focus, note: r.note, pinned: s.edit.pinned });
+}
+
+/** A jbeam cursor moved: refocus every unpinned viewer in edit mode. */
+function onCursor(ed: vscode.TextEditor | undefined): void {
+  const c = ed ? cursorOf(ed) : undefined;
+  if (!c) return; // the viewer itself or another file has focus: keep the last focus
+  for (const s of sessions) {
+    if (!s.edit.on || s.edit.pinned) continue;
+    const prev = s.edit.cursor;
+    if (prev && prev.vpath === c.vpath && prev.line === c.line && prev.offset === c.offset) continue;
+    s.edit.cursor = c;
+    postFocus(s);
+  }
 }
 
 /** Map a file on disk to its VPath (workspace / extra mods / the game's compiled-shape cache). */
@@ -311,7 +376,9 @@ async function showSources(): Promise<void> {
 /** Exported from activate() for the VS Code integration tests (test/vscode). */
 export interface TestApi {
   logLines: string[];
-  panels(): Array<{ ready: boolean; disposed: boolean; webviewErrors: string[] }>;
+  panels(): Array<{ ready: boolean; disposed: boolean; webviewErrors: string[]; focusLog: string[] }>;
+  /** What the viewer's Edit button does, for every open viewer. */
+  setEditMode(on: boolean): void;
   openViewer(model: string, config?: string): Promise<void>;
   closeViewers(): void;
 }
@@ -349,6 +416,12 @@ export function activate(context: vscode.ExtensionContext): { testApi: TestApi }
     const vpath = toVPath(uri.fsPath);
     if (vpath) changes.push({ vpath, type });
   };
+  const cursorMoves = new Debouncer<vscode.TextEditor>(60, (eds) => onCursor(eds[eds.length - 1]));
+  context.subscriptions.push(
+    { dispose: () => cursorMoves.dispose() },
+    vscode.window.onDidChangeTextEditorSelection((e) => cursorMoves.push(e.textEditor)),
+    vscode.window.onDidChangeActiveTextEditor((ed) => ed && cursorMoves.push(ed)),
+  );
   const watchers = [
     vscode.workspace.createFileSystemWatcher('**/*.{jbeam,pc,json,dae,cdae,dds,png,jpg,jpeg}'),
     vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(path.join(userFolder(), 'temp', 'vehicles')), '**/*.cdae')),
@@ -382,7 +455,10 @@ export function activate(context: vscode.ExtensionContext): { testApi: TestApi }
   return {
     testApi: {
       logLines,
-      panels: () => [...openPanels].map((p) => ({ ready: p.ready, disposed: p.disposed, webviewErrors: [...p.webviewErrors] })),
+      panels: () => [...openPanels].map((p) => ({ ready: p.ready, disposed: p.disposed, webviewErrors: [...p.webviewErrors], focusLog: [...p.focusLog] })),
+      setEditMode: (on) => {
+        for (const s of sessions) setEditMode(s, on);
+      },
       openViewer: (model, config) => openViewer(context, model, config),
       closeViewers: () => {
         for (const p of [...openPanels]) p.dispose();

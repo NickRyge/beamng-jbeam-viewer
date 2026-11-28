@@ -16,6 +16,8 @@ import type {
 /** Anything drawn from a jbeam row: a flexbody, a prop mesh, or a light prop. */
 export interface Instance {
   kind: 'flexbody' | 'prop' | 'light';
+  /** Index into VehicleLoadedMsg.flexbodies (flexbody) or .props (prop, light). */
+  index: number;
   mesh: string;
   func?: string;
   partPath: string;
@@ -88,6 +90,7 @@ uniform vec3 emissiveFactor;
 uniform float cutoff;
 uniform float opaque;
 uniform float layer;
+uniform float fade;
 varying vec2 vUv;
 varying vec2 vUvB;
 varying vec3 vNormal;
@@ -101,7 +104,7 @@ vec3 noMap(vec3 c) {
   return mix(c, vec3(0.55, 0.15, 0.55), h * 0.45);
 }
 
-void main() {
+void shade() {
   vec3 n = normalize(vNormal);
   float facing = abs(dot(n, normalize(-vViewPos)));
 
@@ -188,7 +191,27 @@ void main() {
   if (hasEmissiveMap > 0.5) e *= texture2D(emissiveMap, uvSet(emissiveMapUV)).rgb;
   e = clamp(e, 0.0, 1.0);
   gl_FragColor = linearToOutputTexel(vec4(hasEmissiveMap > 0.5 ? e : noMap(e), 1.0));
+}
+
+// fade < 1: the edit-mode focus part, drawn see-through
+void main() {
+  shade();
+  gl_FragColor.a *= fade;
 }`;
+
+/** Edit-mode context meshes: untextured x-ray ghost, stronger at silhouettes so shapes stay readable. */
+const GHOST_FRAG = /* glsl */ `
+uniform float opacity;
+uniform vec3 color;
+varying vec3 vNormal;
+varying vec3 vViewPos;
+void main() {
+  float f = 1.0 - abs(dot(normalize(vNormal), normalize(-vViewPos)));
+  gl_FragColor = vec4(color * (0.55 + 0.45 * f), opacity * (0.3 + 0.7 * f * f));
+}`;
+
+/** Edit-mode tier of a mesh (docs/editor-spec.md section 2). */
+export type MeshTier = 'cursor' | 'focus' | 'context';
 const FORMATS: Record<string, { format: THREE.CompressedPixelFormat; ext: string }> = {
   bc1: { format: THREE.RGBA_S3TC_DXT1_Format, ext: 'WEBGL_compressed_texture_s3tc' },
   bc2: { format: THREE.RGBA_S3TC_DXT3_Format, ext: 'WEBGL_compressed_texture_s3tc' },
@@ -244,6 +267,13 @@ export class MeshLayer {
   private layer: ViewLayer = 'full';
   /** Paint override (linear RGB); undefined = the .pc paint */
   private paint: [number, number, number] | undefined;
+  /** Edit mode: tier per instance; undefined = normal view. */
+  private tierOf: ((inst: Instance) => MeshTier) | undefined;
+  private readonly fade: THREE.IUniform<number> = { value: 0.6 };
+  private readonly ghost: THREE.ShaderMaterial;
+  /** slot material -> see-through variant sharing its uniforms (textures arriving later show up in both) */
+  private readonly fadeVariants = new Map<THREE.Material, THREE.ShaderMaterial>();
+  private readonly cursorOverlays: THREE.Object3D[] = [];
 
   constructor(
     parent: THREE.Object3D,
@@ -258,6 +288,14 @@ export class MeshLayer {
     );
     this.send({ type: 'capabilities', compressed: [...this.caps] });
     this.fallback = this.makeMaterial(null);
+    this.ghost = new THREE.ShaderMaterial({
+      vertexShader: VERT,
+      fragmentShader: GHOST_FRAG,
+      uniforms: { opacity: { value: 0.15 }, color: { value: new THREE.Color(0.78, 0.8, 0.85) } },
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
   }
 
   /** Counts for the HUD. */
@@ -274,6 +312,9 @@ export class MeshLayer {
     this.geometries.clear();
     for (const m of this.materials.values()) m.dispose();
     this.materials.clear();
+    for (const m of this.fadeVariants.values()) m.dispose();
+    this.fadeVariants.clear();
+    this.clearCursorOverlays();
     for (const t of this.textures.values()) t.dispose();
     this.textures.clear();
     this.pendingTex.clear();
@@ -286,22 +327,17 @@ export class MeshLayer {
     this.clear();
     this.paints = data.paints;
     this.pending = [];
-    for (const fb of data.flexbodies) {
-      if (!fb.meshKey) continue;
-      this.pending.push({ inst: flexInst(fb), meshKey: fb.meshKey, matrix: fb.matrix });
-    }
-    for (const p of data.props) {
-      if (p.light) {
-        this.addLight(p);
-        continue;
-      }
-      if (!p.meshKey) continue;
-      this.pending.push({ inst: propInst(p), meshKey: p.meshKey, targetPos: p.targetPos, targetRot: p.targetRot });
-    }
+    data.flexbodies.forEach((fb, i) => {
+      if (fb.meshKey) this.pending.push({ inst: flexInst(fb, i), meshKey: fb.meshKey, matrix: fb.matrix });
+    });
+    data.props.forEach((p, i) => {
+      if (p.light) this.addLight(p, i);
+      else if (p.meshKey) this.pending.push({ inst: propInst(p, i), meshKey: p.meshKey, targetPos: p.targetPos, targetRot: p.targetRot });
+    });
   }
 
   /** Light props: a small sphere, plus a cone along the light direction for spotlights. */
-  private addLight(p: PropMsg): void {
+  private addLight(p: PropMsg, index: number): void {
     const l = p.light!;
     const pos = p.targetPos ?? [0, 0, 0];
     const color = new THREE.Color(l.color[0], l.color[1], l.color[2]);
@@ -323,7 +359,7 @@ export class MeshLayer {
       cone.userData.lightCone = true;
       group.add(cone);
     }
-    const inst: Instance = { kind: 'light', mesh: p.mesh, func: p.func, partPath: p.partPath, src: p.src, shownInGame: true, materialOverride: [] };
+    const inst: Instance = { kind: 'light', index, mesh: p.mesh, func: p.func, partPath: p.partPath, src: p.src, shownInGame: true, materialOverride: [] };
     sphere.userData.inst = inst;
     group.userData.inst = inst;
     this.root.add(group);
@@ -355,6 +391,7 @@ export class MeshLayer {
       obj.userData.inst = p.inst;
       this.root.add(obj);
       this.objects.push({ obj, inst: p.inst });
+      this.applyTier(obj, p.inst);
     }
   }
 
@@ -362,9 +399,98 @@ export class MeshLayer {
     this.materialDefs = { ...this.materialDefs, ...defs };
     for (const { obj, inst } of this.objects) {
       if (!(obj instanceof THREE.Mesh) || inst.kind === 'light') continue;
-      const slots = obj.geometry.userData.slots as string[];
-      obj.material = slots.map((slot) => this.materialFor(override(slot, inst)));
+      this.applyTier(obj, inst);
     }
+  }
+
+  /**
+   * Edit mode: draw context meshes as ghosts and the focus part see-through (docs/editor-spec.md section 2).
+   * `tierOf` undefined = back to the normal view.
+   */
+  setTiers(tierOf: ((inst: Instance) => MeshTier) | undefined, focusOpacity = 0.6, contextOpacity = 0.15): void {
+    this.tierOf = tierOf;
+    this.fade.value = focusOpacity;
+    this.ghost.uniforms.opacity!.value = contextOpacity;
+    this.clearCursorOverlays();
+    for (const { obj, inst } of this.objects) this.applyTier(obj, inst);
+  }
+
+  /** Change the opacities without rebuilding (slider drags). */
+  setTierOpacity(focusOpacity: number, contextOpacity: number): void {
+    const wasOpaque = this.fade.value >= 0.999;
+    this.fade.value = focusOpacity;
+    this.ghost.uniforms.opacity!.value = contextOpacity;
+    // switching between an opaque and a see-through focus swaps materials
+    if (wasOpaque !== focusOpacity >= 0.999) for (const { obj, inst } of this.objects) this.applyTier(obj, inst);
+  }
+
+  /** Edit-mode tier counts (for tests). */
+  tierCounts(): Record<MeshTier, number> {
+    const c: Record<MeshTier, number> = { cursor: 0, focus: 0, context: 0 };
+    if (this.tierOf) for (const { inst } of this.objects) c[this.tierOf(inst)]++;
+    return c;
+  }
+
+  /** Normal materials, ghost (context) or see-through variants (focus) for one object. */
+  private applyTier(obj: THREE.Object3D, inst: Instance): void {
+    const tier = this.tierOf?.(inst);
+    obj.renderOrder = tier && tier !== 'context' ? 1 : 0;
+    obj.userData.tier = tier;
+    if (inst.kind === 'light' || !(obj instanceof THREE.Mesh)) return;
+    const slots = obj.geometry.userData.slots as string[];
+    const base = slots.map((slot) => this.materialFor(override(slot, inst)));
+    if (tier === 'context') obj.material = this.ghost;
+    else if (tier && this.fade.value < 0.999) obj.material = base.map((m) => this.fadeVariant(m));
+    else obj.material = base;
+    if (tier === 'cursor' && !obj.children.some((c) => c.userData.cursorOverlay)) {
+      const o = new THREE.Mesh(
+        obj.geometry,
+        new THREE.MeshBasicMaterial({ color: 0xffe14a, wireframe: true, transparent: true, opacity: 0.5, depthWrite: false }),
+      );
+      o.userData.cursorOverlay = true;
+      o.renderOrder = 2;
+      obj.add(o);
+      this.cursorOverlays.push(o);
+    }
+  }
+
+  private fadeVariant(m: THREE.ShaderMaterial): THREE.ShaderMaterial {
+    let v = this.fadeVariants.get(m);
+    if (v) return v;
+    v = new THREE.ShaderMaterial({
+      vertexShader: VERT,
+      fragmentShader: FRAG,
+      // the original's uniform objects, except fade
+      uniforms: { ...m.uniforms, fade: this.fade },
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: m.polygonOffset,
+      polygonOffsetFactor: m.polygonOffsetFactor,
+      polygonOffsetUnits: m.polygonOffsetUnits,
+      side: THREE.DoubleSide,
+    });
+    v.userData = m.userData;
+    this.fadeVariants.set(m, v);
+    return v;
+  }
+
+  private clearCursorOverlays(): void {
+    for (const o of this.cursorOverlays) {
+      o.parent?.remove(o);
+      if (o instanceof THREE.Mesh) (o.material as THREE.Material).dispose();
+    }
+    this.cursorOverlays.length = 0;
+  }
+
+  /** Bounding box (BeamNG space) of the visible instances matching `pred`. */
+  boxOf(pred: (inst: Instance) => boolean): THREE.Box3 {
+    const box = new THREE.Box3();
+    for (const { obj, inst } of this.objects) {
+      if (!obj.visible || !pred(inst)) continue;
+      if (obj instanceof THREE.Mesh && obj.geometry.boundingBox) box.union(obj.geometry.boundingBox.clone().applyMatrix4(obj.matrix));
+      else box.expandByPoint(obj.position);
+    }
+    return box;
   }
 
   /** Switch the inspection layer; requests that layer's textures for every material on demand. */
@@ -470,6 +596,7 @@ export class MeshLayer {
       cutoff: { value: def?.alphaTest ? Math.max(def.alphaRef / 255, 0.01) : -1 },
       opaque: { value: blended ? 0 : 1 },
       layer: { value: LAYER_INDEX[this.layer] },
+      fade: { value: 1 },
     };
     for (const [kind, t] of Object.entries(LAYER_TEX) as Array<[LayerKind, { uniform: string }]>) {
       uniforms[t.uniform] = { value: null };
@@ -596,6 +723,8 @@ export class MeshLayer {
     for (const { obj, inst } of this.objects) {
       const kindOn = inst.kind === 'flexbody' ? show.flexbodies : inst.kind === 'prop' ? show.props : show.lights;
       obj.visible = kindOn && !isHidden(inst.partPath) && (inst.shownInGame || show.unbound);
+      // edit mode: light markers of other parts are clutter
+      if (inst.kind === 'light' && obj.userData.tier === 'context') obj.visible = false;
       if (inst.kind === 'light') for (const ch of obj.children) if (ch.userData.lightCone) ch.visible = show.cones;
     }
   }
@@ -645,7 +774,7 @@ export class MeshLayer {
   pickables(): THREE.Object3D[] {
     const out: THREE.Object3D[] = [];
     for (const { obj, inst } of this.objects) {
-      if (!obj.visible) continue;
+      if (!obj.visible || obj.userData.tier === 'context') continue;
       if (inst.kind === 'light') out.push(obj.children[0]!);
       else out.push(obj);
     }
@@ -682,10 +811,10 @@ function override(slot: string, inst: Instance): string {
   return slot;
 }
 
-function flexInst(fb: FlexbodyMsg): Instance {
-  return { kind: 'flexbody', mesh: fb.mesh, partPath: fb.partPath, src: fb.src, shownInGame: fb.shownInGame, materialOverride: fb.materialOverride };
+function flexInst(fb: FlexbodyMsg, index: number): Instance {
+  return { kind: 'flexbody', index, mesh: fb.mesh, partPath: fb.partPath, src: fb.src, shownInGame: fb.shownInGame, materialOverride: fb.materialOverride };
 }
 
-function propInst(p: PropMsg): Instance {
-  return { kind: 'prop', mesh: p.mesh, func: p.func, partPath: p.partPath, src: p.src, shownInGame: true, materialOverride: p.materialOverride };
+function propInst(p: PropMsg, index: number): Instance {
+  return { kind: 'prop', index, mesh: p.mesh, func: p.func, partPath: p.partPath, src: p.src, shownInGame: true, materialOverride: p.materialOverride };
 }

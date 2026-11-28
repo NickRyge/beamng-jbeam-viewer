@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
   PROTOCOL_VERSION,
   type DiagnosticMsg,
+  type EditFocusMsg,
   type HostToWebview,
   type SrcRef,
   type TreeNode,
@@ -11,7 +12,8 @@ import {
   type VehicleSummary,
   type WebviewToHost,
 } from '../protocol/messages';
-import { MeshLayer, type Instance, type MaterialInfo, type ViewLayer } from './meshes';
+import { EditWire, type PickSet } from './editWire';
+import { MeshLayer, type Instance, type MaterialInfo, type MeshTier, type ViewLayer } from './meshes';
 
 declare function acquireVsCodeApi(): { postMessage(msg: unknown): void };
 const vscode = acquireVsCodeApi();
@@ -44,6 +46,14 @@ const showHidden = $<HTMLInputElement>('showHidden');
 const showProps = $<HTMLInputElement>('showProps');
 const showLights = $<HTMLInputElement>('showLights');
 const showCones = $<HTMLInputElement>('showCones');
+const editEnter = $<HTMLButtonElement>('editEnter');
+const editExit = $<HTMLButtonElement>('editExit');
+const pinBtn = $<HTMLButtonElement>('pin');
+const focusOpacity = $<HTMLInputElement>('focusOpacity');
+const ctxOpacity = $<HTMLInputElement>('ctxOpacity');
+const ctxWire = $<HTMLInputElement>('ctxWire');
+const showLabels = $<HTMLInputElement>('showLabels');
+const frameBtn = $<HTMLButtonElement>('frame');
 
 // ---------------------------------------------------------------- three.js setup
 // Note: three.js always creates the context with alpha, so the framebuffer alpha must be kept at 1 by the
@@ -66,6 +76,7 @@ controls.enableDamping = true;
 const grid = new THREE.GridHelper(10, 20, 0x555555, 0x333333);
 scene.add(grid);
 const meshes = new MeshLayer(vehicleRoot, renderer, send);
+const editWire = new EditWire(vehicleRoot, $<HTMLDivElement>('labels'));
 let meshStatus = '';
 /** HUD note after a live reload */
 let reloadNote = '';
@@ -98,6 +109,7 @@ renderer.setAnimationLoop(() => {
   controls.update();
   updateClipPlanes();
   renderer.render(scene, camera);
+  editWire.updateLabels(camera, canvas, editMode && showLabels.checked);
 });
 
 // ---------------------------------------------------------------- state
@@ -107,12 +119,20 @@ let data: VehicleLoadedMsg | undefined;
 const hidden = new Set<string>();
 let selectedPart: string | undefined;
 let activeTab: 'parts' | 'problems' = 'parts';
+/** Edit mode (docs/editor-spec.md): the host sends the focus as the text cursor moves. */
+let editMode = false;
+let pinned = false;
+let focus: EditFocusMsg | null = null;
+let focusNote = '';
 
 let points: THREE.Points | undefined;
 let lines: THREE.LineSegments | undefined;
 /** Visible item -> index into wireframe arrays (for picking). */
 let visibleNodes: number[] = [];
 let visibleBeams: number[] = [];
+/** What picking tests, in order: node sets first, then meshes and beams. */
+let nodeSets: PickSet[] = [];
+let beamSets: PickSet[] = [];
 const partColors: THREE.Color[] = [];
 let modelSize = 1;
 
@@ -131,7 +151,20 @@ const NODE_COLOR = new THREE.Color(0xff9a3c);
 const BEAM_COLOR = new THREE.Color(0x7fa7d9);
 const SELECT_COLOR = new THREE.Color(0xffffff);
 
+/** Edit-mode tier of a mesh instance. */
+function tierOf(inst: Instance): MeshTier {
+  if (!focus) return 'context';
+  const rows = inst.kind === 'flexbody' ? focus.rows.flexbodies : focus.rows.props;
+  const cur = inst.kind === 'flexbody' ? focus.cursor.flexbodies : focus.cursor.props;
+  return cur.includes(inst.index) ? 'cursor' : rows.includes(inst.index) ? 'focus' : 'context';
+}
+
+function opacities(): [number, number] {
+  return [Number(focusOpacity.value) / 100, Number(ctxOpacity.value) / 100];
+}
+
 function rebuildGeometry(): void {
+  meshes.setTiers(editMode ? tierOf : undefined, ...opacities());
   meshes.updateVisibility(isHidden, {
     flexbodies: showMeshes.checked,
     props: showProps.checked,
@@ -150,7 +183,18 @@ function rebuildGeometry(): void {
   points = lines = undefined;
   visibleNodes = [];
   visibleBeams = [];
+  nodeSets = [];
+  beamSets = [];
+  editWire.clear();
   if (!wf) return;
+  if (editMode) {
+    editWire.build(wf, focus, { contextWire: ctxWire.checked, partHidden: wf.partPaths.map(isHidden) });
+    nodeSets = editWire.nodeSets;
+    beamSets = editWire.beamSets;
+    for (const s of nodeSets) visibleNodes.push(...s.idx);
+    for (const s of beamSets) visibleBeams.push(...s.idx);
+    return;
+  }
 
   const partHidden = wf.partPaths.map(isHidden);
   const color = (part: number, base: THREE.Color): THREE.Color => {
@@ -173,6 +217,7 @@ function rebuildGeometry(): void {
     g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     points = new THREE.Points(g, new THREE.PointsMaterial({ size: 6, sizeAttenuation: false, vertexColors: true }));
     vehicleRoot.add(points);
+    nodeSets = [{ obj: points, idx: visibleNodes }];
   }
 
   if (showBeams.checked) {
@@ -193,6 +238,7 @@ function rebuildGeometry(): void {
     g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     lines = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.55 }));
     vehicleRoot.add(lines);
+    beamSets = [{ obj: lines, idx: visibleBeams }];
   }
 }
 
@@ -231,15 +277,17 @@ function pick(ev: MouseEvent): Hit | undefined {
   raycaster.params.Points = { threshold: dist * 0.008 };
   raycaster.params.Line = { threshold: dist * 0.004 };
   // nodes win (they are small targets); otherwise the nearer of mesh and beam
-  if (points) {
-    const h = raycaster.intersectObject(points)[0];
-    if (h?.index !== undefined) return { kind: 'node', i: visibleNodes[h.index]! };
+  for (const set of nodeSets) {
+    const h = raycaster.intersectObject(set.obj)[0];
+    if (h?.index !== undefined) return { kind: 'node', i: set.idx[h.index]! };
   }
   const meshHit = raycaster.intersectObjects(meshes.pickables(), false).find((h) => h.object.userData.inst);
-  const beamHit = lines ? raycaster.intersectObject(lines)[0] : undefined;
-  if (beamHit?.index !== undefined && (!meshHit || beamHit.distance <= meshHit.distance)) {
-    return { kind: 'beam', i: visibleBeams[Math.floor(beamHit.index / 2)]! };
+  let beamHit: { i: number; distance: number } | undefined;
+  for (const set of beamSets) {
+    const h = raycaster.intersectObject(set.obj)[0];
+    if (h?.index !== undefined && (!beamHit || h.distance < beamHit.distance)) beamHit = { i: set.idx[Math.floor(h.index / 2)]!, distance: h.distance };
   }
+  if (beamHit && (!meshHit || beamHit.distance <= meshHit.distance)) return { kind: 'beam', i: beamHit.i };
   if (meshHit) return { kind: 'mesh', inst: meshHit.object.userData.inst as Instance, mat: meshes.materialAt(meshHit) };
   return undefined;
 }
@@ -275,11 +323,12 @@ canvas.addEventListener('pointerup', (ev) => {
   if (!downAt || Math.hypot(ev.clientX - downAt.x, ev.clientY - downAt.y) > 4) return; // it was a drag
   const hit = data?.wireframe ? pick(ev) : undefined;
   if (!hit) {
-    select(undefined);
+    if (!editMode) select(undefined);
     return;
   }
   const d = describe(hit);
-  select(d.part);
+  // in edit mode the reveal moves the text cursor, and the host refocuses from there
+  if (!editMode) select(d.part);
   // shift+click on a mesh: open its material definition instead of the jbeam row
   const matSrc = hit.kind === 'mesh' ? hit.mat?.def?.src : undefined;
   if (ev.shiftKey && matSrc) send({ type: 'reveal', src: matSrc });
@@ -357,6 +406,93 @@ function select(part: string | undefined): void {
   meshes.setSelected(part);
   rebuildGeometry();
   renderSide();
+}
+
+// ---------------------------------------------------------------- edit mode
+function setEditMode(on: boolean): void {
+  if (on === editMode) return;
+  editMode = on;
+  document.body.classList.toggle('editing', on);
+  hover.style.display = 'none';
+  if (on) meshes.setSelected(undefined);
+  else {
+    focus = null;
+    focusNote = '';
+    meshes.setSelected(selectedPart);
+  }
+  resize(); // the side panel collapses
+  send({ type: 'edit/mode', on });
+  rebuildGeometry();
+  renderHud();
+}
+editEnter.addEventListener('click', () => setEditMode(true));
+editExit.addEventListener('click', () => setEditMode(false));
+pinBtn.addEventListener('click', () => {
+  pinned = !pinned;
+  pinBtn.classList.toggle('on', pinned);
+  send({ type: 'edit/pin', pinned });
+});
+for (const r of [focusOpacity, ctxOpacity]) {
+  r.addEventListener('input', () => meshes.setTierOpacity(...opacities()));
+}
+ctxWire.addEventListener('change', rebuildGeometry);
+
+/** Point the camera at the focus part (its nodes and meshes), keeping the view direction. */
+function frameFocus(): void {
+  const wf = data?.wireframe;
+  if (!focus || !wf) return;
+  const box = meshes.boxOf((inst) => tierOf(inst) !== 'context');
+  for (const i of focus.rows.nodes.length ? focus.rows.nodes : focus.attachments.map((a) => a.node)) {
+    box.expandByPoint(new THREE.Vector3(wf.nodePos[3 * i]!, wf.nodePos[3 * i + 1]!, wf.nodePos[3 * i + 2]!));
+  }
+  if (box.isEmpty()) return;
+  vehicleRoot.updateMatrixWorld(true);
+  box.applyMatrix4(vehicleRoot.matrixWorld);
+  const center = box.getCenter(new THREE.Vector3());
+  const size = Math.max(box.getSize(new THREE.Vector3()).length(), 0.2);
+  const dir = camera.position.clone().sub(controls.target).normalize();
+  controls.target.copy(center);
+  camera.position.copy(center).addScaledVector(dir, size * 2.2);
+  controls.update();
+}
+frameBtn.addEventListener('click', frameFocus);
+window.addEventListener('keydown', (e) => {
+  if (!editMode || e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement).tagName === 'INPUT') return;
+  if (e.key === 'f' || e.key === 'F') frameFocus();
+});
+
+function focusHud(): string[] {
+  const lines = [`✎ Edit mode${pinned ? '  📌 pinned' : ''}`];
+  const wf = data?.wireframe;
+  if (!focus || !wf) {
+    lines.push(focusNote || 'Put the text cursor in a .jbeam part of this vehicle.');
+    return lines;
+  }
+  const r = focus.rows;
+  lines.push(`${focus.partName}  ${focus.partPaths.join(', ')}`);
+  lines.push(`${r.nodes.length} nodes · ${r.beams.length} beams · ${r.flexbodies.length} flexbodies · ${r.props.length} props`);
+  const c = focus.cursor;
+  const cur: string[] = [];
+  if (c.nodes.length) cur.push(`node ${c.nodes.map((i) => wf.nodeIds[i]).join(', ')}`);
+  if (c.beams.length) cur.push(`beam ${c.beams.map((b) => `${wf.nodeIds[wf.beamA[b]!]}–${wf.nodeIds[wf.beamB[b]!]}`).join(', ')}`);
+  if (c.flexbodies.length) cur.push(`flexbody ${c.flexbodies.map((i) => data!.flexbodies[i]!.mesh).join(', ')}`);
+  if (c.props.length) cur.push(`prop ${c.props.map((i) => data!.props[i]!.mesh).join(', ')}`);
+  lines.push(`Cursor: ${cur.join(' · ') || '(no row on this line)'}`);
+  const structural = focus.attachments.filter((a) => a.via.some((v) => v !== 'flexbody'));
+  const bound = focus.attachments.length - structural.length;
+  if (structural.length) {
+    const byPart = new Map<string, string[]>();
+    for (const a of structural) {
+      const name = a.partPath.slice(a.partPath.lastIndexOf('/') + 1);
+      const l = byPart.get(name);
+      if (l) l.push(wf.nodeIds[a.node]!);
+      else byPart.set(name, [wf.nodeIds[a.node]!]);
+    }
+    lines.push(`Attached to (${structural.length} nodes, by beams/props):`);
+    for (const [name, ids] of byPart) lines.push(`  ${name}: ${ids.slice(0, 10).join(' ')}${ids.length > 10 ? ` … +${ids.length - 10}` : ''}`);
+  } else lines.push('Attached to: nothing (no beams or props reach other parts)');
+  if (bound) lines.push(`Meshes also bound to ${bound} nodes of other parts (groups: ${focus.meshGroups.join(', ')})`);
+  return lines;
 }
 
 // ---------------------------------------------------------------- side panel
@@ -515,6 +651,12 @@ function renderSide(): void {
 }
 
 function renderHud(): void {
+  if (editMode) {
+    const lines = focusHud();
+    if (errors.length) lines.unshift(`⚠ ${errors.length} viewer error(s), see Output → BeamNG Viewer`);
+    hud.textContent = lines.join('\n');
+    return;
+  }
   const lines: string[] = [];
   if (summary) {
     lines.push(`${summary.model}  ·  ${summary.config ?? '(slot defaults)'}`);
@@ -569,7 +711,19 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
     hidden: [...hidden],
     selectedPart,
     reloadNote,
+    edit: {
+      mode: editMode,
+      pinned,
+      part: focus?.partName,
+      note: focusNote,
+      wire: editWire.counts(),
+      meshTiers: meshes.tierCounts(),
+      hud: editMode ? hud.textContent : '',
+    },
   }),
+  /** Toggle edit mode like the toolbar button. */
+  setEditMode: (on: boolean): void => (on ? editEnter : editExit).click(),
+  frameFocus,
   /** Switch the PBR layer view like the dropdown does. */
   setLayer: (l: ViewLayer): void => {
     layerSelect.value = l;
@@ -622,6 +776,9 @@ function handleMessage(m: HostToWebview): void {
         hidden.clear();
         selectedPart = undefined;
       }
+      // focus indices refer to the old arrays; the host sends a new focus after the load
+      focus = null;
+      if (editMode) focusNote = 'Reloading…';
       if (!keepView) meshes.setPaint(undefined); // a new vehicle starts with its .pc paint; reloads keep an override
       meshes.setVehicle(data);
       if (!keepView) syncPaintPicker();
@@ -632,7 +789,7 @@ function handleMessage(m: HostToWebview): void {
       if (keepView) {
         // drop selections/hidden slots that no longer exist
         if (selectedPart && !data.wireframe?.partPaths.includes(selectedPart) && !data.flexbodies.some((f) => f.partPath === selectedPart)) selectedPart = undefined;
-        meshes.setSelected(selectedPart);
+        if (!editMode) meshes.setSelected(selectedPart);
       } else fitCamera();
       renderSide();
       renderHud();
@@ -655,6 +812,16 @@ function handleMessage(m: HostToWebview): void {
       rebuildGeometry();
       renderSide();
       renderHud();
+      break;
+    case 'edit/focus':
+      focus = m.focus;
+      focusNote = m.note ?? '';
+      pinned = m.pinned;
+      pinBtn.classList.toggle('on', pinned);
+      if (editMode) {
+        rebuildGeometry();
+        renderHud();
+      }
       break;
     case 'texture/data':
       meshes.onTexture(m.texture).catch((e: unknown) => reportError(`Texture ${m.texture.vpath}: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`));

@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-11-27_
+_Last updated: 2026-11-28_
 
 ## Milestones
 | | Milestone | State |
@@ -11,6 +11,8 @@ _Last updated: 2026-11-27_
 | M3 | Flexbodies (.cdae) + materials + textures (DDS incl. BC7), unlit | ✅ done |
 | M4 | Props, light markers + cones, per-PBR-layer views, UV checker, jbeam skins | ✅ done |
 | M5 | Live reload, direct DAE loading, paint picker, Problems filters, vehicle-type filter | ✅ done (awaiting user's check) |
+| E1 | Editor step 1 ([editor-spec.md](editor-spec.md)): edit mode, focus from the text cursor, decluttered tiers, attachments | ✅ done (awaiting user's check) |
+| E2–E6 | Gizmo + write-back, groups/mirror, snapping, creating nodes/beams, CLI/MCP for agents | planned |
 
 ## What works now
 **Viewer**
@@ -89,5 +91,16 @@ _Last updated: 2026-11-27_
 - **Problems tab:** Errors / Warnings / "Only my mod" filters with counts, grouped by file. Each diagnostic carries `origin` (`game` = game install, `mod` = anything else).
 - **Vehicle list:** only `info.json` Types in `beamngViewer.vehicleTypes` (default Car, Truck, Heavy Machinery) are listed; vehicles your workspace touches and vehicles without a Type are always listed. A "… N other vehicles hidden" row opens the setting. Vanilla: 41 listed, 84 hidden.
 
+## Editor E1 (2026-11-28)
+- **✎ Edit** (toolbar) switches the viewer to edit mode: the side panel and toolbar collapse into an edit bar.
+- The **part under the jbeam text cursor** is the focus. Everything else is an x-ray ghost (Rest slider); the focus part's meshes are see-through (Part slider). Its nodes (orange) and beams (blue) draw on top, labelled.
+- **Rows on the cursor line** (nodes, beams, flexbodies, props) are yellow: big node, thick beam, mesh outline.
+- **Attachments:** nodes of other parts tied by beams (either part's) or props are magenta and labelled; the HUD lists them per part. Nodes reached only through the focus flexbodies' groups are faint dots, summarised in one HUD line.
+- **Pin** keeps the focus while you work elsewhere; **Frame** / **F** points the camera at the part; **Other wire** shows other parts' nodes/beams dimmed; **Labels** toggles names.
+- When nothing can be focused the HUD says why: not inside a part, part not used by this config, shadowed definition, file not in this vehicle.
+- Clicking a node or mesh still reveals its row; in edit mode that moves the cursor, so the focus follows.
+- Finding on the patrol ETK800: `etk800_politi_spotlight` has 6 nodes and **no beams of its own**; it is held by other parts' beams to 8 roof/windshield nodes, and its mesh binds to the whole `etk800_body` group.
+- Known limits: cursor positions use the saved file, so unsaved edits above the cursor can shift the focus row; triangles are not shown yet.
+
 ## Next step
-Wait for the user's M5 check. Later ideas are in [ideas.md](ideas.md).
+Wait for the user's M5 + E1 check, then E2 (gizmo: move one node, write back to the jbeam). Later ideas are in [ideas.md](ideas.md).

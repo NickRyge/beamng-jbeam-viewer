@@ -2,7 +2,7 @@
  * Typed messages between the extension host and the webview.
  * Both sides import this file. Bump PROTOCOL_VERSION on breaking changes.
  */
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 export interface SrcRef {
   vpath: string;
@@ -180,6 +180,33 @@ export type TextureMsg =
   | { vpath: string; kind: 'image'; mime: string; bytes: Uint8Array }
   | { vpath: string; kind: 'error'; message: string };
 
+/** Indices into the wireframe nodes/beams and the flexbodies/props arrays of VehicleLoadedMsg. */
+export interface RowSet {
+  nodes: number[];
+  beams: number[];
+  flexbodies: number[];
+  props: number[];
+}
+
+/** How a node outside the focus part is tied to it (docs/editor-spec.md §3). */
+export type AttachmentVia = 'beam' | 'otherBeam' | 'flexbody' | 'prop';
+
+/** Edit mode: the part the text cursor is in, and what it attaches to. */
+export interface EditFocusMsg {
+  partName: string;
+  /** Slot paths using this part (usually one). */
+  partPaths: string[];
+  rows: RowSet;
+  /** Rows on the cursor line. */
+  cursor: RowSet;
+  /** Nodes of other parts tied to the focus part. */
+  attachments: Array<{ node: number; via: AttachmentVia[]; partPath: string }>;
+  /** Beams of other parts that connect a focus node to a node outside it. */
+  attachBeams: number[];
+  /** Node groups the focus part's flexbodies bind to (a node only in these is "mesh-bound", drawn quietly). */
+  meshGroups: string[];
+}
+
 export type HostToWebview =
   | { type: 'vehicle/show'; version: number; vehicle: VehicleSummary }
   /** reload: a live reload after file changes; the webview keeps camera, visibility, selection and layer. */
@@ -188,11 +215,17 @@ export type HostToWebview =
   | { type: 'mesh/data'; mesh: MeshDataMsg }
   | { type: 'materials'; materials: Record<string, MaterialMsg | null> }
   | { type: 'meshes/done'; diagnostics: DiagnosticMsg[]; millis: number }
-  | { type: 'texture/data'; texture: TextureMsg };
+  | { type: 'texture/data'; texture: TextureMsg }
+  /** Edit mode focus; null = nothing focused (note says why). */
+  | { type: 'edit/focus'; focus: EditFocusMsg | null; note?: string; pinned: boolean };
 
 export type WebviewToHost =
   | { type: 'ready'; version: number }
   | { type: 'reveal'; src: SrcRef }
   | { type: 'texture/request'; vpath: string }
   | { type: 'capabilities'; compressed: string[] }
-  | { type: 'log'; level: 'info' | 'warn' | 'error'; message: string };
+  | { type: 'log'; level: 'info' | 'warn' | 'error'; message: string }
+  /** Edit mode toggled in the viewer. */
+  | { type: 'edit/mode'; on: boolean }
+  /** Keep the current focus while the cursor moves elsewhere. */
+  | { type: 'edit/pin'; pinned: boolean };

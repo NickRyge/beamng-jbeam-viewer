@@ -6,6 +6,8 @@ import { PartIndex } from '../../src/jbeam/index/PartIndex';
 import { MaterialIndex } from '../../src/material/MaterialIndex';
 import { MeshIndex } from '../../src/mesh/MeshIndex';
 import { PROTOCOL_VERSION, type HostToWebview } from '../../src/protocol/messages';
+import type { LoadedVehicle } from '../../src/jbeam/loadVehicle';
+import { computeFocus } from '../../src/scene/focus';
 import { runVehicleView } from '../../src/scene/runVehicleView';
 import { SceneAssets } from '../../src/scene/SceneAssets';
 import { LooseDirSource } from '../../src/vfs/LooseDirSource';
@@ -47,7 +49,8 @@ describe.skipIf(!GAME || !findBrowser())('webview with real vehicles', () => {
           { type: 'vehicle/show', version: PROTOCOL_VERSION, vehicle: { model: c.model, config: c.config, configCount: 0, jbeamCount: 0, sources: [] } },
         ];
         const hostLog: string[] = [];
-        await runVehicleView(ctx, c.model, c.config, { post: (m) => msgs.push(m), log: (l) => hostLog.push(l) }, assets);
+        let loaded: LoadedVehicle | undefined;
+        await runVehicleView(ctx, c.model, c.config, { post: (m) => msgs.push(m), log: (l) => hostLog.push(l), loaded: (v) => (loaded = v) }, assets);
         for (const m of msgs) await h.send(m);
         await h.waitFor('s.meshStatus !== ""', 60_000);
         // wait for texture round trips to settle
@@ -87,6 +90,29 @@ describe.skipIf(!GAME || !findBrowser())('webview with real vehicles', () => {
             await h.nextFrames(2);
             await h.screenshot(`${c.model}-layer-${layer}.png`);
           }
+          expect(h.problems()).toEqual([]);
+
+          // edit mode on the roof spotlight: cursor on its first node row, as the extension would send it
+          const ref = PartIndex.getPart('etk800_politi_spotlight', loaded!.namespaces)!;
+          const text = (await ctx.vfs.read(ref.vpath)).toString('utf8');
+          const offset = text.indexOf('["', text.indexOf('"nodes"', ref.start) + 10);
+          const cursor = { vpath: ref.vpath, offset, line: text.slice(0, offset).split('\n').length - 1 };
+          const { focus, note } = computeFocus(loaded!, cursor);
+          expect(note).toBeUndefined();
+          expect(focus!.rows.nodes.length).toBeGreaterThan(0);
+          expect(focus!.attachments.length).toBeGreaterThan(0);
+          await h.page.evaluate(() => (window as unknown as { __beamngViewer: { setEditMode(on: boolean): void } }).__beamngViewer.setEditMode(true));
+          await h.send({ type: 'edit/focus', focus, pinned: false });
+          await h.page.evaluate(() =>
+            (window as unknown as { __beamngViewer: { focus(a: unknown, b: unknown, c: unknown): void } }).__beamngViewer.focus([0, 0, 0.8], [0.8, -1, 0.5], 5.5),
+          );
+          await h.nextFrames(2);
+          await h.screenshot(`${c.model}-edit-car.png`);
+          await h.page.evaluate(() => (window as unknown as { __beamngViewer: { frameFocus(): void } }).__beamngViewer.frameFocus());
+          await h.nextFrames(2);
+          await h.screenshot(`${c.model}-edit-spotlight.png`);
+          const e = ((await h.state()) as unknown as { edit: { hud: string } }).edit;
+          console.log(`edit mode HUD:\n${e.hud}`);
           expect(h.problems()).toEqual([]);
         }
         console.log(`${c.model} ${c.config ?? '(defaults)'}: ${JSON.stringify(s.counts)} nodes ${s.visibleNodes}; textures ${pending.length}; screenshot ${shot}`);

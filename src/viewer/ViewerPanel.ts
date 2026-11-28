@@ -20,6 +20,8 @@ export class ViewerPanel {
   private pending: HostToWebview[] = [];
   /** Errors the webview reported (uncaught exceptions etc.). */
   readonly webviewErrors: string[] = [];
+  /** Edit-mode focus messages sent (part name or the note), for the VS Code tests. */
+  readonly focusLog: string[] = [];
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -28,6 +30,8 @@ export class ViewerPanel {
     private readonly handlers: {
       onReveal: (src: SrcRef) => void;
       onTextureRequest?: (vpath: string) => void;
+      onEditMode?: (on: boolean) => void;
+      onEditPin?: (pinned: boolean) => void;
     },
   ) {
     this.panel = vscode.window.createWebviewPanel('beamngViewer', title, vscode.ViewColumn.Active, {
@@ -61,6 +65,10 @@ export class ViewerPanel {
   /** Send any host message (meshes, materials, textures). Queued until the webview is ready. */
   post(msg: HostToWebview): void {
     if (this.disposed) return;
+    if (msg.type === 'edit/focus') {
+      this.focusLog.push(msg.focus ? `${msg.focus.partName} cursor:${msg.focus.cursor.nodes.length}n${msg.focus.cursor.beams.length}b` : `none: ${msg.note}`);
+      if (this.focusLog.length > 100) this.focusLog.shift();
+    }
     if (this.ready) void this.panel.webview.postMessage(msg);
     else this.pending.push(msg);
   }
@@ -81,6 +89,12 @@ export class ViewerPanel {
         break;
       case 'texture/request':
         this.handlers.onTextureRequest?.(m.vpath);
+        break;
+      case 'edit/mode':
+        this.handlers.onEditMode?.(m.on);
+        break;
+      case 'edit/pin':
+        this.handlers.onEditPin?.(m.pinned);
         break;
       case 'capabilities':
         this.log.appendLine(`[webview] compressed texture support: ${m.compressed.join(', ') || 'none'}`);
