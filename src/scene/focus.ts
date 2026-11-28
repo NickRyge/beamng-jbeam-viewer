@@ -10,7 +10,7 @@ import { PartIndex } from '../jbeam/index/PartIndex';
 import type { LoadedVehicle } from '../jbeam/loadVehicle';
 import type { SlotTreeNode } from '../jbeam/resolve/SlotResolver';
 import type { SrcRef } from '../jbeam/util/jtable';
-import type { AttachmentVia, EditFocusMsg, RowSet } from '../protocol/messages';
+import type { AttachmentVia, BeamDetailsMsg, EditFocusMsg, RowSet } from '../protocol/messages';
 import { vkey } from '../vfs/vpath';
 
 export interface Cursor {
@@ -35,6 +35,44 @@ function partPathsOf(tree: SlotTreeNode | undefined, name: string): string[] {
   };
   if (tree) walk(tree);
   return out;
+}
+
+/** A cursor at the start of the part used in slot path `partPath` (explicit focus from the viewer). */
+export function cursorForPart(v: LoadedVehicle, partPath: string): Cursor | undefined {
+  let name: string | undefined;
+  const walk = (n: SlotTreeNode) => {
+    if (n.partPath === partPath) name = n.chosenPartName;
+    else for (const c of n.children) walk(c);
+  };
+  if (v.tree) walk(v.tree);
+  const ref = name ? PartIndex.getPart(name, v.namespaces) : undefined;
+  return ref ? { vpath: ref.vpath, offset: ref.start + 1, line: ref.line } : undefined;
+}
+
+/** Where a part is defined (for revealing it). */
+export function partSrc(v: LoadedVehicle, partPath: string): SrcRef | undefined {
+  const c = cursorForPart(v, partPath);
+  const ref = c && [...v.namespaces].flatMap((ns) => [...ns.parts.values()]).find((p) => p.vpath === c.vpath && p.start + 1 === c.offset);
+  return ref ? { vpath: ref.vpath, line: ref.line, col: ref.col } : undefined;
+}
+
+/** Beam properties for the details card; beam* keys first, then the rest alphabetically. */
+export function beamDetails(v: LoadedVehicle, index: number): BeamDetailsMsg | undefined {
+  const a = v.assembled;
+  const b = a?.beams[index];
+  if (!a || !b) return undefined;
+  const p1 = a.nodes.get(b.id1)!.pos;
+  const p2 = a.nodes.get(b.id2)!.pos;
+  const rank = (k: string) => (k.startsWith('beam') ? 0 : 1);
+  const props = Object.entries(b.props).sort((x, y) => rank(x[0]) - rank(y[0]) || x[0].localeCompare(y[0]));
+  return {
+    id1: b.id1,
+    id2: b.id2,
+    partName: b.partOrigin,
+    length: Math.hypot(p1[0] - p2[0], p1[1] - p2[1], p1[2] - p2[2]),
+    props,
+    src: b.src,
+  };
 }
 
 export function computeFocus(v: LoadedVehicle, cursor: Cursor): FocusResult {

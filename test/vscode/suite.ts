@@ -65,6 +65,13 @@ export async function run(): Promise<void> {
       // outside any part
       ed.selection = new vscode.Selection(0, 0, 0, 0);
       await waitFor(() => focusLog().some((f) => f.startsWith('none: The cursor is not inside a part')), 10_000, 'no focus outside parts');
+      // picking the part in the viewer's overview focuses it and shows its definition, without a second editor
+      const n = focusLog().length;
+      api.focusPart('/etk800_body/etk800_lightbar/politi_roofspot/etk800_politi_spotlight');
+      await waitFor(() => focusLog().slice(n).some((f) => f.startsWith('etk800_politi_spotlight')), 10_000, 'focus from the overview');
+      await sleep(500);
+      const copies = vscode.window.visibleTextEditors.filter((e) => e.document.uri.fsPath === doc.uri.fsPath).length;
+      if (copies !== 1) throw new Error(`expected the spotlight jbeam open once, found ${copies} editors`);
       const errors = api.panels().flatMap((p) => p.webviewErrors);
       if (errors.length) throw new Error(`Webview errors in edit mode:\n${errors.join('\n')}`);
       step(`edit mode follows the text cursor (${focusLog().join(' | ')})`);

@@ -20,6 +20,8 @@ export interface JNode {
 export interface JBeam {
   id1: string;
   id2: string;
+  /** Scalar properties of the row after scope modifiers and vehicle options (beamSpring, beamType, ...). */
+  props: Record<string, string | number | boolean>;
   partOrigin: string;
   partPath: string;
   src?: SrcRef;
@@ -179,7 +181,12 @@ export function assemble(vehicle: JDict, diag: Diagnostics): AssembledVehicle {
       if (missing++ < 50) diag.warn(`Beam ${id1}-${id2} references a missing node; the game drops it`, getSrc(row));
       continue;
     }
-    beams.push({ id1, id2, partOrigin: str(row.partOrigin), partPath: str(row.partPath), src: getSrc(row) });
+    const props: JBeam['props'] = {};
+    for (const [k, v] of Object.entries(row)) {
+      if (k === 'id1:' || k === 'id2:' || k === 'partOrigin' || k === 'partPath') continue;
+      if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') props[k] = v;
+    }
+    beams.push({ id1, id2, props, partOrigin: str(row.partOrigin), partPath: str(row.partPath), src: getSrc(row) });
   }
   if (missing > 50) diag.warn(`…and ${missing - 50} more beams with missing nodes`);
 

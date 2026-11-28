@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { PartIndex } from '../src/jbeam/index/PartIndex';
 import { loadVehicle, type LoadedVehicle } from '../src/jbeam/loadVehicle';
-import { computeFocus, type Cursor } from '../src/scene/focus';
+import { beamDetails, computeFocus, cursorForPart, partSrc, type Cursor } from '../src/scene/focus';
 import { VirtualFS } from '../src/vfs/VirtualFS';
 import { MemorySource } from './helpers/MemorySource';
 
@@ -39,6 +39,7 @@ const CAR = `{
   ],
   "beams": [
     ["id1:", "id2:"],
+    {"beamSpring": 5000, "beamDamp": 20},
     ["r1", "r2"], ["r1", "c1"],
   ],
   "flexbodies": [
@@ -101,5 +102,21 @@ describe('computeFocus (edit mode)', () => {
     // a part's key is outside its {…}
     expect(computeFocus(v, at('"rack": {')).note).toMatch(/not inside a part/);
     expect(computeFocus(v, at('"car": {', '/vehicles/other/x.jbeam')).note).toMatch(/not part of the loaded vehicle/);
+  });
+
+  it('explicit part focus (overview / render selection) and beam details', async () => {
+    const v = await load();
+    const path = computeFocus(v, at('["r2", 1, 0, 1]')).focus!.partPaths[0]!;
+    const c = cursorForPart(v, path)!;
+    expect(computeFocus(v, c).focus!.partName).toBe('rack');
+    expect(partSrc(v, path)).toMatchObject({ vpath: VPATH, line: at('"rack": {').line });
+    expect(cursorForPart(v, '/nope')).toBeUndefined();
+    const i = v.assembled!.beams.findIndex((b) => b.id1 === 'r1' && b.id2 === 'r2');
+    const d = beamDetails(v, i)!;
+    expect(d.length).toBeCloseTo(1);
+    expect(d.partName).toBe('rack');
+    // scope modifier values reach the row; beam* keys first
+    expect(d.props.slice(0, 2)).toEqual([['beamDamp', 20], ['beamSpring', 5000]]);
+    expect(beamDetails(v, 999)).toBeUndefined();
   });
 });

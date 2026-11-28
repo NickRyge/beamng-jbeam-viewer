@@ -16,7 +16,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   :root { --side: 300px; }
-  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--vscode-editor-background); color: var(--vscode-editor-foreground); font: 12px var(--vscode-font-family); }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--vscode-editor-background, #1e1e1e); color: var(--vscode-editor-foreground, #d4d4d4); font: 12px var(--vscode-font-family, sans-serif); }
   #side { position: absolute; left: 0; top: 0; bottom: 0; width: var(--side); display: flex; flex-direction: column; border-right: 1px solid var(--vscode-panel-border); background: var(--vscode-sideBar-background); }
   #tabs { display: flex; border-bottom: 1px solid var(--vscode-panel-border); }
   #tabs button { flex: 1; background: none; border: none; color: inherit; padding: 6px; cursor: pointer; opacity: .7; font: inherit; }
@@ -25,9 +25,13 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   .problem-filters { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px 8px 6px; border-bottom: 1px solid var(--vscode-panel-border, #444); }
   .diag-file { padding: 6px 8px 2px; font-weight: 600; opacity: .85; word-break: break-all; }
   #view { position: absolute; left: var(--side); right: 0; top: 0; bottom: 0; width: calc(100% - var(--side)); height: 100%; display: block; }
-  #toolbar { position: absolute; left: calc(var(--side) + 8px); top: 8px; display: flex; gap: 6px; flex-wrap: wrap; }
-  #toolbar label { background: var(--vscode-editorWidget-background); padding: 3px 6px; border-radius: 3px; cursor: pointer; user-select: none; }
-  #hud { position: absolute; right: 8px; top: 8px; max-width: 50%; padding: 6px 8px; background: var(--vscode-editorWidget-background); border-radius: 4px; pointer-events: none; white-space: pre; }
+  #toolbar { position: absolute; left: calc(var(--side) + 150px); top: 8px; display: flex; gap: 6px; flex-wrap: wrap; }
+  #toolbar label { background: var(--vscode-editorWidget-background, #252526); padding: 3px 6px; border-radius: 3px; cursor: pointer; user-select: none; }
+  #hud { position: absolute; right: 8px; top: 8px; max-width: 50%; padding: 6px 8px; background: var(--vscode-editorWidget-background, #252526); border-radius: 4px; pointer-events: none; white-space: pre; }
+  /* Render | JBeam switch */
+  #modeSwitch { position: absolute; left: calc(var(--side) + 8px); top: 6px; display: flex; padding: 2px; border-radius: 14px; background: var(--vscode-editorWidget-background, #252526); border: 1px solid var(--vscode-panel-border, #555); user-select: none; z-index: 2; }
+  #modeSwitch span { padding: 3px 12px; border-radius: 12px; cursor: pointer; opacity: .7; transition: background .15s, color .15s, opacity .15s; }
+  #modeSwitch span.on { background: var(--vscode-button-background, #0e639c); color: var(--vscode-button-foreground, #fff); opacity: 1; cursor: default; }
   #hover { position: absolute; padding: 3px 6px; background: var(--vscode-editorHoverWidget-background); border: 1px solid var(--vscode-editorHoverWidget-border); border-radius: 3px; pointer-events: none; white-space: pre; display: none; }
   .row { display: flex; align-items: center; gap: 4px; padding: 1px 6px; white-space: nowrap; cursor: default; }
   .row:hover { background: var(--vscode-list-hoverBackground); }
@@ -47,9 +51,28 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   /* edit mode (docs/editor-spec.md): no side panel, a slim edit bar, node labels */
   body.editing { --side: 0px; }
   body.editing #side, body.editing #toolbar { display: none; }
-  #editbar { position: absolute; left: 8px; top: 8px; display: none; gap: 6px; flex-wrap: wrap; align-items: center; }
+  #editbar { position: absolute; left: 150px; top: 8px; display: none; gap: 6px; flex-wrap: wrap; align-items: center; }
   body.editing #editbar { display: flex; }
-  #editbar > * { background: var(--vscode-editorWidget-background); padding: 3px 6px; border-radius: 3px; user-select: none; }
+  #editbar > * { background: var(--vscode-editorWidget-background, #252526); padding: 3px 6px; border-radius: 3px; user-select: none; }
+  /* edit mode: part overview (shown when nothing is focused, or via Parts) */
+  #overview { position: absolute; left: 8px; top: 44px; bottom: 8px; width: 280px; display: none; flex-direction: column; background: var(--vscode-sideBar-background, #252526); border: 1px solid var(--vscode-panel-border, #555); border-radius: 4px; z-index: 2; }
+  body.editing.overview #overview { display: flex; }
+  #overview .head { padding: 6px 8px; opacity: .8; }
+  #partFilter { margin: 0 8px 6px; padding: 3px 6px; background: var(--vscode-input-background, #3c3c3c); color: inherit; border: 1px solid var(--vscode-input-border, #555); }
+  #partList { flex: 1; overflow: auto; }
+  .prow { display: flex; gap: 6px; padding: 2px 8px; cursor: pointer; white-space: nowrap; }
+  .prow:hover { background: var(--vscode-list-hoverBackground, #2a2d2e); }
+  .prow .tag { margin-left: auto; }
+  /* edit mode: click cards (node defined elsewhere, beam details) */
+  #card { position: absolute; display: none; max-width: 380px; max-height: 60%; overflow: auto; padding: 8px 10px; background: var(--vscode-editorHoverWidget-background, #252526); border: 1px solid var(--vscode-editorHoverWidget-border, #454545); border-radius: 4px; z-index: 3; box-shadow: 0 2px 8px rgba(0,0,0,.4); }
+  #card .title { font-weight: 600; margin-bottom: 4px; padding-right: 16px; }
+  #card .x { position: absolute; right: 8px; top: 6px; cursor: pointer; opacity: .7; }
+  #card .sub { opacity: .75; margin: 2px 0; word-break: break-all; }
+  #card ul { margin: 4px 0; padding-left: 16px; }
+  #card table { border-collapse: collapse; font: 11px var(--vscode-editor-font-family, monospace); margin-top: 4px; }
+  #card td { padding: 0 10px 0 0; }
+  #card td.k.beam { color: var(--vscode-symbolIcon-propertyForeground, #9cdcfe); }
+  #card button { margin: 6px 6px 0 0; }
   #editbar button, #toolbar button.edit { color: inherit; border: 1px solid var(--vscode-panel-border, #555); cursor: pointer; font: inherit; }
   #editbar button.on { border-color: var(--vscode-focusBorder); background: var(--vscode-list-activeSelectionBackground); }
   #editbar input[type=range] { width: 80px; vertical-align: middle; }
@@ -64,7 +87,6 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
 </div>
 <canvas id="view"></canvas>
 <div id="toolbar">
-  <button id="editEnter" class="edit" type="button" title="Edit mode: the part under the text cursor is highlighted, the rest fades out">✎ Edit</button>
   <label title="Show one PBR layer of every material. Hatched = no map, the material's factor is shown.">Layer
     <select id="layer">
       <option value="full">Full (base colour)</option>
@@ -88,8 +110,9 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <label><input type="checkbox" id="colorByPart" checked> Colour by part</label>
   <label title="Flexbodies whose node groups are empty (the game does not draw them)"><input type="checkbox" id="showHidden"> Unbound</label>
 </div>
+<div id="modeSwitch" title="Render: the textured car. JBeam: edit one part, the rest fades out."><span data-mode="render" class="on">Render</span><span data-mode="jbeam">JBeam</span></div>
 <div id="editbar">
-  <button id="editExit" type="button" class="on" title="Leave edit mode">✎ Edit</button>
+  <button id="partsBtn" type="button" title="Pick the part to edit from a list">Parts</button>
   <button id="pin" type="button" title="Keep this part focused while the cursor moves elsewhere">📌 Pin</button>
   <button id="frame" type="button" title="Point the camera at the focused part (F)">Frame</button>
   <label title="Opacity of the focused part's meshes">Part <input type="range" id="focusOpacity" min="0" max="100" value="60"></label>
@@ -98,6 +121,8 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <label title="Node names"><input type="checkbox" id="showLabels" checked> Labels</label>
 </div>
 <div id="labels"></div>
+<div id="overview"><div class="head">Pick a part to edit (or put the text cursor in a .jbeam part)</div><input id="partFilter" type="text" placeholder="Filter parts"><div id="partList"></div></div>
+<div id="card"></div>
 <div id="hud">Loading…</div>
 <div id="hover"></div>
 <script nonce="${o.nonce}" src="${o.scriptUri}"></script>

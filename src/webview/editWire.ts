@@ -17,7 +17,37 @@ export const EDIT_COLORS = {
   bound: 0xb07aa8,
   cursor: 0xffe14a,
   context: 0x8a8f98,
+  selected: 0xffffff,
 };
+
+/** What the user clicked in edit mode (indices into the wireframe). */
+export interface EditSelection {
+  /** an own node (the gizmo goes here) */
+  node?: number;
+  /** a node of another part, shown in the "defined elsewhere" card */
+  hotNode?: number;
+  beam?: number;
+}
+
+/** Round sprites for nodes (squares read as noise when there are hundreds). */
+function discTexture(ring: boolean): THREE.Texture {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const g = c.getContext('2d')!;
+  g.beginPath();
+  g.arc(32, 32, ring ? 26 : 30, 0, Math.PI * 2);
+  if (ring) {
+    g.lineWidth = 8;
+    g.strokeStyle = '#fff';
+    g.stroke();
+  } else {
+    g.fillStyle = '#fff';
+    g.fill();
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
 
 /** Pickable wire objects: hit index -> node/beam index. */
 export interface PickSet {
@@ -55,7 +85,9 @@ export class EditWire {
   private labels: Label[] = [];
   private readonly pool: HTMLDivElement[] = [];
   private shownLabels = 0;
-  private cursorLine: LineMaterial | undefined;
+  private readonly fatMats: LineMaterial[] = [];
+  private disc: THREE.Texture | undefined;
+  private ring: THREE.Texture | undefined;
   private c: EditWireCounts = { focusNodes: 0, focusBeams: 0, attachments: 0, boundNodes: 0, attachBeams: 0, cursorNodes: 0, cursorBeams: 0, contextNodes: 0, labels: 0 };
 
   constructor(
@@ -78,13 +110,14 @@ export class EditWire {
     this.nodeSets.length = 0;
     this.beamSets.length = 0;
     this.labels = [];
-    this.cursorLine = undefined;
+    this.fatMats.length = 0;
     this.c = { focusNodes: 0, focusBeams: 0, attachments: 0, boundNodes: 0, attachBeams: 0, cursorNodes: 0, cursorBeams: 0, contextNodes: 0, labels: 0 };
     this.hideLabels(0);
   }
 
-  build(wf: WireframeMsg, focus: EditFocusMsg | null, opts: { contextWire: boolean; partHidden: boolean[] }): void {
+  build(wf: WireframeMsg, focus: EditFocusMsg | null, opts: { contextWire: boolean; partHidden: boolean[]; sel?: EditSelection }): void {
     this.clear();
+    const sel = opts.sel ?? {};
     const P = (i: number): [number, number, number] => [wf.nodePos[3 * i]!, wf.nodePos[3 * i + 1]!, wf.nodePos[3 * i + 2]!];
     const own = new Set(focus?.rows.nodes ?? []);
     // structural attachments (beams, props) are loud; nodes only reached through flexbody groups are quiet
@@ -116,16 +149,13 @@ export class EditWire {
     const lines = this.addLines(beams, wf, P, beamColor, { opacity: 0.85, onTop: true, order: 10 });
     this.beamSets.push({ obj: lines, idx: beams });
 
-    // cursor beams: thick
+    // thick: beams on the cursor line, the selected beam, and every beam reaching the clicked foreign node
     const cb = focus?.cursor.beams ?? [];
-    if (cb.length) {
-      const pos: number[] = [];
-      for (const b of cb) pos.push(...P(wf.beamA[b]!), ...P(wf.beamB[b]!));
-      const g = new LineSegmentsGeometry().setPositions(pos);
-      this.cursorLine = new LineMaterial({ color: EDIT_COLORS.cursor, linewidth: 4, depthTest: false, transparent: true });
-      const fat = new LineSegments2(g, this.cursorLine);
-      fat.renderOrder = 14;
-      this.add(fat);
+    this.addFat(cb, wf, P, EDIT_COLORS.cursor, 4, 14);
+    if (sel.beam !== undefined) this.addFat([sel.beam], wf, P, EDIT_COLORS.selected, 5, 15);
+    if (sel.hotNode !== undefined) {
+      const hot = beams.filter((b) => wf.beamA[b] === sel.hotNode || wf.beamB[b] === sel.hotNode);
+      this.addFat(hot, wf, P, EDIT_COLORS.attach, 5, 15);
     }
 
     // nodes, loudest last so they draw on top; pick order is the reverse (cursor first)
@@ -136,6 +166,10 @@ export class EditWire {
     const pf = this.addPoints(focusOnly, P, EDIT_COLORS.focusNode, 7, { opacity: 1, onTop: true, order: 11 });
     const pa = this.addPoints(attachOnly, P, EDIT_COLORS.attach, 9, { opacity: 1, onTop: true, order: 12 });
     const pc = this.addPoints([...cursorNodes], P, EDIT_COLORS.cursor, 13, { opacity: 1, onTop: true, order: 13 });
+    // selection rings (not pickable themselves)
+    for (const [i, color] of [[sel.node, EDIT_COLORS.selected], [sel.hotNode, EDIT_COLORS.attach]] as const) {
+      if (i !== undefined) this.addPoints([i], P, color, 26, { opacity: 1, onTop: true, order: 16, ring: true });
+    }
     this.nodeSets.push({ obj: pc, idx: [...cursorNodes] }, { obj: pa, idx: attachOnly }, { obj: pf, idx: focusOnly }, { obj: pb, idx: boundOnly });
 
     const label = (i: number, color: number, prio: number) =>
@@ -156,7 +190,7 @@ export class EditWire {
 
   /** Call every frame: place labels for nodes on screen, skipping ones that would overlap. */
   updateLabels(camera: THREE.Camera, canvas: HTMLCanvasElement, enabled: boolean): void {
-    if (this.cursorLine) this.cursorLine.resolution.set(canvas.clientWidth, canvas.clientHeight);
+    for (const m of this.fatMats) m.resolution.set(canvas.clientWidth, canvas.clientHeight);
     if (!enabled || !this.labels.length) {
       this.hideLabels(0);
       return;
@@ -212,19 +246,42 @@ export class EditWire {
     P: (i: number) => [number, number, number],
     color: number,
     size: number,
-    o: { opacity: number; onTop: boolean; order: number },
+    o: { opacity: number; onTop: boolean; order: number; ring?: boolean },
   ): THREE.Points {
     const pos: number[] = [];
     for (const i of idx) pos.push(...P(i));
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    this.disc ??= discTexture(false);
+    this.ring ??= discTexture(true);
     const pts = new THREE.Points(
       g,
-      new THREE.PointsMaterial({ color, size, sizeAttenuation: false, transparent: true, opacity: o.opacity, depthTest: !o.onTop, depthWrite: false }),
+      new THREE.PointsMaterial({
+        color,
+        size,
+        sizeAttenuation: false,
+        map: o.ring ? this.ring : this.disc,
+        alphaTest: 0.5,
+        transparent: true,
+        opacity: o.opacity,
+        depthTest: !o.onTop,
+        depthWrite: false,
+      }),
     );
     pts.renderOrder = o.order;
     this.add(pts);
     return pts;
+  }
+
+  private addFat(idx: number[], wf: WireframeMsg, P: (i: number) => [number, number, number], color: number, width: number, order: number): void {
+    if (!idx.length) return;
+    const pos: number[] = [];
+    for (const b of idx) pos.push(...P(wf.beamA[b]!), ...P(wf.beamB[b]!));
+    const m = new LineMaterial({ color, linewidth: width, depthTest: false, transparent: true });
+    this.fatMats.push(m);
+    const fat = new LineSegments2(new LineSegmentsGeometry().setPositions(pos), m);
+    fat.renderOrder = order;
+    this.add(fat);
   }
 
   private addLines(

@@ -92,15 +92,21 @@ _Last updated: 2026-11-28_
 - **Vehicle list:** only `info.json` Types in `beamngViewer.vehicleTypes` (default Car, Truck, Heavy Machinery) are listed; vehicles your workspace touches and vehicles without a Type are always listed. A "… N other vehicles hidden" row opens the setting. Vanilla: 41 listed, 84 hidden.
 
 ## Editor E1 (2026-11-28)
-- **✎ Edit** (toolbar) switches the viewer to edit mode: the side panel and toolbar collapse into an edit bar.
+- A **Render | JBeam** switch (top left) changes mode. In JBeam mode the side panel and toolbar collapse into an edit bar. A part selected in Render becomes the focus.
 - The **part under the jbeam text cursor** is the focus. Everything else is an x-ray ghost (Rest slider); the focus part's meshes are see-through (Part slider). Its nodes (orange) and beams (blue) draw on top, labelled.
 - **Rows on the cursor line** (nodes, beams, flexbodies, props) are yellow: big node, thick beam, mesh outline.
 - **Attachments:** nodes of other parts tied by beams (either part's) or props are magenta and labelled; the HUD lists them per part. Nodes reached only through the focus flexbodies' groups are faint dots, summarised in one HUD line.
 - **Pin** keeps the focus while you work elsewhere; **Frame** / **F** points the camera at the part; **Other wire** shows other parts' nodes/beams dimmed; **Labels** toggles names.
 - When nothing can be focused the HUD says why: not inside a part, part not used by this config, shadowed definition, file not in this vehicle.
-- Clicking a node or mesh still reveals its row; in edit mode that moves the cursor, so the focus follows.
+- **Nothing focused:** a part overview (filterable slot tree with node/mesh counts) opens, and the ghost car is clickable; either focuses that part and shows its definition in the editor. **Parts** reopens the overview at any time; opening a jbeam from the file tree works too.
+- **Clicks in JBeam mode never jump to another file** (user feedback 2026-11-28):
+  - own node: selected (white ring, position in the HUD); its row is shown in the part's own editor without taking focus from the viewer. The gizmo will attach here (E2).
+  - node of another part: a card says where it is defined and how your part reaches it (your beams, other parts' beams, props, mesh groups). That part glows magenta and the beams to the node turn thick magenta. "Open definition" / "Edit <part>" are buttons.
+  - beam: details card with length and the resolved row properties (beamSpring, beamDamp, beamType … after scope modifiers and vehicle options; unset values are game defaults).
+  - Esc closes the card.
+- **Back / forward:** mouse buttons 4/5 (or Alt+←/→) step through where you clicked: focused part, selection, open card and camera. Stepping back into another part asks the host to refocus it first. The history is cleared when the vehicle reloads.
 - Finding on the patrol ETK800: `etk800_politi_spotlight` has 6 nodes and **no beams of its own**; it is held by other parts' beams to 8 roof/windshield nodes, and its mesh binds to the whole `etk800_body` group.
 - Known limits: cursor positions use the saved file, so unsaved edits above the cursor can shift the focus row; triangles are not shown yet.
 
 ## Next step
-Wait for the user's M5 + E1 check, then E2 (gizmo: move one node, write back to the jbeam). Later ideas are in [ideas.md](ideas.md).
+Wait for the user's check of the JBeam mode interaction, then E2 (gizmo on the selected node, write back to the jbeam), then triangles (collision / aero) as a toggle with a details card. Later ideas are in [ideas.md](ideas.md).

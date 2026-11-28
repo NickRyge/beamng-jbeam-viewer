@@ -48,7 +48,8 @@ src/
                             the extension and the e2e tests
   scene/buildWireframe.ts   LoadedVehicle -> compact WireframeMsg + flexbody instances + TreeNode for the webview
   scene/focus.ts            Edit mode (pure): text cursor -> focus part, rows on the cursor line, attachment nodes
-                            (beams / other parts' beams / props / flexbody groups) as indices for the webview
+                            (beams / other parts' beams / props / flexbody groups) as indices for the webview;
+                            cursorForPart/partSrc (focus a part picked in the viewer), beamDetails (beam card)
   util/pmap.ts              Promise map with a concurrency limit
   protocol/
     messages.ts             Typed host <-> webview messages (PROTOCOL_VERSION)
@@ -59,10 +60,11 @@ src/
     reveal.ts               Click-to-source: open file (disk) or beamng-vfs: read-only doc (zip) at the line
   webview/
     main.ts                 three.js wireframe (Points + LineSegments, unlit), part tree with per-slot
-                            visibility, Problems tab, hover/click picking -> 'reveal'; edit mode (edit bar, HUD,
-                            Frame / F); the extension tracks the jbeam text cursor (cursorOf/postFocus in extension.ts)
-    editWire.ts             Edit-mode wire: focus / attachment / mesh-bound / cursor tiers drawn on top, fat cursor
-                            beams, overlap-culled HTML node labels
+                            visibility, Problems tab, hover/click picking -> 'reveal'; JBeam mode (Render|JBeam switch,
+                            edit bar, HUD, part overview, click cards, back/forward history, Frame / F); the extension
+                            tracks the jbeam text cursor (cursorOf/postFocus/focusPart in extension.ts)
+    editWire.ts             Edit-mode wire: focus / attachment / mesh-bound / cursor tiers drawn on top (round
+                            nodes), selection rings, fat cursor/selected/attachment beams, overlap-culled HTML labels
     meshes.ts               Flexbody + prop meshes, light markers + cones (Instance), PBR layer views (one shader,
                             uniform 'layer'; lazy per-layer textures), materialAt() for hover, shared geometry, unlit
                             ShaderMaterial per slot (decal polygon offset), compressed texture upload

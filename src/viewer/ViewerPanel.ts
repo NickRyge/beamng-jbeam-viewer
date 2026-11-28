@@ -28,9 +28,11 @@ export class ViewerPanel {
     private readonly log: { appendLine(line: string): void },
     title: string,
     private readonly handlers: {
-      onReveal: (src: SrcRef) => void;
+      onReveal: (src: SrcRef, preserveFocus: boolean) => void;
       onTextureRequest?: (vpath: string) => void;
-      onEditMode?: (on: boolean) => void;
+      onEditMode?: (on: boolean, partPath?: string) => void;
+      onFocusPart?: (partPath: string) => void;
+      onInspectBeam?: (index: number) => void;
       onEditPin?: (pinned: boolean) => void;
     },
   ) {
@@ -85,13 +87,19 @@ export class ViewerPanel {
         for (const p of this.pending.splice(0)) void this.panel.webview.postMessage(p);
         break;
       case 'reveal':
-        this.handlers.onReveal(m.src);
+        this.handlers.onReveal(m.src, !!m.preserveFocus);
         break;
       case 'texture/request':
         this.handlers.onTextureRequest?.(m.vpath);
         break;
       case 'edit/mode':
-        this.handlers.onEditMode?.(m.on);
+        this.handlers.onEditMode?.(m.on, m.partPath);
+        break;
+      case 'edit/focusPart':
+        this.handlers.onFocusPart?.(m.partPath);
+        break;
+      case 'inspect/beam':
+        this.handlers.onInspectBeam?.(m.index);
         break;
       case 'edit/pin':
         this.handlers.onEditPin?.(m.pinned);

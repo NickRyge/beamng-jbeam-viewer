@@ -16,7 +16,7 @@ export class VfsDocumentProvider implements vscode.TextDocumentContentProvider {
 }
 
 /** Open the file a jbeam row came from and put the cursor on it. */
-export async function revealSrc(vfs: VirtualFS, src: SrcRef): Promise<void> {
+export async function revealSrc(vfs: VirtualFS, src: SrcRef, preserveFocus = false): Promise<void> {
   const hit = vfs.resolve(src.vpath);
   if (!hit) {
     void vscode.window.showWarningMessage(`BeamNG Viewer: ${src.vpath} not found in any loaded source.`);
@@ -33,9 +33,11 @@ export async function revealSrc(vfs: VirtualFS, src: SrcRef): Promise<void> {
     doc = await vscode.languages.setTextDocumentLanguage(doc, 'jsonc');
   }
   const pos = new vscode.Position(src.line, src.col);
+  // reuse the editor already showing the file, so edit-mode clicks never open a second copy
+  const shown = vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === doc.uri.toString());
   await vscode.window.showTextDocument(doc, {
-    viewColumn: vscode.ViewColumn.Beside,
-    preserveFocus: false,
+    viewColumn: shown?.viewColumn ?? vscode.ViewColumn.Beside,
+    preserveFocus,
     selection: new vscode.Range(pos, pos),
   });
 }

@@ -13,10 +13,16 @@ The same host operations become the CLI/MCP tools later (one engine, two front e
 
 ## 1. Focus: the text editor drives the viewer
 - **Edit mode** is a toolbar toggle. In View mode (today's behaviour) nothing changes.
+- **[built]** It is a **Render | JBeam** switch. The part selected in Render is focused on entering JBeam mode (`edit/mode` carries its partPath).
+- **[built]** With nothing focused, a **part overview** (filterable slot tree) is shown and the ghost car is clickable; both send `edit/focusPart`, and the host focuses the part and reveals its definition with `preserveFocus`.
 - In Edit mode, the **focus part** is the part whose span contains the text cursor in the active `.jbeam` editor. The host maps cursor offset → part with the skim spans it already has.
 - The **focus row** is the table row under the cursor (a node, a beam, a flexbody, a slot), found with the SJSON source spans.
 - **Pin** (📌) keeps the current focus while you work in other files.
-- The reverse direction already exists and stays: clicking a node or mesh in the viewer reveals its line in the editor.
+- **[built, changed after user feedback]** Clicks in JBeam mode never open another file:
+  own node → selected, its row revealed in the already-open editor with `preserveFocus`;
+  node of another part → a "defined elsewhere" card (owner part, file:line, how this part reaches it), the owner's ghost tinted, the beams to it thick; opening is a button;
+  beam → details card (`inspect/beam`: length + resolved row properties).
+- **[built]** Mouse 4/5 and Alt+←/→ step back/forward through clicks (part, selection, card, camera).
 - If the focus part isn't in the loaded config, the HUD says so ("`x` is not used by this .pc") and nothing is focused.
 
 ## 2. Visual tiers (declutter)
@@ -73,7 +79,7 @@ Host → webview (**[built]** as `EditFocusMsg` in `src/protocol/messages.ts`; `
 - `edit/result` `{ ok, message?, changed: NodeId[] }`
 
 Webview → host:
-- `edit/mode` `{ on }`, `edit/pin` `{ pinned }`
+- `edit/mode` `{ on, partPath? }`, `edit/pin` `{ pinned }`, **[built]** `edit/focusPart` `{ partPath }`, `inspect/beam` `{ index }` (answered with `inspect/beam` `{ index, details }`), `reveal` `{ src, preserveFocus? }`
 - `edit/moveNodes` `{ part, moves: { id, pos: [x, y, z] }[] }`
 
 Each gets e2e fixture coverage (`test/e2e/webview.fixture.test.ts`).

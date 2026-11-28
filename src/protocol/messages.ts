@@ -207,6 +207,18 @@ export interface EditFocusMsg {
   meshGroups: string[];
 }
 
+/** A beam's properties after scope modifiers and vehicle options (what the game's loader sees). */
+export interface BeamDetailsMsg {
+  id1: string;
+  id2: string;
+  partName: string;
+  /** Rest length in metres. */
+  length: number;
+  /** Scalar row properties, sorted: beam* keys first. */
+  props: Array<[string, string | number | boolean]>;
+  src?: SrcRef;
+}
+
 export type HostToWebview =
   | { type: 'vehicle/show'; version: number; vehicle: VehicleSummary }
   /** reload: a live reload after file changes; the webview keeps camera, visibility, selection and layer. */
@@ -217,15 +229,23 @@ export type HostToWebview =
   | { type: 'meshes/done'; diagnostics: DiagnosticMsg[]; millis: number }
   | { type: 'texture/data'; texture: TextureMsg }
   /** Edit mode focus; null = nothing focused (note says why). */
-  | { type: 'edit/focus'; focus: EditFocusMsg | null; note?: string; pinned: boolean };
+  | { type: 'edit/focus'; focus: EditFocusMsg | null; note?: string; pinned: boolean }
+  /** Resolved properties of one beam (answer to inspect/beam). */
+  | { type: 'inspect/beam'; index: number; details: BeamDetailsMsg };
 
 export type WebviewToHost =
   | { type: 'ready'; version: number }
-  | { type: 'reveal'; src: SrcRef }
+  /** preserveFocus: show the row but keep keyboard focus in the viewer (edit mode). */
+  | { type: 'reveal'; src: SrcRef; preserveFocus?: boolean }
   | { type: 'texture/request'; vpath: string }
   | { type: 'capabilities'; compressed: string[] }
   | { type: 'log'; level: 'info' | 'warn' | 'error'; message: string }
   /** Edit mode toggled in the viewer. */
-  | { type: 'edit/mode'; on: boolean }
+  /** partPath: the part selected in the render view, to focus right away. */
+  | { type: 'edit/mode'; on: boolean; partPath?: string }
+  /** Focus this part (from the overview list or a click on the ghost car). */
+  | { type: 'edit/focusPart'; partPath: string }
+  /** Ask for a beam's resolved properties (index into the wireframe beams). */
+  | { type: 'inspect/beam'; index: number }
   /** Keep the current focus while the cursor moves elsewhere. */
   | { type: 'edit/pin'; pinned: boolean };

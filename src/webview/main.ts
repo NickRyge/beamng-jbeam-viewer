@@ -12,7 +12,7 @@ import {
   type VehicleSummary,
   type WebviewToHost,
 } from '../protocol/messages';
-import { EditWire, type PickSet } from './editWire';
+import { EditWire, type EditSelection, type PickSet } from './editWire';
 import { MeshLayer, type Instance, type MaterialInfo, type MeshTier, type ViewLayer } from './meshes';
 
 declare function acquireVsCodeApi(): { postMessage(msg: unknown): void };
@@ -46,8 +46,11 @@ const showHidden = $<HTMLInputElement>('showHidden');
 const showProps = $<HTMLInputElement>('showProps');
 const showLights = $<HTMLInputElement>('showLights');
 const showCones = $<HTMLInputElement>('showCones');
-const editEnter = $<HTMLButtonElement>('editEnter');
-const editExit = $<HTMLButtonElement>('editExit');
+const modeSwitch = $<HTMLDivElement>('modeSwitch');
+const partsBtn = $<HTMLButtonElement>('partsBtn');
+const partFilter = $<HTMLInputElement>('partFilter');
+const partList = $<HTMLDivElement>('partList');
+const card = $<HTMLDivElement>('card');
 const pinBtn = $<HTMLButtonElement>('pin');
 const focusOpacity = $<HTMLInputElement>('focusOpacity');
 const ctxOpacity = $<HTMLInputElement>('ctxOpacity');
@@ -124,6 +127,10 @@ let editMode = false;
 let pinned = false;
 let focus: EditFocusMsg | null = null;
 let focusNote = '';
+/** What was clicked in edit mode (own node, foreign node, beam). */
+let sel: EditSelection = {};
+/** The part overview is open even though something is focused. */
+let overviewOpen = false;
 
 let points: THREE.Points | undefined;
 let lines: THREE.LineSegments | undefined;
@@ -164,6 +171,8 @@ function opacities(): [number, number] {
 }
 
 function rebuildGeometry(): void {
+  const wf0 = data?.wireframe;
+  meshes.setGhostHighlight(editMode && wf0 && sel.hotNode !== undefined ? wf0.partPaths[wf0.nodePart[sel.hotNode]!] : undefined);
   meshes.setTiers(editMode ? tierOf : undefined, ...opacities());
   meshes.updateVisibility(isHidden, {
     flexbodies: showMeshes.checked,
@@ -188,7 +197,7 @@ function rebuildGeometry(): void {
   editWire.clear();
   if (!wf) return;
   if (editMode) {
-    editWire.build(wf, focus, { contextWire: ctxWire.checked, partHidden: wf.partPaths.map(isHidden) });
+    editWire.build(wf, focus, { contextWire: ctxWire.checked, partHidden: wf.partPaths.map(isHidden), sel });
     nodeSets = editWire.nodeSets;
     beamSets = editWire.beamSets;
     for (const s of nodeSets) visibleNodes.push(...s.idx);
@@ -281,7 +290,8 @@ function pick(ev: MouseEvent): Hit | undefined {
     const h = raycaster.intersectObject(set.obj)[0];
     if (h?.index !== undefined) return { kind: 'node', i: set.idx[h.index]! };
   }
-  const meshHit = raycaster.intersectObjects(meshes.pickables(), false).find((h) => h.object.userData.inst);
+  // with nothing focused in edit mode, the ghost car is how you pick a part
+  const meshHit = raycaster.intersectObjects(meshes.pickables(editMode && !focus), false).find((h) => h.object.userData.inst);
   let beamHit: { i: number; distance: number } | undefined;
   for (const set of beamSets) {
     const h = raycaster.intersectObject(set.obj)[0];
@@ -320,15 +330,19 @@ function describe(hit: Hit): { text: string; src?: SrcRef; part: string } {
 let downAt: { x: number; y: number } | undefined;
 canvas.addEventListener('pointerdown', (ev) => (downAt = { x: ev.clientX, y: ev.clientY }));
 canvas.addEventListener('pointerup', (ev) => {
+  if (ev.button !== 0) return; // right = pan, 3/4 = back/forward
   if (!downAt || Math.hypot(ev.clientX - downAt.x, ev.clientY - downAt.y) > 4) return; // it was a drag
   const hit = data?.wireframe ? pick(ev) : undefined;
+  if (editMode) {
+    editClick(hit, ev);
+    return;
+  }
   if (!hit) {
-    if (!editMode) select(undefined);
+    select(undefined);
     return;
   }
   const d = describe(hit);
-  // in edit mode the reveal moves the text cursor, and the host refocuses from there
-  if (!editMode) select(d.part);
+  select(d.part);
   // shift+click on a mesh: open its material definition instead of the jbeam row
   const matSrc = hit.kind === 'mesh' ? hit.mat?.def?.src : undefined;
   if (ev.shiftKey && matSrc) send({ type: 'reveal', src: matSrc });
@@ -413,7 +427,11 @@ function setEditMode(on: boolean): void {
   if (on === editMode) return;
   editMode = on;
   document.body.classList.toggle('editing', on);
+  for (const s of modeSwitch.querySelectorAll('span')) s.classList.toggle('on', (s.dataset.mode === 'jbeam') === on);
   hover.style.display = 'none';
+  sel = {};
+  hideCard();
+  overviewOpen = false;
   if (on) meshes.setSelected(undefined);
   else {
     focus = null;
@@ -421,12 +439,279 @@ function setEditMode(on: boolean): void {
     meshes.setSelected(selectedPart);
   }
   resize(); // the side panel collapses
-  send({ type: 'edit/mode', on });
+  // the part selected in the render view becomes the focus
+  send({ type: 'edit/mode', on, partPath: on ? selectedPart : undefined });
+  rebuildGeometry();
+  renderOverview();
+  renderHud();
+}
+modeSwitch.addEventListener('click', (e) => {
+  const mode = (e.target as HTMLElement).dataset.mode;
+  if (mode) setEditMode(mode === 'jbeam');
+});
+partsBtn.addEventListener('click', () => {
+  overviewOpen = !overviewOpen;
+  renderOverview();
+});
+partFilter.addEventListener('input', renderOverview);
+
+// ---------------------------------------------------------------- edit mode: clicks
+/** Part name of a slot path ("/a/b/part" -> "part"). */
+const partName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
+
+/**
+ * Edit-mode click. Never opens another file by itself:
+ * own node -> select it (and show its row in the part's own file, keeping focus here);
+ * foreign node -> "defined elsewhere" card; beam -> details card; nothing focused -> focus the clicked part.
+ */
+function editClick(hit: Hit | undefined, ev: MouseEvent): void {
+  const wf = data!.wireframe!;
+  if (!focus) {
+    const path = hit?.kind === 'mesh' ? hit.inst.partPath : hit?.kind === 'node' ? wf.partPaths[wf.nodePart[hit.i]!] : undefined;
+    if (path) send({ type: 'edit/focusPart', partPath: path });
+    return;
+  }
+  remember();
+  hideCard();
+  if (!hit) sel = {};
+  else if (hit.kind === 'node') {
+    if (focus.rows.nodes.includes(hit.i)) {
+      sel = { node: hit.i };
+      const src = wf.srcs[wf.nodeSrc[hit.i]!];
+      if (src) send({ type: 'reveal', src, preserveFocus: true });
+    } else {
+      sel = { hotNode: hit.i };
+      showNodeCard(hit.i, ev);
+    }
+  } else if (hit.kind === 'beam') {
+    sel = { beam: hit.i };
+    showBeamCard(hit.i, ev);
+    send({ type: 'inspect/beam', index: hit.i });
+  } else {
+    sel = {};
+    if (hit.inst.src) send({ type: 'reveal', src: hit.inst.src, preserveFocus: true });
+  }
   rebuildGeometry();
   renderHud();
 }
-editEnter.addEventListener('click', () => setEditMode(true));
-editExit.addEventListener('click', () => setEditMode(false));
+
+// ---------------------------------------------------------------- edit mode: back / forward (mouse 4/5, Alt+Left/Right)
+/** One place the user was: focused part, what was clicked, and the camera. */
+interface NavStep {
+  partPath?: string;
+  sel: EditSelection;
+  /** camera position then orbit target */
+  cam: number[];
+}
+const navBack: NavStep[] = [];
+const navFwd: NavStep[] = [];
+/** Set while the host refocuses the part we navigated to; its selection is applied when the focus arrives. */
+let pendingNav: NavStep | undefined;
+
+function here(): NavStep {
+  return { partPath: focus?.partPaths[0], sel: { ...sel }, cam: [...camera.position.toArray(), ...controls.target.toArray()] };
+}
+
+/** Record where we are before a click or a refocus changes it. */
+function remember(): void {
+  if (pendingNav || !editMode) return;
+  const h = here();
+  if (!h.partPath) return;
+  const top = navBack[navBack.length - 1];
+  if (top && top.partPath === h.partPath && JSON.stringify(top.sel) === JSON.stringify(h.sel)) return;
+  navBack.push(h);
+  if (navBack.length > 200) navBack.shift();
+  navFwd.length = 0;
+}
+
+function navigate(dir: -1 | 1): void {
+  if (!editMode) return;
+  const from = dir < 0 ? navBack : navFwd;
+  const step = from.pop();
+  if (!step) return;
+  const cur = here();
+  if (cur.partPath) (dir < 0 ? navFwd : navBack).push(cur);
+  camera.position.fromArray(step.cam, 0);
+  controls.target.fromArray(step.cam, 3);
+  controls.update();
+  if (step.partPath && step.partPath !== focus?.partPaths[0]) {
+    pendingNav = step;
+    send({ type: 'edit/focusPart', partPath: step.partPath });
+  } else applySel(step.sel);
+}
+
+/** Restore a selection, reopening its card next to the node/beam it belongs to. */
+function applySel(s: EditSelection): void {
+  const wf = data?.wireframe;
+  sel = { ...s };
+  hideCard();
+  if (wf) {
+    const at = (i: number): At => {
+      const [clientX, clientY] = nodeScreen(i);
+      return { clientX, clientY };
+    };
+    if (s.hotNode !== undefined) showNodeCard(s.hotNode, at(s.hotNode));
+    if (s.beam !== undefined) {
+      showBeamCard(s.beam, at(wf.beamA[s.beam]!));
+      send({ type: 'inspect/beam', index: s.beam });
+    }
+  }
+  rebuildGeometry();
+  renderHud();
+}
+
+window.addEventListener('mousedown', (e) => {
+  if (e.button === 3 || e.button === 4) e.preventDefault();
+});
+window.addEventListener('mouseup', (e) => {
+  if (e.button !== 3 && e.button !== 4) return;
+  e.preventDefault();
+  navigate(e.button === 3 ? -1 : 1);
+});
+
+/** Page coordinates of a node. */
+function nodeScreen(i: number): [number, number] {
+  const wf = data!.wireframe!;
+  vehicleRoot.updateMatrixWorld(true);
+  const v = vehicleRoot.localToWorld(new THREE.Vector3(wf.nodePos[3 * i]!, wf.nodePos[3 * i + 1]!, wf.nodePos[3 * i + 2]!)).project(camera);
+  const r = canvas.getBoundingClientRect();
+  return [r.left + ((v.x + 1) / 2) * r.width, r.top + ((1 - v.y) / 2) * r.height];
+}
+
+function hideCard(): void {
+  card.style.display = 'none';
+  card.replaceChildren();
+  card.dataset.kind = '';
+}
+
+type At = { clientX: number; clientY: number };
+
+function placeCard(ev: At): void {
+  card.style.display = 'block';
+  const w = card.offsetWidth;
+  const h = card.offsetHeight;
+  card.style.left = `${Math.max(8, Math.min(ev.clientX + 16, window.innerWidth - w - 8))}px`;
+  card.style.top = `${Math.max(8, Math.min(ev.clientY + 16, window.innerHeight - h - 8))}px`;
+}
+
+function cardShell(kind: string, title: string): HTMLElement {
+  card.replaceChildren();
+  card.dataset.kind = kind;
+  const x = el('span', 'x', '✕');
+  x.title = 'Close (Esc)';
+  x.addEventListener('click', () => {
+    sel = {};
+    hideCard();
+    rebuildGeometry();
+  });
+  card.append(x, el('div', 'title', title));
+  return card;
+}
+
+function button(label: string, onClick: () => void): HTMLButtonElement {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = label;
+  b.addEventListener('click', onClick);
+  return b;
+}
+
+/** A node of another part: where it is defined and how your part reaches it. Opening it is the user's choice. */
+function showNodeCard(i: number, ev: At): void {
+  const wf = data!.wireframe!;
+  const f = focus!;
+  const owner = wf.partPaths[wf.nodePart[i]!]!;
+  const src = wf.srcs[wf.nodeSrc[i]!];
+  const c = cardShell('node', `↗ ${wf.nodeIds[i]} is defined in another part`);
+  c.append(el('div', 'sub', `part ${partName(owner)}`));
+  if (src) c.append(el('div', 'sub', `${src.vpath}:${src.line + 1}`));
+  const ends = (b: number) => wf.beamA[b] === i || wf.beamB[b] === i;
+  const name = (b: number) => `${wf.nodeIds[wf.beamA[b]!]}–${wf.nodeIds[wf.beamB[b]!]}`;
+  const how = el('ul');
+  const mine = f.rows.beams.filter(ends);
+  if (mine.length) how.append(el('li', '', `your beams: ${mine.map(name).join(', ')}`));
+  const byPart = new Map<string, number[]>();
+  for (const b of f.attachBeams.filter(ends)) {
+    const p = partName(wf.partPaths[wf.beamPart[b]!]!);
+    byPart.set(p, [...(byPart.get(p) ?? []), b]);
+  }
+  for (const [p, bs] of byPart) how.append(el('li', '', `beams in ${p}: ${bs.map(name).join(', ')}`));
+  const via = f.attachments.find((a) => a.node === i)?.via ?? [];
+  if (via.includes('prop')) how.append(el('li', '', 'a prop of your part uses it as a reference node'));
+  if (via.includes('flexbody')) how.append(el('li', '', `your meshes bind to it (groups: ${f.meshGroups.join(', ')})`));
+  c.append(el('div', 'sub', `Tied to ${f.partName} by:`), how);
+  if (src) c.append(button('Open definition', () => send({ type: 'reveal', src })));
+  c.append(button(`Edit ${partName(owner)}`, () => send({ type: 'edit/focusPart', partPath: owner })));
+  placeCard(ev);
+}
+
+/** Beam details: filled in when the host answers inspect/beam. */
+function showBeamCard(b: number, ev: At): void {
+  const wf = data!.wireframe!;
+  const owner = wf.partPaths[wf.beamPart[b]!]!;
+  const own = focus?.rows.beams.includes(b);
+  const c = cardShell('beam', `beam ${wf.nodeIds[wf.beamA[b]!]} – ${wf.nodeIds[wf.beamB[b]!]}`);
+  c.append(el('div', 'sub', own ? `in ${partName(owner)} (this part)` : `defined in another part: ${partName(owner)}`));
+  const body = el('div', 'muted', 'loading properties…');
+  body.dataset.beam = String(b);
+  c.append(body);
+  const src = wf.srcs[wf.beamSrc[b]!];
+  if (src && !own) c.append(button('Open definition', () => send({ type: 'reveal', src })));
+  placeCard(ev);
+}
+
+function fillBeamCard(index: number, d: Extract<HostToWebview, { type: 'inspect/beam' }>['details']): void {
+  const body = card.querySelector<HTMLElement>(`[data-beam="${index}"]`);
+  if (!body) return;
+  body.className = '';
+  body.replaceChildren(el('div', 'sub', `length ${d.length.toFixed(3)} m${d.src ? ` · line ${d.src.line + 1}` : ''}`));
+  const t = el('table');
+  if (!d.props.length) t.append(el('tr', '', 'no properties set: game defaults'));
+  for (const [k, v] of d.props) {
+    const tr = el('tr');
+    tr.append(el('td', `k${k.startsWith('beam') ? ' beam' : ''}`, k), el('td', '', String(v)));
+    t.append(tr);
+  }
+  body.append(t);
+  if (!d.props.some(([k]) => k === 'beamSpring' || k === 'beamStrength')) {
+    body.append(el('div', 'sub', 'Unset beam values use the game defaults.'));
+  }
+}
+
+// ---------------------------------------------------------------- edit mode: part overview
+function renderOverview(): void {
+  // not while a reload is waiting for the host to refocus
+  const show = editMode && (overviewOpen || (!focus && focusNote !== 'Reloading…')) && !!data?.tree;
+  document.body.classList.toggle('overview', show);
+  partsBtn.classList.toggle('on', show);
+  if (!show) return;
+  const wf = data!.wireframe;
+  const counts = new Map<string, number>();
+  if (wf) for (const p of wf.nodePart) counts.set(wf.partPaths[p]!, (counts.get(wf.partPaths[p]!) ?? 0) + 1);
+  const meshCounts = new Map<string, number>();
+  for (const f of data!.flexbodies) meshCounts.set(f.partPath, (meshCounts.get(f.partPath) ?? 0) + 1);
+  const q = partFilter.value.trim().toLowerCase();
+  partList.replaceChildren();
+  const walk = (n: TreeNode, depth: number) => {
+    if (n.chosenPartName && (!q || n.chosenPartName.toLowerCase().includes(q) || n.id.toLowerCase().includes(q))) {
+      const row = el('div', 'prow');
+      row.style.paddingLeft = `${8 + (q ? 0 : depth * 10)}px`;
+      row.title = `${n.partPath}\nslot ${n.id}`;
+      row.append(el('span', '', n.chosenPartName));
+      const nn = counts.get(n.partPath) ?? 0;
+      const nm = meshCounts.get(n.partPath) ?? 0;
+      row.append(el('span', 'tag', [nn ? `${nn} nodes` : '', nm ? `${nm} meshes` : ''].filter(Boolean).join(' · ')));
+      row.addEventListener('click', () => {
+        overviewOpen = false;
+        send({ type: 'edit/focusPart', partPath: n.partPath });
+        renderOverview();
+      });
+      partList.append(row);
+    }
+    for (const c of n.children) walk(c, depth + 1);
+  };
+  walk(data!.tree!, 0);
+}
 pinBtn.addEventListener('click', () => {
   pinned = !pinned;
   pinBtn.classList.toggle('on', pinned);
@@ -457,8 +742,22 @@ function frameFocus(): void {
 }
 frameBtn.addEventListener('click', frameFocus);
 window.addEventListener('keydown', (e) => {
+  if (editMode && e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+    e.preventDefault();
+    navigate(e.key === 'ArrowLeft' ? -1 : 1);
+    return;
+  }
   if (!editMode || e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement).tagName === 'INPUT') return;
   if (e.key === 'f' || e.key === 'F') frameFocus();
+  if (e.key === 'Escape') {
+    remember();
+    sel = {};
+    hideCard();
+    overviewOpen = false;
+    rebuildGeometry();
+    renderOverview();
+    renderHud();
+  }
 });
 
 function focusHud(): string[] {
@@ -478,6 +777,10 @@ function focusHud(): string[] {
   if (c.flexbodies.length) cur.push(`flexbody ${c.flexbodies.map((i) => data!.flexbodies[i]!.mesh).join(', ')}`);
   if (c.props.length) cur.push(`prop ${c.props.map((i) => data!.props[i]!.mesh).join(', ')}`);
   lines.push(`Cursor: ${cur.join(' · ') || '(no row on this line)'}`);
+  if (sel.node !== undefined) {
+    const p = wf.nodePos.slice(3 * sel.node, 3 * sel.node + 3).map((v) => v.toFixed(3));
+    lines.push(`Selected: node ${wf.nodeIds[sel.node]}  (${p.join(', ')})`);
+  }
   const structural = focus.attachments.filter((a) => a.via.some((v) => v !== 'flexbody'));
   const bound = focus.attachments.length - structural.length;
   if (structural.length) {
@@ -719,10 +1022,17 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
       wire: editWire.counts(),
       meshTiers: meshes.tierCounts(),
       hud: editMode ? hud.textContent : '',
+      sel: { ...sel },
+      card: card.style.display === 'block' ? card.textContent : '',
+      overviewRows: document.body.classList.contains('overview') ? partList.children.length : 0,
     },
   }),
-  /** Toggle edit mode like the toolbar button. */
-  setEditMode: (on: boolean): void => (on ? editEnter : editExit).click(),
+  /** Toggle edit mode like the Render | JBeam switch. */
+  setEditMode: (on: boolean): void => modeSwitch.querySelector<HTMLElement>(`[data-mode="${on ? 'jbeam' : 'render'}"]`)!.click(),
+  /** Client (page) coordinates of a node, for clicking it in tests. */
+  nodeScreen,
+  /** Mouse back (-1) / forward (1). */
+  navigate,
   frameFocus,
   /** Switch the PBR layer view like the dropdown does. */
   setLayer: (l: ViewLayer): void => {
@@ -778,6 +1088,11 @@ function handleMessage(m: HostToWebview): void {
       }
       // focus indices refer to the old arrays; the host sends a new focus after the load
       focus = null;
+      sel = {};
+      hideCard();
+      // history entries hold indices into the old arrays
+      navBack.length = navFwd.length = 0;
+      pendingNav = undefined;
       if (editMode) focusNote = 'Reloading…';
       if (!keepView) meshes.setPaint(undefined); // a new vehicle starts with its .pc paint; reloads keep an override
       meshes.setVehicle(data);
@@ -814,14 +1129,29 @@ function handleMessage(m: HostToWebview): void {
       renderHud();
       break;
     case 'edit/focus':
+      if (m.focus?.partName !== focus?.partName) {
+        remember(); // the part we are leaving is a step back
+        sel = {};
+        hideCard();
+      }
       focus = m.focus;
       focusNote = m.note ?? '';
       pinned = m.pinned;
       pinBtn.classList.toggle('on', pinned);
       if (editMode) {
         rebuildGeometry();
+        renderOverview();
         renderHud();
       }
+      // arrived at a part we navigated back/forward to: restore what was selected there
+      if (pendingNav) {
+        const step = pendingNav;
+        pendingNav = undefined;
+        if (focus && focus.partPaths[0] === step.partPath) applySel(step.sel);
+      }
+      break;
+    case 'inspect/beam':
+      fillBeamCard(m.index, m.details);
       break;
     case 'texture/data':
       meshes.onTexture(m.texture).catch((e: unknown) => reportError(`Texture ${m.texture.vpath}: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`));

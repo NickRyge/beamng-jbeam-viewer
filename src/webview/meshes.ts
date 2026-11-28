@@ -271,6 +271,9 @@ export class MeshLayer {
   private tierOf: ((inst: Instance) => MeshTier) | undefined;
   private readonly fade: THREE.IUniform<number> = { value: 0.6 };
   private readonly ghost: THREE.ShaderMaterial;
+  /** ghost of the part that owns the clicked foreign node */
+  private readonly ghostHi: THREE.ShaderMaterial;
+  private hiPart: string | undefined;
   /** slot material -> see-through variant sharing its uniforms (textures arriving later show up in both) */
   private readonly fadeVariants = new Map<THREE.Material, THREE.ShaderMaterial>();
   private readonly cursorOverlays: THREE.Object3D[] = [];
@@ -296,6 +299,16 @@ export class MeshLayer {
       depthWrite: false,
       side: THREE.DoubleSide,
     });
+    this.ghostHi = this.ghost.clone();
+    this.ghostHi.uniforms.opacity!.value = 0.55;
+    this.ghostHi.uniforms.color!.value = new THREE.Color(1, 0.31, 0.85);
+  }
+
+  /** Edit mode: tint the ghost of one other part (where a clicked node is defined). */
+  setGhostHighlight(partPath: string | undefined): void {
+    if (partPath === this.hiPart) return;
+    this.hiPart = partPath;
+    for (const { obj, inst } of this.objects) if (obj.userData.tier === 'context') this.applyTier(obj, inst);
   }
 
   /** Counts for the HUD. */
@@ -439,7 +452,7 @@ export class MeshLayer {
     if (inst.kind === 'light' || !(obj instanceof THREE.Mesh)) return;
     const slots = obj.geometry.userData.slots as string[];
     const base = slots.map((slot) => this.materialFor(override(slot, inst)));
-    if (tier === 'context') obj.material = this.ghost;
+    if (tier === 'context') obj.material = inst.partPath === this.hiPart ? this.ghostHi : this.ghost;
     else if (tier && this.fade.value < 0.999) obj.material = base.map((m) => this.fadeVariant(m));
     else obj.material = base;
     if (tier === 'cursor' && !obj.children.some((c) => c.userData.cursorOverlay)) {
@@ -771,10 +784,10 @@ export class MeshLayer {
   }
 
   /** Visible pickable objects (light groups are picked through their sphere). */
-  pickables(): THREE.Object3D[] {
+  pickables(includeContext = false): THREE.Object3D[] {
     const out: THREE.Object3D[] = [];
     for (const { obj, inst } of this.objects) {
-      if (!obj.visible || obj.userData.tier === 'context') continue;
+      if (!obj.visible || (!includeContext && obj.userData.tier === 'context')) continue;
       if (inst.kind === 'light') out.push(obj.children[0]!);
       else out.push(obj);
     }

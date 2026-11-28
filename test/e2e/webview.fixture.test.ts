@@ -1,7 +1,7 @@
 // Always-on webview test with a tiny synthetic vehicle (no game needed): exercises every message
 // type and UI path so a crash in the webview fails `npm test`.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { PROTOCOL_VERSION, type HostToWebview, type MeshDataMsg } from '../../src/protocol/messages';
+import { PROTOCOL_VERSION, type EditFocusMsg, type HostToWebview, type MeshDataMsg } from '../../src/protocol/messages';
 import { findBrowser, WebviewHarness } from './harness';
 
 function cube(key: string, material: string, origin: [number, number, number]): MeshDataMsg {
@@ -294,27 +294,23 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.nextFrames(2);
     type Edit = { mode: boolean; pinned: boolean; part?: string; note: string; hud: string; wire: Record<string, number>; meshTiers: Record<string, number> };
     const edit = async () => ((await h.state()) as unknown as { edit: Edit }).edit;
-    await h.page.click('#editEnter');
-    expect(h.fromWebview.some((m) => m.type === 'edit/mode' && m.on)).toBe(true);
+    // a part selected in the render view carries over into JBeam mode
+    await h.page.click('#tabbody .row .part >> nth=0');
+    await h.page.click('#modeSwitch [data-mode="jbeam"]');
+    expect(h.fromWebview.some((m) => m.type === 'edit/mode' && m.on && m.partPath === '/car')).toBe(true);
     expect(await h.page.evaluate(() => document.body.classList.contains('editing'))).toBe(true);
     expect((await edit()).hud).toContain('Put the text cursor');
+    // nothing focused yet: the part overview lists the parts; clicking one asks the host to focus it
+    expect(((await edit()) as unknown as { overviewRows: number }).overviewRows).toBe(2);
+    await h.page.locator('#partFilter').fill('whe');
+    expect(((await edit()) as unknown as { overviewRows: number }).overviewRows).toBe(1);
+    await h.page.click('#partList .prow');
+    expect(h.fromWebview.some((m) => m.type === 'edit/focusPart' && m.partPath === '/car_wheel/wheel')).toBe(true);
+    await h.page.locator('#partFilter').fill('');
     // the host focuses part /car: node a is on the cursor line, flexbody "lit" too; node c (wheel) is attached by beam b-c
-    await h.send({
-      type: 'edit/focus',
-      pinned: false,
-      focus: {
-        partName: 'car',
-        partPaths: ['/car'],
-        rows: { nodes: [0, 1], beams: [0, 1], flexbodies: [0, 2], props: [1, 2, 3] },
-        cursor: { nodes: [0], beams: [1], flexbodies: [2], props: [] },
-        attachments: [
-          { node: 2, via: ['beam'], partPath: '/car_wheel/wheel' },
-          { node: 3, via: ['flexbody'], partPath: '/car_wheel/wheel' },
-        ],
-        attachBeams: [],
-        meshGroups: ['wheelgroup'],
-      },
-    });
+    await h.send({ type: 'edit/focus', pinned: false, focus: carFocus() });
+    await h.nextFrames(1);
+    expect(((await edit()) as unknown as { overviewRows: number }).overviewRows).toBe(0);
     await h.nextFrames(2);
     let e = await edit();
     expect(e.part).toBe('car');
@@ -370,7 +366,7 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.send({ ...MESSAGES.find((m) => m.type === 'vehicle/loaded')!, reload: { changed: ['car.jbeam'] } } as HostToWebview);
     expect((await edit()).mode).toBe(true);
 
-    await h.page.click('#editExit');
+    await h.page.click('#modeSwitch [data-mode="render"]');
     e = await edit();
     expect(e.mode).toBe(false);
     expect(e.meshTiers).toEqual({ cursor: 0, focus: 0, context: 0 });
@@ -378,4 +374,109 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(await h.page.evaluate(() => document.body.classList.contains('editing'))).toBe(false);
     expect(h.problems()).toEqual([]);
   }, 60_000);
+
+  it('edit mode clicks: own node selects quietly, foreign node shows a card, beam shows details', async () => {
+    for (const m of MESSAGES) await h.send(m);
+    type V = { __beamngViewer: { setEditMode(on: boolean): void; nodeScreen(i: number): [number, number]; focus(a: unknown, b: unknown, c: unknown): void } };
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setEditMode(true));
+    await h.send({ type: 'edit/focus', pinned: false, focus: carFocus() });
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.focus([0.3, 0.3, 0.3], [0.4, -1, 0.7], 3.5));
+    await h.nextFrames(2);
+    const at = (i: number) => h.page.evaluate((n) => (window as unknown as V).__beamngViewer.nodeScreen(n), i);
+    const edit = async () =>
+      ((await h.state()) as unknown as { edit: { sel: Record<string, number>; card: string; hud: string } }).edit;
+    const reveals = () => h.fromWebview.filter((m) => m.type === 'reveal') as Array<{ preserveFocus?: boolean }>;
+
+    // own node a: selected, its row shown without stealing focus
+    const before = reveals().length;
+    let [x, y] = await at(0);
+    await h.page.mouse.click(x, y);
+    expect((await edit()).sel).toEqual({ node: 0 });
+    expect(reveals().length).toBe(before + 1);
+    expect(reveals().at(-1)!.preserveFocus).toBe(true);
+    expect((await edit()).hud).toContain('Selected: node a');
+
+    // node c belongs to the wheel: a card explains it, nothing is opened
+    [x, y] = await at(2);
+    await h.page.mouse.click(x, y);
+    let e = await edit();
+    expect(e.sel).toEqual({ hotNode: 2 });
+    expect(e.card).toContain('c is defined in another part');
+    expect(e.card).toContain('part wheel');
+    expect(e.card).toContain('your beams: b–c');
+    expect(reveals().length).toBe(before + 1);
+    await h.screenshot('fixture-edit-foreign-node.png');
+    await h.page.click('#card button:has-text("Edit wheel")');
+    expect(h.fromWebview.some((m) => m.type === 'edit/focusPart' && m.partPath === '/car_wheel/wheel')).toBe(true);
+    await h.page.keyboard.press('Escape');
+    expect((await edit()).card).toBe('');
+
+    // beam a-b: details card, filled by the host's answer
+    const [ax, ay] = await at(0);
+    const [bx, by] = await at(1);
+    await h.page.mouse.click((ax + bx) / 2, (ay + by) / 2);
+    e = await edit();
+    expect(e.sel).toEqual({ beam: 0 });
+    expect(e.card).toContain('beam a – b');
+    expect(h.fromWebview.some((m) => m.type === 'inspect/beam' && m.index === 0)).toBe(true);
+    await h.send({
+      type: 'inspect/beam',
+      index: 0,
+      details: { id1: 'a', id2: 'b', partName: 'car', length: 1, props: [['beamSpring', 4000000], ['beamType', '|NORMAL'], ['nodeWeight', 2]] },
+    });
+    await h.nextFrames(1);
+    e = await edit();
+    expect(e.card).toContain('beamSpring4000000');
+    expect(e.card).toContain('length 1.000 m');
+    await h.screenshot('fixture-edit-beam.png');
+
+    // mouse back/forward walk the click history: beam <- (Esc) <- node c card <- node a
+    const mouseNav = (button: 3 | 4) => h.page.evaluate((b) => window.dispatchEvent(new MouseEvent('mouseup', { button: b })), button);
+    await mouseNav(3);
+    expect((await edit()).sel).toEqual({});
+    await mouseNav(3);
+    e = await edit();
+    expect(e.sel).toEqual({ hotNode: 2 });
+    expect(e.card).toContain('c is defined in another part');
+    await mouseNav(3);
+    expect((await edit()).sel).toEqual({ node: 0 });
+    await mouseNav(4);
+    expect((await edit()).sel).toEqual({ hotNode: 2 });
+    // leaving the part is a step too: back asks the host to refocus /car, then restores the selection there
+    await h.send({ type: 'edit/focus', pinned: false, focus: { ...carFocus(), partName: 'wheel', partPaths: ['/car_wheel/wheel'], rows: { nodes: [2, 3], beams: [2], flexbodies: [], props: [0] } } });
+    await h.nextFrames(1);
+    expect((await edit()).sel).toEqual({});
+    const asked = h.fromWebview.filter((m) => m.type === 'edit/focusPart' && m.partPath === '/car').length;
+    await h.page.keyboard.press('Alt+ArrowLeft');
+    expect(h.fromWebview.filter((m) => m.type === 'edit/focusPart' && m.partPath === '/car').length).toBe(asked + 1);
+    await h.send({ type: 'edit/focus', pinned: false, focus: carFocus() });
+    await h.nextFrames(1);
+    expect((await edit()).sel).toEqual({ hotNode: 2 });
+
+    // nothing focused: clicking the ghost car focuses the clicked part
+    await h.send({ type: 'edit/focus', pinned: false, focus: null, note: 'The cursor is not inside a part.' });
+    await h.nextFrames(1);
+    [x, y] = await at(0);
+    const n = h.fromWebview.filter((m) => m.type === 'edit/focusPart').length;
+    await h.page.mouse.click(x, y);
+    expect(h.fromWebview.filter((m) => m.type === 'edit/focusPart').length).toBe(n + 1);
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setEditMode(false));
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
 });
+
+/** Edit focus on part /car of the fixture: node a and beam b-c on the cursor line, wheel node c attached, d mesh-bound. */
+function carFocus(): EditFocusMsg {
+  return {
+    partName: 'car',
+    partPaths: ['/car'],
+    rows: { nodes: [0, 1], beams: [0, 1], flexbodies: [0, 2], props: [1, 2, 3] },
+    cursor: { nodes: [0], beams: [1], flexbodies: [2], props: [] },
+    attachments: [
+      { node: 2, via: ['beam'], partPath: '/car_wheel/wheel' },
+      { node: 3, via: ['flexbody'], partPath: '/car_wheel/wheel' },
+    ],
+    attachBeams: [],
+    meshGroups: ['wheelgroup'],
+  };
+}

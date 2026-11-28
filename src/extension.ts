@@ -22,7 +22,7 @@ import { affectsView, Debouncer, planReload, type ChangeType, type FileChange } 
 import type { DiagnosticMsg, MaterialMsg } from './protocol/messages';
 import { openPanels, ViewerPanel } from './viewer/ViewerPanel';
 import type { LoadedVehicle } from './jbeam/loadVehicle';
-import { computeFocus, type Cursor } from './scene/focus';
+import { beamDetails, computeFocus, cursorForPart, partSrc, type Cursor } from './scene/focus';
 
 interface Mounted extends MountResult {
   catalog: VehicleEntry[];
@@ -222,8 +222,8 @@ async function openViewer(context: vscode.ExtensionContext, model: string, confi
   log.appendLine(`Open ${v.model} ${config ?? '(slot defaults)'}`);
   const session: ViewSession = { model: v.model, config, queue: Promise.resolve(), edit: { on: false, pinned: false } } as ViewSession;
   session.panel = new ViewerPanel(context.extensionUri, log, v.model, {
-    onReveal: (src) => {
-      void getMount().then((mm) => revealSrc(mm.vfs, src).catch((e) => log.appendLine(`ERROR reveal: ${String(e)}`)));
+    onReveal: (src, preserveFocus) => {
+      void getMount().then((mm) => revealSrc(mm.vfs, src, preserveFocus).catch((e) => log.appendLine(`ERROR reveal: ${String(e)}`)));
     },
     onTextureRequest: (vpath) => {
       const assets = session.assets;
@@ -233,7 +233,12 @@ async function openViewer(context: vscode.ExtensionContext, model: string, confi
         session.panel.post({ type: 'texture/data', texture });
       });
     },
-    onEditMode: (on) => setEditMode(session, on),
+    onEditMode: (on, partPath) => setEditMode(session, on, partPath),
+    onFocusPart: (partPath) => focusPart(session, partPath),
+    onInspectBeam: (index) => {
+      const details = session.loaded && beamDetails(session.loaded, index);
+      if (details) session.panel.post({ type: 'inspect/beam', index, details });
+    },
     onEditPin: (pinned) => {
       session.edit.pinned = pinned;
       if (!pinned) {
@@ -259,14 +264,26 @@ function cursorOf(ed: vscode.TextEditor): Cursor | undefined {
   return { vpath, offset: doc.offsetAt(pos), line: pos.line };
 }
 
-function setEditMode(s: ViewSession, on: boolean): void {
+function setEditMode(s: ViewSession, on: boolean, partPath?: string): void {
   s.edit.on = on;
   if (!on) return;
+  if (partPath && focusPart(s, partPath)) return;
   // the viewer has focus when its button is clicked, so look at the visible jbeam editors too
   const ed = [vscode.window.activeTextEditor, ...vscode.window.visibleTextEditors].find((e) => e && cursorOf(e));
   const c = ed ? cursorOf(ed) : undefined;
   if (c) s.edit.cursor = c;
   postFocus(s);
+}
+
+/** Focus a part chosen in the viewer, and show its definition without taking focus from the viewer. */
+function focusPart(s: ViewSession, partPath: string): boolean {
+  const c = s.loaded && cursorForPart(s.loaded, partPath);
+  if (!c) return false;
+  s.edit.cursor = c;
+  postFocus(s);
+  const src = partSrc(s.loaded!, partPath);
+  if (src) void getMount().then((m) => revealSrc(m.vfs, src, true).catch((e) => log.appendLine(`ERROR reveal: ${String(e)}`)));
+  return true;
 }
 
 /** Send the edit-mode focus for the session's last cursor. */
@@ -379,6 +396,8 @@ export interface TestApi {
   panels(): Array<{ ready: boolean; disposed: boolean; webviewErrors: string[]; focusLog: string[] }>;
   /** What the viewer's Edit button does, for every open viewer. */
   setEditMode(on: boolean): void;
+  /** What clicking a part in the viewer's overview does. */
+  focusPart(partPath: string): void;
   openViewer(model: string, config?: string): Promise<void>;
   closeViewers(): void;
 }
@@ -458,6 +477,9 @@ export function activate(context: vscode.ExtensionContext): { testApi: TestApi }
       panels: () => [...openPanels].map((p) => ({ ready: p.ready, disposed: p.disposed, webviewErrors: [...p.webviewErrors], focusLog: [...p.focusLog] })),
       setEditMode: (on) => {
         for (const s of sessions) setEditMode(s, on);
+      },
+      focusPart: (partPath) => {
+        for (const s of sessions) focusPart(s, partPath);
       },
       openViewer: (model, config) => openViewer(context, model, config),
       closeViewers: () => {
