@@ -964,6 +964,77 @@ export class MeshLayer {
     return { slot: slots[mi] ?? '', name, def: (m.userData.def as MaterialMsg | null) ?? null };
   }
 
+  /**
+   * Skin UV (set 2, wrapped into 0..1) at a raycast hit, if the hit material is a skin material.
+   * Interpolated from the hit triangle's corners like the game's sampler would.
+   */
+  skinUvAt(hit: THREE.Intersection): { uv: [number, number]; mesh: string; part: string } | undefined {
+    const obj = hit.object;
+    if (!(obj instanceof THREE.Mesh) || !hit.face || !isSkinMaterial(this.materialAt(hit)?.def)) return undefined;
+    const g = obj.geometry as THREE.BufferGeometry;
+    const uvB = g.getAttribute('uvB') as THREE.BufferAttribute | undefined;
+    if (!uvB) return undefined;
+    const pos = g.getAttribute('position') as THREE.BufferAttribute;
+    const { a, b, c } = hit.face;
+    const corner = (i: number) => new THREE.Vector3().fromBufferAttribute(pos, i);
+    const bary = new THREE.Triangle(corner(a), corner(b), corner(c)).getBarycoord(obj.worldToLocal(hit.point.clone()), new THREE.Vector3());
+    if (!bary) return undefined;
+    const u = uvB.getX(a) * bary.x + uvB.getX(b) * bary.y + uvB.getX(c) * bary.z;
+    const v = uvB.getY(a) * bary.x + uvB.getY(b) * bary.y + uvB.getY(c) * bary.z;
+    const inst = obj.userData.inst as Instance | undefined;
+    return { uv: [u - Math.floor(u), v - Math.floor(v)], mesh: inst?.mesh ?? '', part: inst?.partPath ?? '' };
+  }
+
+  /**
+   * Every visible spot on the car whose skin UV is (u, v): world positions on skin-material triangles.
+   * A skin point can show up more than once (shared UV islands, the same mesh placed twice). Spots closer
+   * than 5 mm are merged.
+   */
+  skinPointsAt(u: number, v: number): Array<{ point: THREE.Vector3; mesh: string; part: string }> {
+    const out: Array<{ point: THREE.Vector3; mesh: string; part: string }> = [];
+    const pa = new THREE.Vector2();
+    const pb = new THREE.Vector2();
+    const pc = new THREE.Vector2();
+    const p = new THREE.Vector2();
+    const bary = new THREE.Vector3();
+    for (const { obj, inst } of this.objects) {
+      if (!(obj instanceof THREE.Mesh) || inst.kind === 'light' || !obj.visible) continue;
+      const g = obj.geometry as THREE.BufferGeometry;
+      const slots = g.userData.slots as string[] | undefined;
+      const uvB = g.getAttribute('uvB') as THREE.BufferAttribute | undefined;
+      const index = g.getIndex();
+      if (!slots || !uvB || !index) continue;
+      const pos = g.getAttribute('position') as THREE.BufferAttribute;
+      obj.updateWorldMatrix(true, false);
+      g.groups.forEach((grp, gi) => {
+        if (!isSkinMaterial(this.materialDefs[override(slots[grp.materialIndex ?? gi] ?? '', inst)])) return;
+        for (let i = grp.start; i + 2 < grp.start + grp.count; i += 3) {
+          const a = index.getX(i);
+          const b = index.getX(i + 1);
+          const c = index.getX(i + 2);
+          pa.set(uvB.getX(a), uvB.getY(a));
+          pb.set(uvB.getX(b), uvB.getY(b));
+          pc.set(uvB.getX(c), uvB.getY(c));
+          // the triangle may sit in another 0..1 tile than the flat view's: test the point in the triangle's tile
+          const tu = Math.floor((pa.x + pb.x + pc.x) / 3);
+          const tv = Math.floor((pa.y + pb.y + pc.y) / 3);
+          p.set(u + tu, v + tv);
+          if (Math.max(pa.x, pb.x, pc.x) < p.x || Math.min(pa.x, pb.x, pc.x) > p.x || Math.max(pa.y, pb.y, pc.y) < p.y || Math.min(pa.y, pb.y, pc.y) > p.y) continue;
+          if (!THREE.Triangle.getBarycoord(new THREE.Vector3(p.x, p.y, 0), new THREE.Vector3(pa.x, pa.y, 0), new THREE.Vector3(pb.x, pb.y, 0), new THREE.Vector3(pc.x, pc.y, 0), bary)) continue;
+          if (bary.x < -1e-6 || bary.y < -1e-6 || bary.z < -1e-6) continue;
+          const point = new THREE.Vector3()
+            .addScaledVector(new THREE.Vector3().fromBufferAttribute(pos, a), bary.x)
+            .addScaledVector(new THREE.Vector3().fromBufferAttribute(pos, b), bary.y)
+            .addScaledVector(new THREE.Vector3().fromBufferAttribute(pos, c), bary.z)
+            .applyMatrix4(obj.matrixWorld);
+          if (out.some((o) => o.point.distanceTo(point) < 0.005)) continue;
+          out.push({ point, mesh: inst.mesh, part: inst.partPath });
+        }
+      });
+    }
+    return out;
+  }
+
   /** Visible pickable objects (light groups are picked through their sphere). */
   pickables(includeContext = false): THREE.Object3D[] {
     const out: THREE.Object3D[] = [];

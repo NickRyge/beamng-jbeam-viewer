@@ -115,6 +115,17 @@ describe.skipIf(!GAME || !findBrowser())('webview with real vehicles', () => {
           }
           await h.screenshot(`${c.model}-skin-reference.png`);
           await h.page.click('#gRef');
+          // locate: Ctrl+click the middle of the flat skin -> spots on the car (runs over every skin triangle)
+          if (sk.materials.length > 0) {
+            const flat = (await h.page.locator('#flat').boundingBox())!;
+            await h.page.keyboard.down('Control');
+            await h.page.mouse.click(flat.x + flat.width / 2, flat.y + flat.height / 2);
+            await h.page.keyboard.up('Control');
+            await h.nextFrames(1);
+            const loc = ((await h.state()) as unknown as { skin: { locate: { note: string; car: number[][]; ms: number } } }).skin.locate;
+            console.log(`locate lookup ${loc.ms.toFixed(1)} ms:`, loc.note);
+            expect(loc.note).toContain('📍 Skin');
+          }
           await h.page.evaluate(() => (window as unknown as { __beamngViewer: { setMode(m: string): void } }).__beamngViewer.setMode('render'));
 
           // collision / aero triangles over the whole car

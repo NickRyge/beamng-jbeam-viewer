@@ -18,6 +18,7 @@ import { EditWire, type EditSelection, type PickSet } from './editWire';
 import { TriangleLayer } from './triangles';
 import { blankSkin, SkinRaster, type SkinDoc } from './skinEdit';
 import { EXPORT_WIDTHS } from '../skin/project';
+import { LocateMarkers } from './locate';
 import { SkinView } from './skinView';
 import { centre, groupTransform, mirrorPartNames, mirrorPartner, mirrorX, selectionAxes, type Vec3 } from './groupEdit';
 import { MeshLayer, type Instance, type MaterialInfo, type MeshTier, type ViewLayer } from './meshes';
@@ -197,6 +198,7 @@ function updateClipPlanes(): void {
 renderer.setAnimationLoop(() => {
   controls.update();
   updateClipPlanes();
+  carLocate.update();
   renderer.render(scene, camera);
   editWire.updateLabels(camera, canvas, editMode && showLabels.checked);
   tris.resize(canvas.clientWidth, canvas.clientHeight);
@@ -506,7 +508,12 @@ canvas.addEventListener(
 );
 canvas.addEventListener('pointerdown', (ev) => (downAt = { x: ev.clientX, y: ev.clientY }));
 canvas.addEventListener('pointerup', (ev) => {
-  if (ev.button !== 0 || skinMode) return; // right = pan, 3/4 = back/forward; skin mode: car clicks come in S5
+  // skin mode: Ctrl+click = "where is this on the flat skin?"; other car clicks come in S5
+  if (skinMode && ev.button === 0 && (ev.ctrlKey || ev.metaKey) && downAt && Math.hypot(ev.clientX - downAt.x, ev.clientY - downAt.y) <= 4) {
+    locateFromCar(ev);
+    return;
+  }
+  if (ev.button !== 0 || skinMode) return; // right = pan, 3/4 = back/forward
   gizmo.enabled = true;
   if (gizmoTouched) {
     gizmoTouched = false;
@@ -664,6 +671,13 @@ function setMode(mode: 'render' | 'jbeam' | 'skin'): void {
 let skinMode = false;
 const skinRaster = new SkinRaster();
 let skinDoc: SkinDoc | undefined;
+/** "Where is this?" (Ctrl+click on the car or the flat skin): markers on the car, and the last result for the HUD. */
+const carLocate = new LocateMarkers(true);
+scene.add(carLocate.group);
+let locateNote = '';
+let locateUv: [number, number] | undefined;
+/** how long the last lookup took (ms; for tests) */
+let locateMs = 0;
 /** The project file (unset until saved or opened), unsaved changes, and the last file action's outcome for the HUD. */
 let skinPath: string | undefined;
 let skinDirty = false;
@@ -684,6 +698,7 @@ function enterSkin(): void {
   if (!skinView) {
     skinView = new SkinView(flatCanvas, send, skinRaster.textures);
     skinView.onChange = renderHud;
+    skinView.onLocate = locateFromFlat;
   }
   skinDoc ??= newSkinDoc();
   syncSkinInputs();
@@ -702,6 +717,7 @@ function leaveSkin(): void {
   if (!skinMode) return;
   skinMode = false;
   document.body.classList.remove('skinning');
+  clearLocate();
   meshes.setSkinOverride(undefined);
   layerSelect.value = layerBeforeSkin;
   meshes.setLayer(layerBeforeSkin);
@@ -768,6 +784,54 @@ skinIn.open.addEventListener('click', () => skinFileAction('open'));
 skinIn.save.addEventListener('click', () => skinFileAction('save'));
 skinIn.saveAs.addEventListener('click', () => skinFileAction('saveAs'));
 skinIn.exportBtn.addEventListener('click', () => skinFileAction('export'));
+
+const fmtUv = ([u, v]: [number, number]) => `u ${u.toFixed(3)}, v ${v.toFixed(3)}`;
+
+/** Ctrl+click on the car: the skin UV there, shown on the flat skin; other car spots with the same UV blink too. */
+function locateFromCar(ev: MouseEvent): void {
+  const rect = canvas.getBoundingClientRect();
+  mouse.set(((ev.clientX - rect.left) / rect.width) * 2 - 1, -((ev.clientY - rect.top) / rect.height) * 2 + 1);
+  raycaster.setFromCamera(mouse, camera);
+  const hit = raycaster.intersectObjects(meshes.pickables(true), false).find((h) => h.object.userData.inst);
+  if (!hit) return;
+  const at = meshes.skinUvAt(hit);
+  if (!at) {
+    carLocate.show([hit.point]);
+    skinView?.locate.clear();
+    locateUv = undefined;
+    locateNote = `📍 No skin here: ${meshes.materialAt(hit)?.name ?? 'this material'} is not a skin material.`;
+    renderHud();
+    return;
+  }
+  const others = meshes.skinPointsAt(at.uv[0], at.uv[1]).filter((p) => p.point.distanceTo(hit.point) > 0.005);
+  carLocate.show([hit.point, ...others.map((p) => p.point)]);
+  skinView?.showLocate([at.uv]);
+  locateUv = at.uv;
+  locateNote = `📍 Skin ${fmtUv(at.uv)} on ${at.mesh}${others.length ? ` · the same spot of the skin also shows in ${others.length} other place(s) on the car` : ''} · Esc clears`;
+  renderHud();
+}
+
+/** Ctrl+click on the flat skin: every spot on the car that shows this point of the skin. */
+function locateFromFlat(uv: [number, number]): void {
+  const t0 = performance.now();
+  const spots = meshes.skinPointsAt(uv[0], uv[1]);
+  locateMs = performance.now() - t0;
+  skinView?.showLocate([uv]);
+  carLocate.show(spots.map((s) => s.point));
+  locateUv = uv;
+  const meshNames = [...new Set(spots.map((s) => s.mesh))];
+  locateNote = spots.length
+    ? `📍 Skin ${fmtUv(uv)}: ${spots.length} spot(s) on the car (${meshNames.slice(0, 4).join(', ')}${meshNames.length > 4 ? ', …' : ''}) · Esc clears`
+    : `📍 Skin ${fmtUv(uv)}: no part of the car shows this point of the skin.`;
+  renderHud();
+}
+
+function clearLocate(): void {
+  carLocate.clear();
+  skinView?.locate.clear();
+  locateUv = undefined;
+  locateNote = '';
+}
 
 function markSkinDirty(): void {
   if (skinDirty) return;
@@ -895,7 +959,8 @@ function skinHud(): string[] {
       lines.push(`Mask: ${st?.masks ?? 0} file(s) ${st?.maskLoaded ? '✓' : '…'}, baked through ${st?.coverage ?? 0} mesh parts (read with each mesh's own UV, like the game)`);
     }
   }
-  lines.push('Flat view: wheel = zoom, right/middle drag (or Alt+drag) = pan.');
+  lines.push('Flat view: wheel = zoom, right/middle drag (or Alt+drag) = pan. Ctrl+click the car or the flat skin: the same spot blinks in both.');
+  if (locateNote) lines.push(locateNote);
   if (liveNote) lines.push(liveNote);
   return lines;
 }
@@ -1408,6 +1473,11 @@ window.addEventListener('keydown', (e) => {
     navigate(e.key === 'ArrowLeft' ? -1 : 1);
     return;
   }
+  if (skinMode && e.key === 'Escape' && locateNote) {
+    clearLocate();
+    renderHud();
+    return;
+  }
   if (!editMode || e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement).tagName === 'INPUT') return;
   if (e.key === 'f' || e.key === 'F') frameFocus();
   if (e.key === 'w' || e.key === 'W') setGizmoMode('translate');
@@ -1719,6 +1789,7 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
       path: skinPath,
       dirty: skinDirty,
       note: skinNote,
+      locate: { uv: locateUv, note: locateNote, ms: locateMs, car: carLocate.group.children.map((c) => vehicleRoot.worldToLocal(c.position.clone()).toArray()), flat: skinView?.locate.count ?? 0 },
     },
     liveNote,
     triangles: tris.count(),

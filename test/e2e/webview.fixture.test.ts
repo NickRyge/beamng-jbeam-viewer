@@ -1043,6 +1043,82 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
     expect(h.problems()).toEqual([]);
   }, 60_000);
+
+  it('Skin locate: Ctrl+click on the car or the flat skin marks the same spot in both views; Esc clears', async () => {
+    type V = {
+      __beamngViewer: { setMode(m: string): void; worldScreen(p: [number, number, number]): [number, number]; focus(p: number[], from: number[], dist: number): void };
+    };
+    type Locate = { uv?: [number, number]; note: string; car: number[][]; flat: number };
+    const locate = async () => ((await h.state()) as unknown as { skin: { locate: Locate } }).skin.locate;
+    const ctrlClick = async (x: number, y: number) => {
+      await h.page.keyboard.down('Control');
+      await h.page.mouse.click(x, y);
+      await h.page.keyboard.up('Control');
+      await h.nextFrames(1);
+    };
+    // the fixture's skin UVs (uvs2) span the triangle (0.75,0.25) (0.25,0.75) (0.25,0.25)
+    const inSkinTriangle = ([u, v]: [number, number]) => u >= 0.25 - 1e-4 && v >= 0.25 - 1e-4 && u + v <= 1 + 1e-4;
+    /** the 'skinned' instance: the body cube (half size 0.2) moved to (1, 1, 0) */
+    const onSkinnedCube = (p: number[]) => Math.abs(p[0]! - 1) <= 0.201 && Math.abs(p[1]! - 1) <= 0.201 && Math.abs(p[2]!) <= 0.201;
+
+    for (const m of MESSAGES) await h.send(m);
+    await h.nextFrames(2);
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    await h.page.click('#skinFit');
+    await h.nextFrames(2);
+
+    // car -> flat: the skin UV under the pointer, one marker on the flat skin, the car marker on the cube
+    // look at the skinned cube from outside the fixture (no other cube in between)
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.focus([1, 1, 0], [1, 1, 0.6], 2));
+    await h.nextFrames(1);
+    let [x, y] = await h.page.evaluate(() => (window as unknown as V).__beamngViewer.worldScreen([1, 1, 0]));
+    await ctrlClick(x, y);
+    let l = await locate();
+    expect(l.uv && inSkinTriangle(l.uv)).toBe(true);
+    expect(l.flat).toBe(1);
+    expect(l.car.length).toBeGreaterThanOrEqual(1);
+    expect(onSkinnedCube(l.car[0]!)).toBe(true);
+    expect(l.note).toContain('📍 Skin u ');
+    expect(await h.page.locator('#hud').innerText()).toContain(l.note);
+
+    // a car spot without a skin material says so
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.focus([0, 0, 0], [-1, -1, 0.6], 2));
+    await h.nextFrames(1);
+    [x, y] = await h.page.evaluate(() => (window as unknown as V).__beamngViewer.worldScreen([0, 0, 0]));
+    await ctrlClick(x, y);
+    l = await locate();
+    expect(l.note).toContain('No skin here');
+    expect([l.uv, l.flat, l.car.length]).toEqual([undefined, 0, 1]);
+
+    // flat -> car: a point inside the skin triangle (a little up-left of the centre, i.e. u, v < 0.5)
+    const flat = (await h.page.locator('#flat').boundingBox())!;
+    await ctrlClick(flat.x + flat.width / 2 - 12, flat.y + flat.height / 2 - 12);
+    l = await locate();
+    expect(l.uv![0]).toBeLessThan(0.5);
+    expect(l.uv![1]).toBeLessThan(0.5);
+    expect(l.flat).toBe(1);
+    expect(l.car.length).toBeGreaterThanOrEqual(1);
+    expect(l.car.every(onSkinnedCube)).toBe(true);
+    expect(l.note).toMatch(/spot\(s\) on the car \(skinned\)/);
+
+    // a point of the image no triangle uses
+    await ctrlClick(flat.x + flat.width * 0.8, flat.y + flat.height * 0.3);
+    l = await locate();
+    expect(l.uv![0]).toBeGreaterThan(0.75); // right of the skin triangle
+    expect(l.car).toEqual([]);
+    expect(l.note).toContain('no part of the car shows this point');
+
+    // Esc clears both views; leaving Skin mode clears too
+    await ctrlClick(flat.x + flat.width / 2 - 12, flat.y + flat.height / 2 - 12);
+    await h.page.keyboard.press('Escape');
+    l = await locate();
+    expect([l.note, l.flat, l.car.length]).toEqual(['', 0, 0]);
+    await ctrlClick(flat.x + flat.width / 2 - 12, flat.y + flat.height / 2 - 12);
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    l = await locate();
+    expect([l.note, l.flat, l.car.length]).toEqual(['', 0, 0]);
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
 });
 
 /** Edit focus on part /car of the fixture: node a and beam b-c on the cursor line, wheel node c attached, d mesh-bound. */

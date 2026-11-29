@@ -75,6 +75,8 @@ src/
     skinEdit.ts             SkinRaster: draws a skin document per map (colour/metallic/roughness) into live CanvasTextures
                             (flipY off: row 0 = v 0, like the skin PNGs), and at export size into PNGs (data maps red-only or grey)
     skinView.ts             Skin editor flat view: own WebGL context, pan/zoom, channel view, layout/mask/reference guides
+    locate.ts               Skin editor "where is this?" markers (blinking ring sprites, on top) for the car and the flat
+                            view; the lookups are MeshLayer.skinUvAt (car hit -> skin UV) and skinPointsAt (UV -> car spots)
     textures.ts             Host texture message -> three.js texture (shared by the car view and the flat view)
     triangles.ts            Collision/aero triangles: front face by type, back face magenta, outlines, picking
     editWire.ts             Edit-mode wire: focus / attachment / mesh-bound / cursor tiers drawn on top (round

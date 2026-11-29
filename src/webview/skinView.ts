@@ -3,6 +3,7 @@
 // appear at all) and the current skin as a faded reference. Textures are its own copies (separate GL context).
 import * as THREE from 'three';
 import type { TextureMsg, WebviewToHost } from '../protocol/messages';
+import { LocateMarkers } from './locate';
 import type { SkinPart } from './meshes';
 import { makeTexture, textureCaps } from './textures';
 
@@ -95,6 +96,10 @@ export class SkinView {
   private readonly aspectU: THREE.IUniform<number> = { value: 2 };
   /** Called when a guide texture has loaded (the HUD shows it). */
   onChange: () => void = () => undefined;
+  /** Ctrl+click on the image: the skin UV clicked (0..1, v down like the PNGs). */
+  onLocate: (uv: [number, number]) => void = () => undefined;
+  /** "Where is this?" markers (docs/texture-editor-spec.md section 3). */
+  readonly locate = new LocateMarkers(false);
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -121,6 +126,7 @@ export class SkinView {
     this.scene.add(this.quad);
     this.cover.renderOrder = 1;
     this.scene.add(this.cover);
+    this.scene.add(this.locate.group);
     this.setAspect(2);
     this.attachPanZoom();
   }
@@ -144,6 +150,18 @@ export class SkinView {
   fit(): void {
     const ca = this.canvas.clientWidth / Math.max(this.canvas.clientHeight, 1);
     this.view = { x: this.aspect / 2, y: -0.5, height: Math.max(1, this.aspect / Math.max(ca, 0.01)) * 1.08 };
+  }
+
+  /** Blink markers at these skin UVs; pans to the first one if it is outside the view. */
+  showLocate(uvs: Array<[number, number]>): void {
+    this.locate.show(uvs.map(([u, v]) => new THREE.Vector3(u * this.aspect, -v, 0.02)));
+    const first = uvs[0];
+    if (!first) return;
+    const r = this.canvas.getBoundingClientRect();
+    const halfH = this.view.height / 2;
+    const halfW = halfH * (r.width / Math.max(r.height, 1));
+    const [x, y] = [first[0] * this.aspect, -first[1]];
+    if (Math.abs(x - this.view.x) > halfW * 0.9 || Math.abs(y - this.view.y) > halfH * 0.9) Object.assign(this.view, { x, y });
   }
 
   /** UV layout: line segments as (u, v) pairs. */
@@ -305,6 +323,7 @@ export class SkinView {
     const halfW = halfH * (w / h);
     Object.assign(this.camera, { left: this.view.x - halfW, right: this.view.x + halfW, top: this.view.y + halfH, bottom: this.view.y - halfH });
     this.camera.updateProjectionMatrix();
+    this.locate.update(this.view.height * 0.05);
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -321,6 +340,12 @@ export class SkinView {
   private attachPanZoom(): void {
     let drag: { x: number; y: number; vx: number; vy: number } | undefined;
     this.canvas.addEventListener('pointerdown', (e) => {
+      if (e.button === 0 && (e.ctrlKey || e.metaKey) && !e.altKey) {
+        const [u, v] = this.toUV(e.clientX, e.clientY);
+        this.onLocate([u, v]);
+        e.preventDefault();
+        return;
+      }
       // pan with the middle or right button (left is for selecting/editing shapes later), or left + Space
       if (e.button === 1 || e.button === 2 || (e.button === 0 && e.altKey)) {
         drag = { x: e.clientX, y: e.clientY, vx: this.view.x, vy: this.view.y };

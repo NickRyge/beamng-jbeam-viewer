@@ -164,5 +164,10 @@ _Last updated: 2026-11-28_
 - **Never over the current skin:** the host refuses an export whose target is a texture any of the vehicle's materials use (compared without extension, since .png and .dds resolve to each other), checks every PNG's size, and writes nothing if anything is off.
 - The HUD shows the project, its path, unsaved changes and the last action's result (or why it failed).
 
+## Skin editor: locate (2026-11-29, user request)
+- **Ctrl+click the car or the flat skin** in Skin mode: the same spot **blinks in both views** (a yellow ring, drawn on top so it shows through the car; blinks for 3 s, then stays). Esc or leaving Skin mode clears it.
+- **Car → skin:** the skin UV is interpolated from the clicked triangle's corners; the flat view pans to it if it is off screen. Other places on the car that show the same point of the skin blink too (shared UV islands). A material that isn't a skin material says so.
+- **Skin → car:** every visible skin-material triangle containing the point is found and the spot is placed on the car (all of them, merged within 5 mm). The HUD names the meshes, or says no part of the car shows that point.
+
 ## Next step
 Wait for the user's check of S1 (skin editor), and of E2, triangles and E3. Then skin editor S2: shapes (rect/ellipse/polygon/line), select/move/resize/rotate/point edit, layers + groups, undo/redo ([texture-editor-spec.md](texture-editor-spec.md) section 6). E4 is deferred. Later ideas are in [ideas.md](ideas.md).
