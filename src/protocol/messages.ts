@@ -4,7 +4,7 @@
  */
 import type { DataMode, SkinDoc, SkinMap } from '../skin/project';
 
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 6;
 
 export interface SrcRef {
   vpath: string;
@@ -270,7 +270,11 @@ export type HostToWebview =
   /** Answer to edit/moveNodes. ok: the text was changed (a vehicle/update follows); else message says why. */
   | { type: 'edit/result'; ok: boolean; nodes: number[]; message?: string }
   | { type: 'mesh/data'; mesh: MeshDataMsg }
-  | { type: 'materials'; materials: Record<string, MaterialMsg | null> }
+  /**
+   * skinTemplates: for a config without a skin, per slot, a skin material the vehicle offers for it; the skin
+   * editor uses it in place of the slot's material (layout, mask, a skin stage to paint into).
+   */
+  | { type: 'materials'; materials: Record<string, MaterialMsg | null>; skinTemplates?: Record<string, MaterialMsg> }
   | { type: 'meshes/done'; diagnostics: DiagnosticMsg[]; millis: number }
   | { type: 'texture/data'; texture: TextureMsg }
   /** Edit mode focus; null = nothing focused (note says why). */

@@ -98,4 +98,29 @@ describe.skipIf(!GAME)('flexbody assets on real data', () => {
       r.vfs.dispose();
     }
   }, 180_000);
+
+  it('skin templates: a config without a skin gets one per skinnable slot; an equipped skin gets none', async () => {
+    const r = await mountSources({ gamePath: GAME, extraMods: [], workspaceFolders: MOD ? [MOD] : [] });
+    try {
+      const index = new PartIndex(r.vfs);
+      const assets = new SceneAssets(r.vfs, new MeshIndex(r.vfs), new MaterialIndex(r.vfs));
+      await assets.prepare('etk800');
+      // slot defaults: no paint_design skin
+      const plain = await loadVehicle(index, 'etk800', {});
+      expect(plain.skins.some((s) => s.slot === 'skin')).toBe(false);
+      assets.setSkins(plain.skins);
+      const t = assets.skinTemplate('etk800');
+      console.log('etk800 skin template:', t?.name, t?.layer2?.maps.opacity);
+      expect(t?.name).toMatch(/^etk800\.skin\./);
+      expect(t?.layer2?.uv.baseColor).toBe(1);
+      expect(assets.skinTemplate('no_such_material')).toBeUndefined();
+      if (MOD) {
+        const pc = parsePc((await r.vfs.read('/vehicles/etk800/854_politi_patrol_A.pc')).toString('utf8')).config;
+        assets.setSkins((await loadVehicle(index, 'etk800', pc)).skins);
+        expect(assets.skinTemplate('etk800')).toBeUndefined();
+      }
+    } finally {
+      r.vfs.dispose();
+    }
+  }, 180_000);
 });

@@ -6,7 +6,7 @@ import { decodeCdae, type CdaeShape } from '../mesh/cdae';
 import { extractObject, type MeshGeometry } from '../mesh/geometry';
 import { extractDaeObject, parseDae, type DaeShape } from '../mesh/dae';
 import { MeshIndex, type MeshNamespace, type ShapeFileRef } from '../mesh/MeshIndex';
-import { MaterialIndex, type MaterialNamespace } from '../material/MaterialIndex';
+import { MaterialIndex, type MaterialDef, type MaterialNamespace } from '../material/MaterialIndex';
 import { skinCandidates, type Skin } from '../jbeam/assemble/skins';
 import type { JFlexbody } from '../jbeam/assemble/assemble';
 import type { DiagnosticMsg, MaterialMsg, MeshDataMsg, TextureMsg } from '../protocol/messages';
@@ -163,28 +163,25 @@ export class SceneAssets {
 
   material(slot: string): MaterialMsg | null {
     const m = MaterialIndex.find(this.effectiveName(slot), this.matNs);
-    if (!m) return null;
-    return {
-      name: m.name,
-      maps: m.maps,
-      uv: m.uv,
-      layer2: m.layer2,
-      baseColorFactor: m.baseColorFactor,
-      roughnessFactor: m.roughnessFactor,
-      metallicFactor: m.metallicFactor,
-      clearCoatFactor: m.clearCoatFactor,
-      clearCoatRoughness: m.clearCoatRoughness,
-      opacityFactor: m.opacityFactor,
-      emissiveFactor: m.emissiveFactor,
-      alphaTest: m.alphaTest,
-      alphaRef: m.alphaRef,
-      translucent: m.translucent,
-      zWrite: m.zWrite,
-      doubleSided: m.doubleSided,
-      usesPaint: m.usesPaint,
-      decal: m.decal,
-      src: m.src,
-    };
+    return m ? toMsg(m) : null;
+  }
+
+  /**
+   * Skin editor on a config without a skin: a skin material the vehicle offers for this mesh material
+   * ("<slot>.skin.<any>", stage 1 colour on the skin UV), so the editor has a layout, a mask and a skin stage
+   * to paint into. Undefined when a global skin is equipped (the editor uses that) or none exists.
+   * Alphabetically first, so the choice is stable.
+   */
+  skinTemplate(slot: string): MaterialMsg | undefined {
+    if (this.skins.some((s) => s.slot === 'skin')) return undefined;
+    const prefix = `${slot}.skin.`;
+    const names = new Set<string>();
+    for (const ns of this.matNs) for (const k of ns.byMapTo.keys()) if (k.startsWith(prefix)) names.add(k);
+    for (const name of [...names].sort()) {
+      const m = MaterialIndex.find(name, this.matNs);
+      if (m?.layer2 && (m.layer2.uv.baseColor ?? 0) === 1) return toMsg(m);
+    }
+    return undefined;
   }
 
   materialDiagnostics(slots: Iterable<string>): DiagnosticMsg[] {
@@ -221,4 +218,29 @@ export class SceneAssets {
       return { vpath, kind: 'error', message: e instanceof Error ? e.message : String(e) };
     }
   }
+}
+
+/** A material definition as the webview gets it. */
+function toMsg(m: MaterialDef): MaterialMsg {
+  return {
+    name: m.name,
+    maps: m.maps,
+    uv: m.uv,
+    layer2: m.layer2,
+    baseColorFactor: m.baseColorFactor,
+    roughnessFactor: m.roughnessFactor,
+    metallicFactor: m.metallicFactor,
+    clearCoatFactor: m.clearCoatFactor,
+    clearCoatRoughness: m.clearCoatRoughness,
+    opacityFactor: m.opacityFactor,
+    emissiveFactor: m.emissiveFactor,
+    alphaTest: m.alphaTest,
+    alphaRef: m.alphaRef,
+    translucent: m.translucent,
+    zWrite: m.zWrite,
+    doubleSided: m.doubleSided,
+    usesPaint: m.usesPaint,
+    decal: m.decal,
+    src: m.src,
+  };
 }

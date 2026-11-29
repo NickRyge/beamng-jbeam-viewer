@@ -164,6 +164,11 @@ _Last updated: 2026-11-28_
 - **Never over the current skin:** the host refuses an export whose target is a texture any of the vehicle's materials use (compared without extension, since .png and .dds resolve to each other), checks every PNG's size, and writes nothing if anything is off.
 - The HUD shows the project, its path, unsaved changes and the last action's result (or why it failed).
 
+## Skin editor on a config without a skin (2026-11-29, user report)
+- *"Blank sheet, no mask"* on configs without a skin: without a `paint_design` skin the car has no skin material, so there was no layout, no mask and no skin stage to paint into.
+- Now the host offers a **skin template** per mesh material: the alphabetically first `<material>.skin.<name>` the vehicle defines whose colour is on the skin UV (vanilla etk800: `etk800.skin.carabinieri`, mask `etk800_main_c`, the same as the police skin). It is sent only when no global skin is equipped.
+- In Skin mode those slots draw through the template (a separate material), so the layout, the mask, locate and the live painting work as with a skin. Leaving Skin mode gives the slots their own material back. The HUD says which template is used.
+
 ## Skin editor: locate (2026-11-29, user request)
 - **Ctrl+click the car or the flat skin** in Skin mode: the same spot **blinks in both views** (a yellow ring, drawn on top so it shows through the car; blinks for 3 s, then stays). Esc or leaving Skin mode clears it.
 - **Car → skin:** the skin UV is interpolated from the clicked triangle's corners; the flat view pans to it if it is off screen. Other places on the car that show the same point of the skin blink too (shared UV islands). A material that isn't a skin material says so.

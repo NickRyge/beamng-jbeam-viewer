@@ -948,9 +948,11 @@ function skinHud(): string[] {
   const lines = ['🎨 Skin editor (S1: background only so far)'];
   const info = skinInfo;
   if (!info || !info.materials.length) {
-    lines.push('This config has no skin: it needs a paint_design / skin part whose material puts a layer on the skin UV.');
+    lines.push('No skin to paint: the config equips none, and no materials.json of the vehicle defines a <material>.skin.<name> on the skin UV.');
   } else {
     lines.push(`Skin materials: ${info.materials.join(', ')}`);
+    const templates = meshes.skinTemplateNames();
+    if (templates.length) lines.push(`This config has no skin: the editor paints through ${templates.join(', ')} (a skin the vehicle offers) for the layout and mask. The car goes back to its own paint when you leave Skin mode.`);
     const st = skinView?.state();
     if (skinDoc) {
       lines.push(`Project: ${skinDoc.name}${skinPath ? ` (${skinPath})` : ' (not saved)'}${skinDirty ? ' · unsaved changes' : ''}`);
@@ -1784,6 +1786,7 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
       materials: skinInfo?.materials ?? [],
       view: skinView?.state(),
       overridden: meshes.skinOverridden(),
+      templates: meshes.skinTemplateNames(),
       centre: skinMode ? skinRaster.sample(0.5, 0.5) : undefined,
       doc: skinDoc,
       path: skinPath,
@@ -1982,7 +1985,7 @@ function handleMessage(m: HostToWebview): void {
       rebuildGeometry();
       break;
     case 'materials':
-      meshes.setMaterials(m.materials);
+      meshes.setMaterials(m.materials, m.skinTemplates);
       break;
     case 'meshes/done':
       if (data) data.diagnostics.push(...m.diagnostics);

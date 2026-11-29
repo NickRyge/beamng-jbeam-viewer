@@ -354,6 +354,8 @@ export class MeshLayer {
   private readonly cursorOverlays: THREE.Object3D[] = [];
   /** Skin editor: live canvases replacing the skin stage of every skin material (undefined = the files) */
   private skinOverride: { color: THREE.Texture; metallic: THREE.Texture; roughness: THREE.Texture } | undefined;
+  /** Per slot, the skin material to use in the skin editor when the config has no skin (from the host). */
+  private skinTemplates: Record<string, MaterialMsg> = {};
   /** Lit preview environment: a studio room, pre-blurred per roughness (PMREM) */
   private env: THREE.Texture | undefined;
   private envMaxLod = 0;
@@ -409,6 +411,7 @@ export class MeshLayer {
     this.pendingTex.clear();
     this.requested.clear();
     this.materialDefs = {};
+    this.skinTemplates = {};
     this.clearOverlays();
   }
 
@@ -496,7 +499,7 @@ export class MeshLayer {
   }
 
   private instantiate(p: Pending, g: THREE.BufferGeometry): void {
-    const mats = (g.userData.slots as string[]).map((slot) => this.materialFor(override(slot, p.inst)));
+    const mats = (g.userData.slots as string[]).map((slot) => this.materialFor(this.slotKey(slot, p.inst)));
     const obj = new THREE.Mesh(g, mats);
     obj.matrixAutoUpdate = false;
     obj.matrix.copy(placementMatrix(p, g.userData as Pick<MeshDataMsg, 'origin' | 'nodeMatrix'>));
@@ -507,8 +510,12 @@ export class MeshLayer {
     this.applyTier(obj, p.inst);
   }
 
-  setMaterials(defs: Record<string, MaterialMsg | null>): void {
+  setMaterials(defs: Record<string, MaterialMsg | null>, skinTemplates?: Record<string, MaterialMsg>): void {
     this.materialDefs = { ...this.materialDefs, ...defs };
+    if (skinTemplates) {
+      this.skinTemplates = { ...this.skinTemplates, ...skinTemplates };
+      for (const [slot, def] of Object.entries(skinTemplates)) this.materialDefs[templateKey(slot)] = def;
+    }
     for (const { obj, inst } of this.objects) {
       if (!(obj instanceof THREE.Mesh) || inst.kind === 'light') continue;
       this.applyTier(obj, inst);
@@ -550,7 +557,7 @@ export class MeshLayer {
     obj.userData.tier = tier;
     if (inst.kind === 'light' || !(obj instanceof THREE.Mesh)) return;
     const slots = obj.geometry.userData.slots as string[];
-    const base = slots.map((slot) => this.materialFor(override(slot, inst)));
+    const base = slots.map((slot) => this.materialFor(this.slotKey(slot, inst)));
     if (tier === 'context') obj.material = inst.partPath === this.hiPart ? this.ghostHi : this.ghost;
     else if (tier && this.fade.value < 0.999) obj.material = base.map((m) => this.fadeVariant(m));
     else obj.material = base;
@@ -644,6 +651,23 @@ export class MeshLayer {
   setSkinOverride(o: { color: THREE.Texture; metallic: THREE.Texture; roughness: THREE.Texture } | undefined): void {
     this.skinOverride = o;
     for (const m of this.materials.values()) this.applySkin(m);
+    // slots with a skin template switch to it (and back)
+    if (Object.keys(this.skinTemplates).length) for (const { obj, inst } of this.objects) this.applyTier(obj, inst);
+  }
+
+  /** Slots that use a skin template right now (the config has no skin; for the HUD and tests). */
+  skinTemplateNames(): string[] {
+    return this.skinOverride ? [...new Set(Object.values(this.skinTemplates).map((d) => d.name))].sort() : [];
+  }
+
+  /**
+   * The material key a mesh slot draws with: its jbeam override, and in the skin editor the slot's skin
+   * template when the config has no skin for it.
+   */
+  private slotKey(slot: string, inst: Instance): string {
+    const name = override(slot, inst);
+    if (this.skinOverride && this.skinTemplates[name] && !isSkinMaterial(this.materialDefs[name])) return templateKey(name);
+    return name;
   }
 
   private applySkin(m: THREE.ShaderMaterial): void {
@@ -690,7 +714,7 @@ export class MeshLayer {
       const index = g.getIndex();
       if (!slots || !uvB || !index) continue;
       g.groups.forEach((grp, gi) => {
-        const name = override(slots[grp.materialIndex ?? gi] ?? '', inst);
+        const name = this.slotKey(slots[grp.materialIndex ?? gi] ?? '', inst);
         const def = this.materialDefs[name];
         if (!isSkinMaterial(def)) return;
         materials.add(def!.name);
@@ -960,7 +984,7 @@ export class MeshLayer {
     const m = obj.material[mi] as THREE.ShaderMaterial | undefined;
     const slots = obj.geometry.userData.slots as string[] | undefined;
     if (!m || !slots) return undefined;
-    const name = (m.userData.slot as string | undefined) ?? slots[mi] ?? '';
+    const name = ((m.userData.slot as string | undefined) ?? slots[mi] ?? '').split(TEMPLATE)[0]!;
     return { slot: slots[mi] ?? '', name, def: (m.userData.def as MaterialMsg | null) ?? null };
   }
 
@@ -1007,7 +1031,7 @@ export class MeshLayer {
       const pos = g.getAttribute('position') as THREE.BufferAttribute;
       obj.updateWorldMatrix(true, false);
       g.groups.forEach((grp, gi) => {
-        if (!isSkinMaterial(this.materialDefs[override(slots[grp.materialIndex ?? gi] ?? '', inst)])) return;
+        if (!isSkinMaterial(this.materialDefs[this.slotKey(slots[grp.materialIndex ?? gi] ?? '', inst)])) return;
         for (let i = grp.start; i + 2 < grp.start + grp.count; i += 3) {
           const a = index.getX(i);
           const b = index.getX(i + 1);
@@ -1070,6 +1094,10 @@ export function placementMatrix(p: Pick<Pending, 'matrix' | 'targetPos' | 'targe
   if (p.targetPos) return out.makeTranslation(p.targetPos[0] - m.origin[0], p.targetPos[1] - m.origin[1], p.targetPos[2] - m.origin[2]);
   return out;
 }
+
+/** Material key of a slot's skin template (a separate material, so leaving the skin editor restores the slot's own). */
+const TEMPLATE = '\u0000skin';
+const templateKey = (slot: string) => slot + TEMPLATE;
 
 function override(slot: string, inst: Instance): string {
   for (const [from, to] of inst.materialOverride) if (from === slot) return to;

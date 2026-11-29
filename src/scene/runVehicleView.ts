@@ -145,7 +145,14 @@ export async function runVehicleView(
   for (const fb of [...flexbodies, ...props]) for (const [, to] of fb.materialOverride) slots.add(to);
   const materials: Record<string, MaterialMsg | null> = {};
   for (const s of slots) materials[s] = assets.material(s);
-  sink.post({ type: 'materials', materials });
+  // skin editor on a config without a skin: what each slot would use with one (layout, mask, skin stage)
+  const skinTemplates: Record<string, MaterialMsg> = {};
+  for (const s of slots) {
+    const t = assets.skinTemplate(s);
+    if (t) skinTemplates[s] = t;
+  }
+  sink.post({ type: 'materials', materials, skinTemplates });
+  if (Object.keys(skinTemplates).length) sink.log(`Skin templates (no skin equipped): ${[...new Set(Object.values(skinTemplates).map((t) => t.name))].join(', ')}`);
   sink.sent?.({ meshKeys: new Set(resolved.refs.keys()), slots: new Set(slots), skins: skinsKey(loaded) });
   diags.push(...assets.materialDiagnostics(slots));
   const millis = Date.now() - t0;

@@ -1119,6 +1119,48 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect([l.note, l.flat, l.car.length]).toEqual(['', 0, 0]);
     expect(h.problems()).toEqual([]);
   }, 60_000);
+
+  it('Skin mode on a config without a skin: slots paint through the skin template the host offers, and get their own material back after', async () => {
+    type V = {
+      __beamngViewer: { setMode(m: string): void; worldScreen(p: [number, number, number]): [number, number]; focus(p: number[], from: number[], dist: number): void };
+    };
+    type Skin = { templates: string[]; materials: string[]; overridden: number; locate: { note: string; uv?: [number, number] } };
+    const skin = async () => ((await h.state()) as unknown as { skin: Skin }).skin;
+    for (const m of MESSAGES) await h.send(m);
+    // the host's offer for the plain 'paint' slot (the body cube at the origin): the vehicle's skin material
+    const mats = MESSAGES.find((m) => m.type === 'materials') as Extract<HostToWebview, { type: 'materials' }>;
+    await h.send({ type: 'materials', materials: {}, skinTemplates: { paint: mats.materials.livery! } });
+    await h.nextFrames(2);
+    const before = await h.state();
+    expect((await skin()).templates).toEqual([]); // only in Skin mode
+
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    let s = await skin();
+    expect(s.templates).toEqual(['car.skin.politi']);
+    expect(s.materials).toEqual(['car.skin.politi']);
+    expect(s.overridden).toBe(2); // the equipped skin + the template
+    expect(await h.page.locator('#hud').innerText()).toContain('This config has no skin: the editor paints through car.skin.politi');
+    // the body cube now shows the skin: Ctrl+click finds a skin UV there
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.focus([0, 0, 0], [-1, -1, 0.6], 2));
+    await h.nextFrames(1);
+    const [x, y] = await h.page.evaluate(() => (window as unknown as V).__beamngViewer.worldScreen([0, 0, 0]));
+    await h.page.keyboard.down('Control');
+    await h.page.mouse.click(x, y);
+    await h.page.keyboard.up('Control');
+    await h.nextFrames(1);
+    s = await skin();
+    expect(s.locate.note).toContain('📍 Skin u ');
+
+    // back to Render: the slot has its own material again
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    s = await skin();
+    expect([s.templates, s.overridden]).toEqual([[], 0]);
+    // every slot draws with its own colour again (the template material stays cached, unused)
+    const colors = (st: unknown) => (st as { materialColors: Record<string, number[]> }).materialColors;
+    const after = colors(await h.state());
+    expect(Object.fromEntries(Object.keys(colors(before)).map((k) => [k, after[k]]))).toEqual(colors(before));
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
 });
 
 /** Edit focus on part /car of the fixture: node a and beam b-c on the cursor line, wheel node c attached, d mesh-bound. */

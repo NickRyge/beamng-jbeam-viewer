@@ -46,6 +46,7 @@ Repeat   { count, offset (UV), along a line }                e.g. one tick drawn
 
 ## 3. Workspace
 - **A third mode on the switch: Render | JBeam | Skin** (user, 2026-11-29). In Skin mode the car fills the left half and the flat canvas the right half (swapped at the user's request, 2026-11-29).
+- **Configs without a skin** use a skin material the vehicle offers (a "template", first `<material>.skin.<name>` on the skin UV) for the layout, mask and painting while in Skin mode (2026-11-29).
 - **Reference image:** the vehicle's current skin colour map, faded under the canvas, to rebuild an existing skin 1:1.
 - **Flat canvas** (main): the skin image with pan/zoom, the **UV layout** underneath as a guide (drawn from the meshes' UV set 2; the devs' `<vehicle>_skin_UVs.png` as an alternative), the **skin mask** (where a skin may appear) greyed outside. The mask is baked through the meshes: each skin-material triangle is drawn at its skin-UV position and samples the mask with the UV set the material names (usually the mesh's normal UV), so unused areas of the image are greyed too.
 - **View channel:** colour / metallic / roughness / all, to check each map like the PNGs.
