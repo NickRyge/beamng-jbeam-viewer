@@ -106,6 +106,13 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   #skinProps label { display: flex; justify-content: space-between; gap: 6px; align-items: center; }
   #skinProps input[type=range] { width: 110px; }
   #skinProps input[type=number] { width: 60px; }
+  #skinPlace { display: none; }
+  #skinPlace.on { display: block; }
+  #skinPlace .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 8px; margin: 2px 0; }
+  #skinPlace label { display: flex; justify-content: space-between; gap: 4px; align-items: center; }
+  #skinPlace input[type=number] { width: 70px; }
+  #skinPlace input[type=range] { width: 110px; }
+  #skinPlace input:disabled { opacity: .45; }
   body.skinning #view { left: 0; width: 50%; }
   body.skinning #hud { right: auto; left: 8px; top: 44px; max-width: calc(50% - 24px); }
   #skinbar { position: absolute; left: calc(50% + 8px); right: 8px; top: 8px; display: none; gap: 6px; flex-wrap: wrap; align-items: center; }
@@ -184,7 +191,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
 </div>
 <canvas id="flatOverlay"></canvas>
 <div id="skinTools" title="Tools (keys in brackets). Shift while drawing: square / circle; Shift after a shape keeps the tool.">
-  <button id="toolSelect" type="button" data-tool="select" title="Select and move (V). Shift+click adds.">Select</button>
+  <button id="toolSelect" type="button" data-tool="select" title="Select and move (V). Shift+click adds. Handles: resize (Shift keeps proportions), rotate (Shift snaps to 15°), polygon/line points (double-click a point to remove it, an edge to add one).">Select</button>
   <button id="toolRect" type="button" data-tool="rect" title="Rectangle (R): drag corner to corner">Rect</button>
   <button id="toolEllipse" type="button" data-tool="ellipse" title="Ellipse (E): drag corner to corner">Ellipse</button>
   <button id="toolPolygon" type="button" data-tool="polygon" title="Polygon (P): click points; click the first point, double-click or Enter to close; Backspace removes the last point">Polygon</button>
@@ -200,6 +207,17 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
     <button id="layerDel" type="button" title="Delete (Del)">🗑</button>
   </div>
   <div id="layerList"></div>
+  <div id="skinPlace" title="Exact placement in pixels of the export size (centre, size), rotation in degrees">
+    <b id="placeLabel">Placement</b>
+    <div class="grid">
+      <label>X <input type="number" id="propX" step="1"></label>
+      <label>Y <input type="number" id="propY" step="1"></label>
+      <label>W <input type="number" id="propW" step="1" min="1"></label>
+      <label>H <input type="number" id="propH" step="1" min="1"></label>
+      <label title="Degrees, clockwise (rectangles and ellipses; use the rotate handle for the rest)">Rot <input type="number" id="propRot" step="1"></label>
+    </div>
+    <label>Opacity <input type="range" id="propOpacity" min="0" max="100" value="100"> <span id="propOpacityVal">100%</span></label>
+  </div>
   <div id="skinProps">
     <b id="fillLabel">Fill for new shapes</b>
     <label>Colour <input type="color" id="fillColor" value="#000714"></label>

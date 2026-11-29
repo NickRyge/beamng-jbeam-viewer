@@ -17,7 +17,7 @@ _Last updated: 2026-11-28_
 | E3 | Multi-select, rotate/scale a group, pivots, mirror X | ✅ done (awaiting user's check) |
 | E4 | Snapping to mesh vertices/edges/faces | deferred (user, 2026-11-28) |
 | E5–E6 | Creating nodes/beams, CLI/MCP for agents | planned |
-| TX | Skin editor ([texture-editor-spec.md](texture-editor-spec.md)) | S1 done (user checked); S2a done (shapes, select/move, layers list, undo); S2b (handles, point edit, properties) next |
+| TX | Skin editor ([texture-editor-spec.md](texture-editor-spec.md)) | S1 done (user checked); S2a done (shapes, select/move, layers list, undo); S2b done (handles, point edit, placement panel); S2c (groups UI) next |
 
 ## What works now
 **Viewer**
@@ -177,6 +177,14 @@ _Last updated: 2026-11-28_
 - **Fill:** colour, metallic, roughness and line width (export pixels) of the selection; the last fill used is also the fill for new shapes.
 - Shapes are stored in UV (`layers` in the `.skin.json`, docs/texture-editor-spec.md section 2) and painted into all three maps; rotation is in image pixels. Groups are in the file format already (see-through groups blend once); their UI comes in S2c.
 
+## Skin editor S2b: handles and placement (2026-11-29)
+- **Rectangle / ellipse selected:** 8 handles resize it in its own frame (the opposite side stays; Shift on a corner keeps the proportions), and a round handle above it rotates it (Shift snaps to 15°).
+- **Polygon / line selected:** a handle per point; drag to move it. **Double-click an edge** adds a point there, **double-click a point** removes it (a polygon keeps 3, a line 2). The rotate handle turns the points.
+- **Several layers (or a group):** a dashed box with 4 corner handles scales them together about the opposite corner (line widths too); the rotate handle turns them about the centre.
+- **Placement panel** (above Fill, when something is selected): X, Y (centre), W, H in pixels of the export size, rotation in degrees (rectangles/ellipses), and opacity (all selected layers). Several layers: X/Y move them together. One undo step per typed value / slider drag.
+- Geometry is in `src/skin/transform.ts` (pure, unit-tested; the agent functions in S6 will use it too).
+- **Background slider** no longer lags: the canvases hold only the layers (premultiplied) and both views blend the background in from uniforms. Measured in VS Code: 45.8 → **4.2 ms** per frame.
+
 ## Skin editor performance (2026-11-29, user report "quite laggy")
 - Measured inside VS Code with a probe (`npm run test:vscode`, see getting-started.md): dragging a shape took **66.6 ms per frame** (15 fps); all JavaScript together was ~3 ms. The time went into uploading the three 2048×1024 skin canvases into both WebGL contexts every frame (GPU-backed 2D canvases are read back before upload).
 - Fixes: CPU-backed canvases (`willReadFrequently`); the rasterizer redraws only the **changed rectangle** (old and new bounds of changed layers) and uploads just that (`texSubImage2D`) into both views; redraws at most once per frame.
@@ -189,4 +197,4 @@ _Last updated: 2026-11-28_
 - **Skin → car:** every visible skin-material triangle containing the point is found and the spot is placed on the car (all of them, merged within 5 mm). The HUD names the meshes, or says no part of the car shows that point.
 
 ## Next step
-Skin editor S2b: resize/rotate handles, polygon point editing, properties panel (opacity, exact position/size/rotation). Then S2c: groups (nest, drag to reorder, group opacity). Still awaiting the user's check: E2, triangles, E3. E4 is deferred. Later ideas are in [ideas.md](ideas.md).
+Skin editor S2c: groups (group/ungroup, nest, drag to reorder in the layers list, group opacity). Then S3 (image layers: the POLITI logos). Still awaiting the user's check: E2, triangles, E3. E4 is deferred. Later ideas are in [ideas.md](ideas.md).

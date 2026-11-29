@@ -1381,6 +1381,137 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
     expect(h.problems()).toEqual([]);
   }, 60_000);
+
+  it('Skin handles (S2b): resize, rotate (Shift snaps), polygon points, group scale; placement panel; opacity', async () => {
+    type H = { kind: string; hx?: number; hy?: number; index?: number; corner?: number; at: [number, number] };
+    type V = {
+      __beamngViewer: {
+        setMode(m: string): void;
+        skinUvScreen(u: number, v: number): [number, number];
+        skinHandles(): H[];
+      };
+    };
+    type Shape = { id: string; kind: string; rotation: number; opacity: number; box?: { x: number; y: number; w: number; h: number }; points?: number[][] };
+    type Skin = { doc: { layers: Shape[]; height: number; width: number }; selection: string[]; undo: number };
+    const skin = async () => ((await h.state()) as unknown as { skin: Skin }).skin;
+    const at = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinUvScreen(a!, b!), [u, v]);
+    const handles = () => h.page.evaluate(() => (window as unknown as V).__beamngViewer.skinHandles());
+    const dragPx = async ([x0, y0]: [number, number], [x1, y1]: [number, number], mods: string[] = []) => {
+      await h.page.mouse.move(x0, y0);
+      for (const m of mods) await h.page.keyboard.down(m);
+      await h.page.mouse.down();
+      await h.page.mouse.move(x1, y1, { steps: 5 });
+      await h.page.mouse.up();
+      for (const m of mods) await h.page.keyboard.up(m);
+      await h.nextFrames(1);
+    };
+    const drag = async (a: [number, number], b: [number, number]) => dragPx(await at(...a), await at(...b));
+    const setField = async (id: string, value: string, events: string[] = ['change']) => {
+      await h.page.locator(`#${id}`).evaluate(
+        (el: HTMLInputElement, [v, ev]) => {
+          el.value = v as string;
+          for (const e of ev as string[]) el.dispatchEvent(new Event(e));
+        },
+        [value, events] as const,
+      );
+      await h.nextFrames(1);
+    };
+    const near = (a: number, b: number, eps: number) => Math.abs(a - b) <= eps;
+
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    await h.send({ type: 'skin/result', action: 'new', ok: true, doc: null });
+    await h.page.click('#skinFit');
+    await h.nextFrames(1);
+    expect(await h.page.locator('#skinPlace').evaluate((el) => el.classList.contains('on'))).toBe(false);
+
+    // a rectangle: 8 resize handles + rotate; the bottom-right one resizes with the top-left fixed
+    await h.page.keyboard.press('r');
+    await drag([0.3, 0.4], [0.4, 0.5]);
+    let hs = await handles();
+    expect(hs.map((x) => x.kind).sort()).toEqual([...Array(8).fill('resize'), 'rotate']);
+    const br = hs.find((x) => x.hx === 1 && x.hy === 1)!;
+    await dragPx(br.at, await at(0.45, 0.6));
+    let s = await skin();
+    let r = s.doc.layers[0]!;
+    const { width: W, height: H } = s.doc;
+    expect(near(r.box!.x - r.box!.w / 2, 0.3, 0.004) && near(r.box!.w, 0.15, 0.004) && near(r.box!.h, 0.2, 0.004)).toBe(true);
+
+    // the placement panel shows it in export pixels; typed values move / size / turn it
+    expect(await h.page.locator('#skinPlace').evaluate((el) => el.classList.contains('on'))).toBe(true);
+    expect(near(Number(await h.page.inputValue('#propW')), 0.15 * W, 0.004 * W)).toBe(true);
+    await setField('propX', String(W / 2));
+    await setField('propH', '100');
+    await setField('propRot', '30');
+    s = await skin();
+    r = s.doc.layers[0]!;
+    expect(near(r.box!.x, 0.5, 1e-6) && near(r.box!.h * H, 100, 1e-6) && near(r.rotation, Math.PI / 6, 1e-6)).toBe(true);
+
+    // rotate handle: Shift snaps the angle to 15° steps
+    hs = await handles();
+    const rot = hs.find((x) => x.kind === 'rotate')!;
+    const [cx, cy] = await at(r.box!.x, r.box!.y);
+    await dragPx(rot.at, [cx + 80, cy + 23], ['Shift']);
+    r = (await skin()).doc.layers[0]!;
+    const steps = r.rotation / (Math.PI / 12);
+    expect(near(steps, Math.round(steps), 1e-6)).toBe(true);
+    expect(near(r.rotation, Math.PI / 6, 1e-6)).toBe(false);
+
+    // opacity: live while dragging, one undo step
+    const undo0 = (await skin()).undo;
+    await setField('propOpacity', '60', ['input']);
+    await setField('propOpacity', '50', ['input', 'change']);
+    s = await skin();
+    expect(s.doc.layers[0]!.opacity).toBeCloseTo(0.5);
+    expect(s.undo).toBe(undo0 + 1);
+
+    // a polygon: a handle per point; drag one, double-click an edge adds a point, double-click a point removes it
+    await h.page.keyboard.press('p');
+    for (const [u, v] of [[0.15, 0.35], [0.25, 0.35], [0.25, 0.5]] as const) {
+      const [x, y] = await at(u, v);
+      await h.page.mouse.click(x, y);
+    }
+    await h.page.keyboard.press('Enter');
+    await h.nextFrames(1);
+    hs = await handles();
+    expect(hs.filter((x) => x.kind === 'point').length).toBe(3);
+    await dragPx(hs.find((x) => x.index === 0)!.at, await at(0.1, 0.3));
+    let poly = (await skin()).doc.layers[1]!;
+    expect(near(poly.points![0]![0]!, 0.1, 0.003) && near(poly.points![0]![1]!, 0.3, 0.003)).toBe(true);
+    const mid = await at(0.25, 0.425); // on the right edge
+    await h.page.mouse.dblclick(mid[0], mid[1]);
+    await h.nextFrames(1);
+    expect((await skin()).doc.layers[1]!.points!.length).toBe(4);
+    const p2 = (await handles()).find((x) => x.index === 2)!;
+    await h.page.mouse.dblclick(p2.at[0], p2.at[1]);
+    await h.nextFrames(1);
+    poly = (await skin()).doc.layers[1]!;
+    expect(poly.points!.length).toBe(3);
+    expect(await h.page.locator('#propRot').isDisabled()).toBe(true);
+
+    // both selected: 4 corner handles scale them together about the opposite corner
+    const ids = (await skin()).doc.layers.map((l) => l.id);
+    await h.page.click(`.lrow[data-id="${ids[0]}"]`, { modifiers: ['Shift'] });
+    expect((await skin()).selection.length).toBe(2);
+    hs = await handles();
+    expect(hs.map((x) => x.kind).sort()).toEqual(['rotate', 'scale', 'scale', 'scale', 'scale']);
+    expect(await h.page.locator('#propW').isDisabled()).toBe(true);
+    const before = (await skin()).doc.layers;
+    const tl = hs.find((x) => x.corner === 0)!;
+    const brc = hs.find((x) => x.corner === 2)!;
+    // drag the bottom-right corner away from the top-left one: 1.2 times the size
+    await dragPx(brc.at, [tl.at[0] + (brc.at[0] - tl.at[0]) * 1.2, tl.at[1] + (brc.at[1] - tl.at[1]) * 1.2]);
+    const after = (await skin()).doc.layers;
+    expect(near(after[0]!.box!.w / before[0]!.box!.w, 1.2, 0.02)).toBe(true);
+    const span = (l: Shape) => Math.max(...l.points!.map((p) => p[0]!)) - Math.min(...l.points!.map((p) => p[0]!));
+    expect(near(span(after[1]!) / span(before[1]!), 1.2, 0.02)).toBe(true);
+    // undo puts them back
+    await h.page.keyboard.press('Control+z');
+    await h.nextFrames(1);
+    expect((await skin()).doc.layers[0]!.box).toEqual(before[0]!.box);
+
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
 });
 
 /** Edit focus on part /car of the fixture: node a and beam b-c on the cursor line, wheel node c attached, d mesh-bound. */

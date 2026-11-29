@@ -1,6 +1,8 @@
-// Skin editor side panel (docs/texture-editor-spec.md section 3): the layers list (top layer first) and the
-// fill of the selection, or of new shapes when nothing is selected. Edits go through the tool host (undo).
+// Skin editor side panel (docs/texture-editor-spec.md section 3): the layers list (top layer first), the
+// selection's placement (exact position, size, rotation, opacity) and the fill of the selection, or of new
+// shapes when nothing is selected. Edits go through the tool host (undo).
 import { effectiveFlags, findLayer, type SkinDoc, type SkinLayer, type SkinMaterial } from '../skin/project';
+import { boxCentre, layersBox, placement, setPlacement, translateLayer } from '../skin/transform';
 import type { SkinTools, ToolHost } from './skinTools';
 
 const $ = <T extends HTMLElement>(root: HTMLElement, sel: string) => root.querySelector<T>(sel)!;
@@ -12,6 +14,7 @@ export class SkinPanel {
   defaults: SkinMaterial = { color: '#000714', metallic: 0.08, roughness: 0.48 };
   lineWidthPx = 16;
   private renaming: string | undefined;
+  private readonly place: { box: HTMLElement; label: HTMLElement; x: HTMLInputElement; y: HTMLInputElement; w: HTMLInputElement; h: HTMLInputElement; rot: HTMLInputElement; opacity: HTMLInputElement; opacityVal: HTMLElement };
 
   constructor(
     private readonly root: HTMLElement,
@@ -26,6 +29,20 @@ export class SkinPanel {
       width: $(root, '#fillWidth'),
       label: $(root, '#fillLabel'),
     };
+    this.place = {
+      box: $(root, '#skinPlace'),
+      label: $(root, '#placeLabel'),
+      x: $(root, '#propX'),
+      y: $(root, '#propY'),
+      w: $(root, '#propW'),
+      h: $(root, '#propH'),
+      rot: $(root, '#propRot'),
+      opacity: $(root, '#propOpacity'),
+      opacityVal: $(root, '#propOpacityVal'),
+    };
+    for (const key of ['x', 'y', 'w', 'h', 'rot'] as const) this.place[key].addEventListener('change', () => this.applyPlacement(key));
+    this.place.opacity.addEventListener('input', () => this.applyOpacity(false));
+    this.place.opacity.addEventListener('change', () => this.applyOpacity(true));
     $(root, '#layerUp').addEventListener('click', () => this.restack(1));
     $(root, '#layerDown').addEventListener('click', () => this.restack(-1));
     $(root, '#layerDup').addEventListener('click', () => this.tools.duplicateSelection());
@@ -64,6 +81,66 @@ export class SkinPanel {
     } else this.host.endLive(true);
   }
 
+  /**
+   * One placement value typed in (pixels of the export size, degrees). One layer: its own centre/size/rotation.
+   * Several: X/Y move them all (the centre of their bounds).
+   */
+  private applyPlacement(key: 'x' | 'y' | 'w' | 'h' | 'rot'): void {
+    const doc = this.host.doc();
+    const value = Number(this.place[key].value);
+    if (!doc || !Number.isFinite(value) || !this.tools.editable(doc).length) return;
+    this.host.edit((d) => {
+      const ls = this.tools.editable(d);
+      if (ls.length === 1) return setPlacement(ls[0]!, key, value, d.width, d.height);
+      const b = layersBox(ls, d.width, d.height);
+      if (!b || (key !== 'x' && key !== 'y')) return;
+      const [cx, cy] = boxCentre(b);
+      for (const l of ls) translateLayer(l, key === 'x' ? value - cx : 0, key === 'y' ? value - cy : 0, d.width, d.height);
+    });
+  }
+
+  /** Opacity of every selected layer: live while dragging, one undo step per drag. */
+  private applyOpacity(done: boolean): void {
+    const v = Number(this.place.opacity.value) / 100;
+    this.place.opacityVal.textContent = `${Math.round(v * 100)}%`;
+    const doc = this.host.doc();
+    if (!doc || !this.tools.editable(doc).length) return;
+    if (done) return this.host.endLive(true);
+    this.host.live((d) => {
+      for (const l of this.tools.editable(d)) l.opacity = v;
+    });
+  }
+
+  /** The placement fields from the selection (fields being typed in are left alone). */
+  private renderPlacement(doc: SkinDoc): void {
+    const ls = this.tools.editable(doc);
+    const p = this.place;
+    p.box.classList.toggle('on', ls.length > 0);
+    if (!ls.length) return;
+    const one = ls.length === 1 ? ls[0]! : undefined;
+    let at = one && placement(one, doc.width, doc.height);
+    if (!one) {
+      const b = layersBox(ls, doc.width, doc.height);
+      if (b) at = { x: boxCentre(b)[0], y: boxCentre(b)[1], w: b[2] - b[0], h: b[3] - b[1], rot: 0 };
+    }
+    const isBox = one?.type === 'shape' && !!one.box;
+    p.label.textContent = one ? `Placement: ${one.name}` : `Placement (${ls.length} layers)`;
+    const r = (v: number) => String(Math.round(v * 10) / 10);
+    const set = (el: HTMLInputElement, v: number | undefined, enabled: boolean) => {
+      el.disabled = !enabled || v === undefined;
+      if (document.activeElement !== el) el.value = v === undefined ? '' : r(v);
+    };
+    set(p.x, at?.x, true);
+    set(p.y, at?.y, true);
+    // several layers: position only; a group or polygon scales its bounds; rotation in numbers for boxes only
+    set(p.w, at?.w, !!one);
+    set(p.h, at?.h, !!one);
+    set(p.rot, isBox ? at?.rot : undefined, isBox);
+    const op = Math.round(ls[0]!.opacity * 100);
+    if (document.activeElement !== p.opacity) p.opacity.value = String(op);
+    p.opacityVal.textContent = `${op}%`;
+  }
+
   /** Raise (+1) or lower (-1) each selected layer within its own list. */
   private restack(dir: 1 | -1): void {
     const doc = this.host.doc();
@@ -84,6 +161,7 @@ export class SkinPanel {
   render(): void {
     const doc = this.host.doc();
     this.list.replaceChildren();
+    this.place.box.classList.toggle('on', false);
     if (!doc) return;
     const rows: HTMLElement[] = [];
     const addRows = (layers: SkinLayer[], depth: number) => {
@@ -101,6 +179,7 @@ export class SkinPanel {
       rows.push(empty);
     }
     this.list.replaceChildren(...rows);
+    this.renderPlacement(doc);
     // the fill shows the first selected shape, else the defaults for new shapes
     const first = this.filled(doc).find((l) => l.type === 'shape');
     const m = first?.type === 'shape' ? first.material : this.defaults;

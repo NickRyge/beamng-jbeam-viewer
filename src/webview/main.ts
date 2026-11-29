@@ -2069,6 +2069,11 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
     const r = flatCanvas.getBoundingClientRect();
     return [r.left + m.ox + u * m.aspect * m.k, r.top + m.oy + v * m.k];
   },
+  /** The selection's handles in page coordinates (skin editor, select tool). */
+  skinHandles: () => {
+    const r = flatCanvas.getBoundingClientRect();
+    return (skinTools?.handles() ?? []).map((h) => ({ ...h, at: [r.left + h.at[0], r.top + h.at[1]] }));
+  },
   /** RGBA the flat view shows at a UV (what reached the GPU). */
   skinFlatPixel: (u: number, v: number): number[] => {
     flushSkinRender();

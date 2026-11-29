@@ -58,6 +58,8 @@ src/
   skin/project.ts           Skin project document (pure, shared with the webview): SkinDoc with layers (shapes, groups),
                             blank skin, parse/validate, serialize, layer tree helpers (walk/find/ids/effective flags),
                             export file names (<name>.png, _metallic, _roughness)
+  skin/transform.ts         Skin geometry in document pixels (pure): resize a box by a handle, rotate/scale layers about a
+                            pivot, polygon point move/insert/remove, placement (centre/size/rotation) get/set
   skin/files.ts             Skin project files on disk (no vscode): save/open the .skin.json, write an export into
                             <project dir>/<name>/ after checking PNG sizes and the "never over a used texture" guard
   protocol/
@@ -78,8 +80,10 @@ src/
     skinView.ts             Skin editor flat view: own WebGL context, pan/zoom, channel view, layout/mask/reference guides,
                             screenMap (UV -> canvas pixels)
     skinTools.ts            Skin editor tools on the flat view: select/move, rect/ellipse/polygon/line, picking (Path2D),
-                            selection edits (nudge/delete/duplicate), overlay (outlines, polygon guide); edits via ToolHost
-    skinPanel.ts            Skin editor layers list (visibility, lock, rename, restack) + fill of the selection
+                            handles (resize/rotate/point/scale), selection edits (nudge/delete/duplicate), overlay
+                            (outlines, handles, polygon guide); edits via ToolHost
+    skinPanel.ts            Skin editor layers list (visibility, lock, rename, restack), placement of the selection
+                            (X/Y/W/H/rotation in export pixels, opacity) + fill of the selection
     locate.ts               Skin editor "where is this?" markers (blinking ring sprites, on top) for the car and the flat
                             view; the lookups are MeshLayer.skinUvAt (car hit -> skin UV) and skinPointsAt (UV -> car spots)
     textures.ts             Host texture message -> three.js texture (shared by the car view and the flat view)

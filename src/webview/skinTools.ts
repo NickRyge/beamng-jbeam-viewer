@@ -1,6 +1,7 @@
-// Skin editor tools on the flat view (docs/texture-editor-spec.md section 3): select/move, rectangle, ellipse,
-// polygon and line; the selection; and the overlay (selection outlines, drawing guides). Edits go through the
-// host (main.ts), which keeps the undo history and redraws the skin. Pan/zoom/locate stay in skinView.
+// Skin editor tools on the flat view (docs/texture-editor-spec.md section 3): select/move with resize, rotate,
+// scale and point handles; rectangle, ellipse, polygon and line; the selection; and the overlay (selection
+// outlines, handles, drawing guides). Edits go through the host (main.ts), which keeps the undo history and
+// redraws the skin. Pan/zoom/locate stay in skinView. Geometry lives in ../skin/transform.
 import {
   effectiveFlags,
   findLayer,
@@ -13,6 +14,21 @@ import {
   type SkinShape,
   type UV,
 } from '../skin/project';
+import {
+  insertPoint,
+  layerBox,
+  layersBox,
+  pointNear,
+  removePoint,
+  resizeBox,
+  rotateLayer,
+  rotatePx,
+  scaleLayer,
+  segmentNear,
+  setPoint,
+  type Px,
+  type PxBox,
+} from '../skin/transform';
 import { shapePath } from './skinEdit';
 import type { SkinView } from './skinView';
 
@@ -38,6 +54,33 @@ export interface ToolHost {
 const NEAR = 7;
 /** A drag shorter than this (screen pixels) is a click. */
 const CLICK = 3;
+/** Rotate handle: screen pixels above the top edge. */
+const ROT_GAP = 26;
+/** Shift while rotating snaps to this step. */
+const ROT_SNAP = Math.PI / 12;
+
+/**
+ * A handle on the selection, in canvas pixels (CSS) of the flat view. One box shape: 8 resize handles in its
+ * own frame (hx, hy = -1/0/1). One polygon/line: a handle per point. Anything else (several layers, a group):
+ * 4 corner handles that scale the bounds uniformly. Always a rotate handle above the top edge.
+ */
+export type Handle =
+  | { kind: 'resize'; hx: number; hy: number; at: Px; dir: Px }
+  | { kind: 'point'; index: number; at: Px }
+  | { kind: 'scale'; corner: number; at: Px; dir: Px }
+  | { kind: 'rotate'; at: Px; from: Px };
+
+/** What the handles act on. */
+type Target = { kind: 'box'; shape: SkinShape } | { kind: 'points'; shape: SkinShape } | { kind: 'bounds'; layers: SkinLayer[]; box: PxBox };
+
+/** Resize cursor for a handle direction on screen. */
+function resizeCursor([dx, dy]: Px): string {
+  const a = (((Math.atan2(dy, dx) * 180) / Math.PI) % 180 + 180) % 180;
+  if (a < 22.5 || a >= 157.5) return 'ew-resize';
+  if (a < 67.5) return 'nwse-resize';
+  if (a < 112.5) return 'ns-resize';
+  return 'nesw-resize';
+}
 
 let probe: CanvasRenderingContext2D | undefined;
 function probeCtx(): CanvasRenderingContext2D {
@@ -69,6 +112,7 @@ export class SkinTools {
   private drag:
     | { kind: 'move'; start: UV; orig: Map<string, string>; moved: boolean; x: number; y: number }
     | { kind: 'draw'; start: UV; id?: string; x: number; y: number; shift: boolean }
+    | { kind: 'handle'; handle: Handle; orig: Map<string, string>; pivot: Px; a0: number; base: number; c0: Px; moved: boolean; x: number; y: number }
     | undefined;
 
   constructor(
@@ -84,7 +128,7 @@ export class SkinTools {
       if (this.tool === 'polygon' && this.poly) {
         e.preventDefault();
         this.closePolygon();
-      }
+      } else if (this.tool === 'select') this.editPointAt(e);
     });
   }
 
@@ -150,6 +194,11 @@ export class SkinTools {
     if (!doc) return;
     this.canvas.setPointerCapture(e.pointerId);
     if (this.tool === 'select') {
+      const handle = this.handleAt(e); // Shift on a handle: keep proportions / snap, not add to the selection
+      if (handle) {
+        this.startHandle(doc, handle, uv, e);
+        return;
+      }
       const hit = this.pick(uv);
       if (!hit) {
         if (!e.shiftKey) this.select([]);
@@ -178,9 +227,18 @@ export class SkinTools {
   private move(e: PointerEvent): void {
     this.hover = this.uvOf(e);
     const d = this.drag;
-    if (!d) return;
+    if (!d) {
+      if (this.tool === 'select') this.canvas.style.cursor = this.cursorFor(this.handleAt(e));
+      return;
+    }
     const uv = this.hover;
     const far = Math.hypot(e.clientX - d.x, e.clientY - d.y) > CLICK;
+    if (d.kind === 'handle') {
+      if (!d.moved && !far) return;
+      d.moved = true;
+      this.dragHandle(d, uv, e.shiftKey);
+      return;
+    }
     if (d.kind === 'move') {
       if (!d.moved && !far) return;
       d.moved = true;
@@ -215,7 +273,7 @@ export class SkinTools {
     const d = this.drag;
     this.drag = undefined;
     if (!d) return;
-    if (d.kind === 'move') {
+    if (d.kind === 'move' || d.kind === 'handle') {
       if (d.moved) this.host.endLive(true);
       return;
     }
@@ -254,6 +312,169 @@ export class SkinTools {
       kind,
       box: { x: a[0] + du / 2, y: a[1] + dv / 2, w: Math.abs(du), h: Math.abs(dv) },
     };
+  }
+
+  // ------------------------------------------------------------------ handles
+
+  /** What the handles act on: one box shape, one polygon/line, or the bounds of the rest. */
+  private target(doc: SkinDoc): Target | undefined {
+    const ls = this.editable(doc);
+    const one = ls.length === 1 ? ls[0] : undefined;
+    if (one?.type === 'shape') return one.box ? { kind: 'box', shape: one } : { kind: 'points', shape: one };
+    const box = layersBox(ls, doc.width, doc.height);
+    return box ? { kind: 'bounds', layers: ls, box } : undefined;
+  }
+
+  /** Document pixels -> flat-view canvas pixels. */
+  private screenOf(doc: SkinDoc): (p: Px) => Px {
+    const { ox, oy, k, aspect } = this.view.screenMap();
+    return (p) => [ox + (p[0] / doc.width) * aspect * k, oy + (p[1] / doc.height) * k];
+  }
+
+  /** The selection's handles (canvas pixels), or none (other tools, while drawing a polygon). */
+  handles(): Handle[] {
+    const doc = this.host.doc();
+    if (!doc || this.tool !== 'select' || this.poly) return [];
+    const t = this.target(doc);
+    if (!t) return [];
+    const W = doc.width;
+    const H = doc.height;
+    const scr = this.screenOf(doc);
+    const out: Handle[] = [];
+    let top: Px;
+    let up: Px;
+    if (t.kind === 'box') {
+      const s = t.shape;
+      const b = s.box!;
+      const c: Px = [b.x * W, b.y * H];
+      const hw = (b.w * W) / 2;
+      const hh = (b.h * H) / 2;
+      for (const hy of [-1, 0, 1]) {
+        for (const hx of [-1, 0, 1]) {
+          if (!hx && !hy) continue;
+          out.push({ kind: 'resize', hx, hy, at: scr(rotatePx([c[0] + hx * hw, c[1] + hy * hh], s.rotation, c)), dir: rotatePx([hx, hy], s.rotation, [0, 0]) });
+        }
+      }
+      top = scr(rotatePx([c[0], c[1] - hh], s.rotation, c));
+      up = [Math.sin(s.rotation), -Math.cos(s.rotation)];
+    } else {
+      const box = t.kind === 'points' ? layerBox(t.shape, W, H)! : t.box;
+      if (t.kind === 'points') (t.shape.points ?? []).forEach(([u, v], index) => out.push({ kind: 'point', index, at: scr([u * W, v * H]) }));
+      else {
+        const corners: Px[] = [[box[0], box[1]], [box[2], box[1]], [box[2], box[3]], [box[0], box[3]]];
+        const dirs: Px[] = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+        corners.forEach((p, corner) => out.push({ kind: 'scale', corner, at: scr(p), dir: dirs[corner]! }));
+      }
+      top = scr([(box[0] + box[2]) / 2, box[1]]);
+      up = [0, -1];
+    }
+    out.push({ kind: 'rotate', from: top, at: [top[0] + up[0] * ROT_GAP, top[1] + up[1] * ROT_GAP] });
+    return out;
+  }
+
+  /** The handle under the pointer (points and resize first, then rotate). */
+  private handleAt(e: MouseEvent): Handle | undefined {
+    const r = this.canvas.getBoundingClientRect();
+    const x = e.clientX - r.left;
+    const y = e.clientY - r.top;
+    let best: Handle | undefined;
+    let bd = NEAR;
+    for (const h of this.handles()) {
+      const d = Math.hypot(h.at[0] - x, h.at[1] - y);
+      if (d < bd || (d === bd && !best)) {
+        bd = d;
+        best = h;
+      }
+    }
+    return best;
+  }
+
+  private cursorFor(h: Handle | undefined): string {
+    if (!h) return 'default';
+    if (h.kind === 'rotate') return 'grab';
+    if (h.kind === 'point') return 'move';
+    return resizeCursor(h.dir);
+  }
+
+  private startHandle(doc: SkinDoc, handle: Handle, uv: UV, e: PointerEvent): void {
+    const t = this.target(doc)!;
+    const W = doc.width;
+    const H = doc.height;
+    const orig = new Map<string, string>();
+    for (const l of t.kind === 'bounds' ? t.layers : [t.shape]) orig.set(l.id, JSON.stringify(l));
+    const box = t.kind === 'bounds' ? t.box : layerBox(t.shape, W, H)!;
+    // rotate about the shape's centre (a box) or the bounds' centre; scale about the opposite corner
+    let pivot: Px = t.kind === 'box' ? [t.shape.box!.x * W, t.shape.box!.y * H] : [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2];
+    let c0: Px = pivot;
+    if (handle.kind === 'scale') {
+      const corners: Px[] = [[box[0], box[1]], [box[2], box[1]], [box[2], box[3]], [box[0], box[3]]];
+      c0 = corners[handle.corner]!;
+      pivot = corners[(handle.corner + 2) % 4]!;
+    }
+    const p: Px = [uv[0] * W, uv[1] * H];
+    this.drag = {
+      kind: 'handle',
+      handle,
+      orig,
+      pivot,
+      a0: Math.atan2(p[1] - pivot[1], p[0] - pivot[0]),
+      base: t.kind === 'box' ? t.shape.rotation : 0,
+      c0,
+      moved: false,
+      x: e.clientX,
+      y: e.clientY,
+    };
+  }
+
+  private dragHandle(d: Extract<NonNullable<SkinTools['drag']>, { kind: 'handle' }>, uv: UV, shift: boolean): void {
+    this.host.live((doc) => {
+      const W = doc.width;
+      const H = doc.height;
+      const p: Px = [uv[0] * W, uv[1] * H];
+      const h = d.handle;
+      for (const [id, json] of d.orig) {
+        const f = findLayer(doc, id);
+        if (!f) continue;
+        const l = JSON.parse(json) as SkinLayer;
+        if (h.kind === 'resize' && l.type === 'shape') resizeBox(l, h.hx, h.hy, p, shift, W, H);
+        else if (h.kind === 'point' && l.type === 'shape') setPoint(l, h.index, p, W, H);
+        else if (h.kind === 'rotate') {
+          let a = Math.atan2(p[1] - d.pivot[1], p[0] - d.pivot[0]) - d.a0;
+          // Shift: the resulting angle in 15° steps
+          if (shift) a = Math.round((d.base + a) / ROT_SNAP) * ROT_SNAP - d.base;
+          rotateLayer(l, a, d.pivot, W, H);
+        } else if (h.kind === 'scale') {
+          const v: Px = [d.c0[0] - d.pivot[0], d.c0[1] - d.pivot[1]];
+          const len2 = v[0] * v[0] + v[1] * v[1];
+          const s = len2 > 0 ? Math.max(0.01, ((p[0] - d.pivot[0]) * v[0] + (p[1] - d.pivot[1]) * v[1]) / len2) : 1;
+          scaleLayer(l, s, s, d.pivot, W, H);
+        }
+        f.list[f.index] = l;
+      }
+    });
+  }
+
+  /** Double-click with one polygon/line selected: on a point removes it, on an edge adds one there. */
+  private editPointAt(e: MouseEvent): void {
+    const doc = this.host.doc();
+    const t = doc && this.target(doc);
+    if (!doc || t?.kind !== 'points') return;
+    const W = doc.width;
+    const H = doc.height;
+    const uv = this.uvOf(e);
+    const p: Px = [uv[0] * W, uv[1] * H];
+    const tol = (NEAR * H) / this.view.screenMap().k;
+    const id = t.shape.id;
+    const at = pointNear(t.shape, p, tol, W, H);
+    const seg = at === undefined ? segmentNear(t.shape, p, tol, W, H) : undefined;
+    if (at === undefined && !seg) return;
+    e.preventDefault();
+    this.host.edit((d) => {
+      const f = findLayer(d, id);
+      if (f?.layer.type !== 'shape') return;
+      if (at !== undefined) removePoint(f.layer, at);
+      else insertPoint(f.layer, seg!.index, seg!.at, W, H);
+    });
   }
 
   // ------------------------------------------------------------------ polygon
@@ -407,13 +628,52 @@ export class SkinTools {
       if (!f) continue;
       for (const { layer } of walkLayers([f.layer])) if (layer.type === 'shape') outline(shapePath(layer, W, H));
     }
+    this.drawHandles(ctx, dpr);
     if (this.poly) {
+      ctx.setTransform(dpr, 0, 0, dpr, dpr * ox, dpr * oy);
       const p = new Path2D();
       this.poly.forEach(([u, v], i) => (i ? p.lineTo(u * W, v * H) : p.moveTo(u * W, v * H)));
       if (this.hover) p.lineTo(this.hover[0] * W, this.hover[1] * H);
       outline(p);
       ctx.fillStyle = '#3ea6ff';
       for (const [u, v] of this.poly) ctx.fillRect(u * W - 3, v * H - 3, 6, 6);
+    }
+  }
+
+  private drawHandles(ctx: CanvasRenderingContext2D, dpr: number): void {
+    const hs = this.handles();
+    if (!hs.length) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const scale = hs.filter((h) => h.kind === 'scale');
+    if (scale.length === 4) {
+      // the bounds the corner handles scale
+      ctx.setLineDash([4, 3]);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = '#3ea6ff';
+      ctx.beginPath();
+      scale.forEach((h, i) => (i ? ctx.lineTo(...h.at) : ctx.moveTo(...h.at)));
+      ctx.closePath();
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    for (const h of hs) {
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = '#3ea6ff';
+      ctx.fillStyle = '#fff';
+      if (h.kind === 'rotate') {
+        ctx.beginPath();
+        ctx.moveTo(...h.from);
+        ctx.lineTo(...h.at);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(h.at[0], h.at[1], 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        continue;
+      }
+      const r = h.kind === 'point' ? 3.5 : 4;
+      ctx.fillRect(h.at[0] - r, h.at[1] - r, r * 2, r * 2);
+      ctx.strokeRect(h.at[0] - r, h.at[1] - r, r * 2, r * 2);
     }
   }
 }
