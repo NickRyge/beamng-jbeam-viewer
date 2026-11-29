@@ -180,7 +180,7 @@ _Last updated: 2026-11-28_
 ## Skin editor performance (2026-11-29, user report "quite laggy")
 - Measured inside VS Code with a probe (`npm run test:vscode`, see getting-started.md): dragging a shape took **66.6 ms per frame** (15 fps); all JavaScript together was ~3 ms. The time went into uploading the three 2048×1024 skin canvases into both WebGL contexts every frame (GPU-backed 2D canvases are read back before upload).
 - Fixes: CPU-backed canvases (`willReadFrequently`); the rasterizer redraws only the **changed rectangle** (old and new bounds of changed layers) and uploads just that (`texSubImage2D`) into both views; redraws at most once per frame.
-- Now: small shape **4.2 ms** (idle speed), large shape 12.5 ms, background slider 45.8 ms (it repaints everything; next step: composite the background colour in the shaders so it needs no upload).
+- Now: small shape **4.2 ms** (idle speed), large shape 12.5 ms, background slider 45.8 ms, then fixed: the background is now a shader uniform in both views (the canvases hold only the layers, premultiplied), so it uploads nothing (fixture test checks the upload count).
 - Found on the way: a canvas that changes size (opening a project with another aspect) kept the old image on the GPU; the textures are now recreated.
 
 ## Skin editor: locate (2026-11-29, user request)

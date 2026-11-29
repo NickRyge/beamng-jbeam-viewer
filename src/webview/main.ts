@@ -2027,6 +2027,7 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
       tool: skinTools?.tool,
       perf: { ...perf },
       upload: skinRaster.lastUpload,
+      uploads: { ...skinRaster.uploads },
       selection: skinTools?.selection ?? [],
       undo: skinUndo.length,
       redo: skinRedo.length,

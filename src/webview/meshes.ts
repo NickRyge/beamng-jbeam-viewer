@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { makeTexture, textureCaps } from './textures';
+import type { SkinTextures } from './skinEdit';
 import type {
   FlexbodyMsg,
   LayerKind,
@@ -132,6 +133,28 @@ vec3 acesFilm(vec3 x) {
 
 vec2 uvSet(float s) { return s > 0.5 ? vUvB : vUv; }
 
+// skin editor: the stage-1 maps are the editor's layers (premultiplied, raw sRGB) over a background uniform
+uniform float skinEdit;
+uniform vec3 skinBg;
+uniform vec2 skinBgMR;
+vec4 stage2Color() {
+  if (skinEdit > 0.5) {
+    vec4 t = texture2D(map2, uvSet(map2UV));
+    return vec4(sRGBTransferEOTF(vec4(skinBg * (1.0 - t.a) + t.rgb, 1.0)).rgb, 1.0);
+  }
+  vec4 b2 = color2;
+  if (hasMap2 > 0.5) b2 *= texture2D(map2, uvSet(map2UV));
+  return b2;
+}
+float stage2Rough() {
+  if (skinEdit > 0.5) { vec4 t = texture2D(roughnessMap2, uvSet(roughnessMap2UV)); return skinBgMR.y * (1.0 - t.a) + t.r; }
+  return roughness2Factor * (hasRoughnessMap2 > 0.5 ? texture2D(roughnessMap2, uvSet(roughnessMap2UV)).r : 1.0);
+}
+float stage2Metal() {
+  if (skinEdit > 0.5) { vec4 t = texture2D(metallicMap2, uvSet(metallicMap2UV)); return skinBgMR.x * (1.0 - t.a) + t.r; }
+  return metallic2Factor * (hasMetallicMap2 > 0.5 ? texture2D(metallicMap2, uvSet(metallicMap2UV)).r : 1.0);
+}
+
 // diagonal hatch = "no map for this layer, showing the factor"
 vec3 noMap(vec3 c) {
   float h = step(0.5, fract((gl_FragCoord.x + gl_FragCoord.y) / 10.0));
@@ -163,8 +186,7 @@ void shade() {
   float a2 = 0.0;
   vec3 base2 = vec3(0.0);
   if (hasLayer2 > 0.5) {
-    vec4 b2 = color2;
-    if (hasMap2 > 0.5) b2 *= texture2D(map2, uvSet(map2UV));
+    vec4 b2 = stage2Color();
     a2 = b2.a;
     if (hasOpacityMap2 > 0.5) a2 *= texture2D(opacityMap2, uvSet(opacityMap2UV)).r;
     base2 = b2.rgb;
@@ -174,10 +196,10 @@ void shade() {
   if (layer > 8.5) {
     // lit preview: image-based PBR (diffuse + specular from the environment), clear coat on top, ACES
     float r1 = roughnessFactor * (hasRoughnessMap > 0.5 ? texture2D(roughnessMap, uvSet(roughnessMapUV)).r : 1.0);
-    float r2 = roughness2Factor * (hasRoughnessMap2 > 0.5 ? texture2D(roughnessMap2, uvSet(roughnessMap2UV)).r : 1.0);
+    float r2 = stage2Rough();
     float rough = clamp(mix(r1, r2, a2), 0.03, 1.0);
     float m1 = metallicFactor * (hasMetallicMap > 0.5 ? texture2D(metallicMap, uvSet(metallicMapUV)).r : 1.0);
-    float m2 = metallic2Factor * (hasMetallicMap2 > 0.5 ? texture2D(metallicMap2, uvSet(metallicMap2UV)).r : 1.0);
+    float m2 = stage2Metal();
     float metal = clamp(mix(m1, m2, a2), 0.0, 1.0);
     float ao = hasAoMap > 0.5 ? texture2D(aoMap, uvSet(aoMapUV)).r : 1.0;
     vec3 N = normalize(vWorldNormal);
@@ -233,7 +255,7 @@ void shade() {
   }
   if (layer < 3.5) {
     float v = roughnessFactor * (hasRoughnessMap > 0.5 ? texture2D(roughnessMap, uvSet(roughnessMapUV)).r : 1.0);
-    float v2 = roughness2Factor * (hasRoughnessMap2 > 0.5 ? texture2D(roughnessMap2, uvSet(roughnessMap2UV)).r : 1.0);
+    float v2 = stage2Rough();
     v = mix(v, v2, a2);
     bool any = hasRoughnessMap > 0.5 || hasRoughnessMap2 > 0.5;
     gl_FragColor = vec4((any ? vec3(v) : noMap(vec3(v))) * shape, 1.0);
@@ -241,7 +263,7 @@ void shade() {
   }
   if (layer < 4.5) {
     float v = metallicFactor * (hasMetallicMap > 0.5 ? texture2D(metallicMap, uvSet(metallicMapUV)).r : 1.0);
-    float v2 = metallic2Factor * (hasMetallicMap2 > 0.5 ? texture2D(metallicMap2, uvSet(metallicMap2UV)).r : 1.0);
+    float v2 = stage2Metal();
     v = mix(v, v2, a2);
     bool any = hasMetallicMap > 0.5 || hasMetallicMap2 > 0.5;
     gl_FragColor = vec4((any ? vec3(v) : noMap(vec3(v))) * shape, 1.0);
@@ -353,7 +375,7 @@ export class MeshLayer {
   private readonly fadeVariants = new Map<THREE.Material, THREE.ShaderMaterial>();
   private readonly cursorOverlays: THREE.Object3D[] = [];
   /** Skin editor: live canvases replacing the skin stage of every skin material (undefined = the files) */
-  private skinOverride: { color: THREE.Texture; metallic: THREE.Texture; roughness: THREE.Texture } | undefined;
+  private skinOverride: SkinTextures | undefined;
   /** Per slot, the skin material to use in the skin editor when the config has no skin (from the host). */
   private skinTemplates: Record<string, MaterialMsg> = {};
   /** Lit preview environment: a studio room, pre-blurred per roughness (PMREM) */
@@ -648,7 +670,7 @@ export class MeshLayer {
    * Skin editor: draw the skin stage of every skin material from the given live textures (all on UV set 2,
    * absolute values, factors 1), or put the material's own maps back (undefined).
    */
-  setSkinOverride(o: { color: THREE.Texture; metallic: THREE.Texture; roughness: THREE.Texture } | undefined): void {
+  setSkinOverride(o: SkinTextures | undefined): void {
     this.skinOverride = o;
     for (const m of this.materials.values()) this.applySkin(m);
     // slots with a skin template switch to it (and back)
@@ -688,8 +710,13 @@ export class MeshLayer {
       Object.assign(u.roughnessMap2!, { value: o.roughness });
       for (const k of ['hasMap2', 'hasMetallicMap2', 'hasRoughnessMap2', 'map2UV', 'metallicMap2UV', 'roughnessMap2UV', 'metallic2Factor', 'roughness2Factor']) u[k]!.value = 1;
       (u.color2!.value as THREE.Vector4).set(1, 1, 1, 1);
+      // shared vectors: a background change reaches every material without touching them
+      u.skinEdit!.value = 1;
+      u.skinBg!.value = o.bg;
+      u.skinBgMR!.value = o.bgMR;
     } else if (saved) {
       for (const k of keys) u[k]!.value = saved[k];
+      u.skinEdit!.value = 0;
       (u.color2!.value as THREE.Vector4).copy(saved.color2 as THREE.Vector4);
       delete m.userData.skinSaved;
     }
@@ -852,6 +879,9 @@ export class MeshLayer {
     uniforms.color2 = { value: new THREE.Vector4(c2[0], c2[1], c2[2], c2[3]) };
     uniforms.roughness2Factor = { value: l2?.roughnessFactor ?? 1 };
     uniforms.metallic2Factor = { value: l2?.metallicFactor ?? 0 };
+    uniforms.skinEdit = { value: 0 };
+    uniforms.skinBg = { value: new THREE.Vector3(1, 1, 1) };
+    uniforms.skinBgMR = { value: new THREE.Vector2(0, 0) };
     for (const [kind, t] of Object.entries(LAYER2_TEX) as Array<[LayerKind, { uniform: string }]>) {
       uniforms[t.uniform] = { value: null };
       uniforms[hasName(t.uniform)] = { value: 0 };

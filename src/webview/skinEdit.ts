@@ -71,12 +71,26 @@ function styleFor(m: { color: string; metallic: number; roughness: number }, map
   return data === 'red' ? `rgb(${x},0,0)` : `rgb(${x},${x},${x})`;
 }
 
+/** The skin editor's live maps as the views use them: layers only (premultiplied), the background in uniforms. */
+export interface SkinTextures {
+  color: THREE.Texture;
+  metallic: THREE.Texture;
+  roughness: THREE.Texture;
+  /** Background colour, sRGB 0..1 (the shaders blend it under the layers, in sRGB like the 2D canvas does). */
+  bg: THREE.Vector3;
+  /** Background metallic (x) and roughness (y). */
+  bgMR: THREE.Vector2;
+}
+
 export class SkinRaster {
   readonly color = document.createElement('canvas');
   readonly metallic = document.createElement('canvas');
   readonly roughness = document.createElement('canvas');
-  /** Live textures (shared by the car's and the flat view's renderers; each uploads on change). */
-  readonly textures: { color: THREE.CanvasTexture; metallic: THREE.CanvasTexture; roughness: THREE.CanvasTexture };
+  /**
+   * Live textures (shared by the car's and the flat view's renderers; each uploads on change). The canvases hold
+   * the layers over transparency; the background is a uniform, so changing it uploads nothing.
+   */
+  readonly textures: SkinTextures;
 
   /** What the canvases show: background + size, and per top-level layer its JSON, position and bounds. */
   private shown: { key: string; layers: Map<string, { json: string; index: number; bounds?: PixelRect }> } | undefined;
@@ -86,17 +100,28 @@ export class SkinRaster {
   private readonly sources: Record<SkinMap, THREE.Texture>;
   /** Pixels uploaded by the last partial upload (for tests). */
   lastUpload: { kind: 'none' | 'partial' | 'full'; rect?: PixelRect } = { kind: 'none' };
+  /** How many uploads of each kind so far (for tests: a background change must not upload). */
+  readonly uploads = { full: 0, partial: 0 };
 
   constructor(private readonly workWidth = 2048) {
-    const tex = (c: HTMLCanvasElement, srgb: boolean) => {
+    const tex = (c: HTMLCanvasElement) => {
       const t = new THREE.CanvasTexture(c);
       t.flipY = false; // canvas row 0 = v 0, like the skin PNGs
-      t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+      // raw sRGB values, premultiplied: the shaders blend the background like the canvas (and the export) does,
+      // and filtering at shape edges does not pull in the black of transparent pixels
+      t.colorSpace = THREE.NoColorSpace;
+      t.premultiplyAlpha = true;
       t.wrapS = t.wrapT = THREE.RepeatWrapping;
       t.anisotropy = 4;
       return t;
     };
-    this.textures = { color: tex(this.color, true), metallic: tex(this.metallic, false), roughness: tex(this.roughness, false) };
+    this.textures = {
+      color: tex(this.color),
+      metallic: tex(this.metallic),
+      roughness: tex(this.roughness),
+      bg: new THREE.Vector3(1, 1, 1),
+      bgMR: new THREE.Vector2(0, 0),
+    };
     // CPU-backed canvases: uploading a GPU-backed 2D canvas to WebGL reads it back first (measured: ~60 ms per frame)
     for (const c of [this.color, this.metallic, this.roughness]) c.getContext('2d', { willReadFrequently: true });
     const src = (c: HTMLCanvasElement) => {
@@ -109,10 +134,11 @@ export class SkinRaster {
 
   /**
    * Redraw the working canvases from the document: only the area that changed since the last render (the old
-   * and new bounds of changed, added, removed or restacked layers), or everything when the background or the
-   * size changed. Then upload() sends that area to each renderer.
+   * and new bounds of changed, added, removed or restacked layers), or everything when the size changed. Then
+   * upload() sends that area to each renderer. The background only sets uniforms.
    */
   render(doc: SkinDoc): void {
+    this.setBackground(doc.background);
     const w = this.workWidth;
     const h = Math.max(1, Math.round((w * doc.height) / doc.width));
     let full = false;
@@ -122,10 +148,10 @@ export class SkinRaster {
         c.height = h;
       }
       // GPU storage is allocated once per size: a resized canvas needs fresh textures in every renderer
-      for (const t of Object.values(this.textures)) t.dispose();
+      for (const t of this.maps()) t.dispose();
       full = true;
     }
-    const key = `${w}x${h}|${JSON.stringify(doc.background)}`;
+    const key = `${w}x${h}`;
     const layers = new Map<string, { json: string; index: number; bounds?: PixelRect }>();
     doc.layers.forEach((l, index) => layers.set(l.id, { json: JSON.stringify(l), index, bounds: layerBounds(l, w, h) }));
     let rect: PixelRect | undefined;
@@ -152,7 +178,7 @@ export class SkinRaster {
         ctx.rect(clip[0], clip[1], clip[2] - clip[0], clip[3] - clip[1]);
         ctx.clip();
       }
-      this.drawMap(doc, map, ctx, w, h, 'grey');
+      this.drawMap(doc, map, ctx, w, h, 'grey', false);
       ctx.restore();
     }
     this.dirty = full ? 'full' : unionRect(this.dirty === 'full' ? undefined : this.dirty, clip);
@@ -168,26 +194,42 @@ export class SkinRaster {
     this.dirty = undefined;
     if (!d) return;
     if (d === 'full') {
-      for (const t of Object.values(this.textures)) t.needsUpdate = true;
+      for (const t of this.maps()) t.needsUpdate = true;
       this.lastUpload = { kind: 'full' };
+      this.uploads.full++;
       return;
     }
     const region = new THREE.Box2(new THREE.Vector2(d[0], d[1]), new THREE.Vector2(d[2], d[3]));
     const at = new THREE.Vector2(d[0], d[1]);
     for (const r of renderers) for (const map of SKIN_MAPS) r.copyTextureToTexture(this.sources[map], this.textures[map], region, at);
     this.lastUpload = { kind: 'partial', rect: d };
+    this.uploads.partial++;
   }
 
 
+  private maps(): THREE.Texture[] {
+    return [this.textures.color, this.textures.metallic, this.textures.roughness];
+  }
+
+  /** The background into the shaders' uniforms. */
+  private setBackground(m: SkinDoc['background']): void {
+    const c = new THREE.Color(m.color); // parses as sRGB into linear working space
+    this.textures.bg.set(...(c.convertLinearToSRGB().toArray() as [number, number, number]));
+    this.textures.bgMR.set(Math.min(1, Math.max(0, m.metallic)), Math.min(1, Math.max(0, m.roughness)));
+  }
+
   /**
    * Draw one map of a document at any size (the working canvases, or an export). Data maps carry the value
-   * in red only, or in R, G and B (`grey`); the shaders read .r either way.
+   * in red only, or in R, G and B (`grey`); the shaders read .r either way. Without `background` the layers
+   * are drawn over transparency (the working canvases: the views blend the background in).
    */
-  drawMap(doc: SkinDoc, map: SkinMap, ctx: CanvasRenderingContext2D, w: number, h: number, data: DataMode): void {
+  drawMap(doc: SkinDoc, map: SkinMap, ctx: CanvasRenderingContext2D, w: number, h: number, data: DataMode, background = true): void {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
-    ctx.fillStyle = styleFor(doc.background, map, data);
-    ctx.fillRect(0, 0, w, h);
+    if (background) {
+      ctx.fillStyle = styleFor(doc.background, map, data);
+      ctx.fillRect(0, 0, w, h);
+    } else ctx.clearRect(0, 0, w, h);
     this.drawLayers(doc.layers, map, ctx, w, h, data);
   }
 
@@ -250,9 +292,18 @@ export class SkinRaster {
     return out;
   }
 
-  /** RGBA of one working-canvas pixel per map (for tests). */
+  /** RGBA of one pixel per map, the background blended in like the views do (for tests). */
   sample(u: number, v: number): { color: number[]; metallic: number[]; roughness: number[] } {
-    const at = (c: HTMLCanvasElement) => Array.from(c.getContext('2d')!.getImageData(Math.floor(u * (c.width - 1)), Math.floor(v * (c.height - 1)), 1, 1).data);
-    return { color: at(this.color), metallic: at(this.metallic), roughness: at(this.roughness) };
+    const at = (c: HTMLCanvasElement, bg: number[]) => {
+      const p = c.getContext('2d')!.getImageData(Math.floor(u * (c.width - 1)), Math.floor(v * (c.height - 1)), 1, 1).data;
+      const a = p[3]! / 255;
+      return [0, 1, 2].map((i) => Math.round(p[i]! * a + bg[i]! * 255 * (1 - a))).concat(255);
+    };
+    const { bg, bgMR } = this.textures;
+    return {
+      color: at(this.color, bg.toArray()),
+      metallic: at(this.metallic, [bgMR.x, bgMR.x, bgMR.x]),
+      roughness: at(this.roughness, [bgMR.y, bgMR.y, bgMR.y]),
+    };
   }
 }

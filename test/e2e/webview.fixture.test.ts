@@ -1365,6 +1365,18 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(close(await flat(0.42, 0.52), [0x20, 0x40, 0x80])).toBe(true);
     expect(close(await flat(0.53, 0.52), white)).toBe(true);
 
+    // a background change uploads nothing: the views blend it under the layers (and the square stays on top)
+    const before = (await skin()) as Skin & { uploads: { full: number; partial: number } };
+    await h.page.locator('#skinColor').evaluate((el: HTMLInputElement) => {
+      el.value = '#c03020';
+      el.dispatchEvent(new Event('input'));
+    });
+    await h.nextFrames(2);
+    const after = (await skin()) as Skin & { uploads: { full: number; partial: number } };
+    expect(after.uploads).toEqual(before.uploads);
+    expect(close(await flat(0.53, 0.52), [0xc0, 0x30, 0x20])).toBe(true);
+    expect(close(await flat(0.42, 0.52), [0x20, 0x40, 0x80])).toBe(true);
+
     for (const id of ['gLayout', 'gMask']) await h.page.click(`#${id}`);
     await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
     expect(h.problems()).toEqual([]);

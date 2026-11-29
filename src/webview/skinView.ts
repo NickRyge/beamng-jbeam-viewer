@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import type { TextureMsg, WebviewToHost } from '../protocol/messages';
 import { LocateMarkers } from './locate';
 import type { SkinPart } from './meshes';
+import type { SkinTextures } from './skinEdit';
 import { makeTexture, textureCaps } from './textures';
 
 const VERT = /* glsl */ `
@@ -23,13 +24,18 @@ uniform sampler2D refTex;
 uniform float channel;
 uniform float hasRef;
 uniform float refOpacity;
+// the layers are premultiplied raw sRGB over transparency; the background is blended in here (like the 2D canvas)
+uniform vec3 skinBg;
+uniform vec2 skinBgMR;
 vec4 skinAt(vec2 t, float shade) {
   if (channel > 0.5) {
     // data maps: the raw value as grey (what the game reads from .r)
-    float v = (channel < 1.5 ? texture2D(metallicTex, t) : texture2D(roughnessTex, t)).r;
+    vec4 d = channel < 1.5 ? texture2D(metallicTex, t) : texture2D(roughnessTex, t);
+    float v = (channel < 1.5 ? skinBgMR.x : skinBgMR.y) * (1.0 - d.a) + d.r;
     return vec4(vec3(v) * mix(0.35, 1.0, shade), 1.0);
   }
-  vec3 col = texture2D(colorTex, t).rgb;
+  vec4 c = texture2D(colorTex, t);
+  vec3 col = sRGBTransferEOTF(vec4(skinBg * (1.0 - c.a) + c.rgb, 1.0)).rgb;
   if (hasRef > 0.5) col = mix(col, texture2D(refTex, t).rgb, refOpacity);
   return linearToOutputTexel(vec4(col * mix(0.3, 1.0, shade), 1.0));
 }`;
@@ -104,7 +110,7 @@ export class SkinView {
   constructor(
     private readonly canvas: HTMLCanvasElement,
     private readonly send: (m: WebviewToHost) => void,
-    sources: { color: THREE.Texture; metallic: THREE.Texture; roughness: THREE.Texture },
+    sources: SkinTextures,
   ) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
     this.renderer.setPixelRatio(window.devicePixelRatio);
@@ -114,6 +120,8 @@ export class SkinView {
       colorTex: { value: sources.color },
       metallicTex: { value: sources.metallic },
       roughnessTex: { value: sources.roughness },
+      skinBg: { value: sources.bg },
+      skinBgMR: { value: sources.bgMR },
       refTex: { value: new THREE.Texture() },
       channel: { value: 0 },
       hasRef: { value: 0 },
