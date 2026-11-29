@@ -19,6 +19,11 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   html, body { margin: 0; height: 100%; overflow: hidden; background: var(--vscode-editor-background, #1e1e1e); color: var(--vscode-editor-foreground, #d4d4d4); font: 12px var(--vscode-font-family, sans-serif); }
   #side { position: absolute; left: 0; top: 0; bottom: 0; width: var(--side); display: flex; flex-direction: column; border-right: 1px solid var(--vscode-panel-border); background: var(--vscode-sideBar-background); }
   #tabs { display: flex; border-bottom: 1px solid var(--vscode-panel-border); }
+  /* buttons look like VS Code's (secondary); the browser default (light grey) read as disabled */
+  button { background: var(--vscode-button-secondaryBackground, #3a3d41); color: var(--vscode-button-secondaryForeground, #ccc); border: 1px solid var(--vscode-button-border, transparent); border-radius: 3px; padding: 2px 8px; font: inherit; cursor: pointer; }
+  button:hover { background: var(--vscode-button-secondaryHoverBackground, #45494e); }
+  button.primary { background: var(--vscode-button-background, #0e639c); color: var(--vscode-button-foreground, #fff); }
+  button.primary:hover { background: var(--vscode-button-hoverBackground, #1177bb); }
   #tabs button { flex: 1; background: none; border: none; color: inherit; padding: 6px; cursor: pointer; opacity: .7; font: inherit; }
   #tabs button.active { opacity: 1; border-bottom: 2px solid var(--vscode-focusBorder); }
   #tabbody { flex: 1; overflow: auto; padding: 4px 0; }
@@ -87,9 +92,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   body.skinning #skinbar { display: flex; }
   #skinbar > * { background: var(--vscode-editorWidget-background, #252526); padding: 3px 6px; border-radius: 3px; user-select: none; }
   #skinbar input[type=range] { width: 70px; vertical-align: middle; }
-  #skinbar button { color: inherit; border: 1px solid var(--vscode-panel-border, #555); cursor: pointer; font: inherit; }
   #boxsel { position: absolute; display: none; border: 1px dashed #fff; background: rgba(255,255,255,.08); pointer-events: none; z-index: 4; }
-  #editbar button, #toolbar button.edit { color: inherit; border: 1px solid var(--vscode-panel-border, #555); cursor: pointer; font: inherit; }
   #editbar button.on { border-color: var(--vscode-focusBorder); background: var(--vscode-list-activeSelectionBackground); }
   #editbar input[type=range] { width: 80px; vertical-align: middle; }
   #labels { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none; }
@@ -148,7 +151,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
 <canvas id="flat"></canvas>
 <div id="skinbar">
   <span title="Skin project file (.skin.json; default folder: <mod>/skins)"><button id="skinNew" type="button">New</button> <button id="skinOpen" type="button">Open…</button> <button id="skinSave" type="button">Save</button> <button id="skinSaveAs" type="button">Save as…</button></span>
-  <span title="Write the colour, metallic and roughness PNGs into the project's folder (<project>/<name>/). Never over the current skin files.">Export <select id="skinSize"></select> <select id="skinData"><option value="red">data: red only</option><option value="grey">data: grey</option></select> <button id="skinExport" type="button">Export PNG</button></span>
+  <span title="Write the colour, metallic and roughness PNGs into the project's folder (<project>/<name>/). Never over the current skin files.">Export <select id="skinSize"></select> <select id="skinData"><option value="red">data: red only</option><option value="grey">data: grey</option></select> <button id="skinExport" type="button" class="primary">Export PNG</button></span>
   <label title="Background material: colour">Background <input type="color" id="skinColor" value="#ffffff"></label>
   <label title="Background metallic (0 = paint, 1 = metal)">Metal <input type="range" id="skinMetal" min="0" max="100" value="0"></label>
   <label title="Background roughness (0 = glossy, 1 = matte)">Rough <input type="range" id="skinRough" min="0" max="100" value="50"></label>

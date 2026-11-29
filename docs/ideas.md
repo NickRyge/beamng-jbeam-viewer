@@ -19,6 +19,9 @@ Nice-to-haves that are not planned into a milestone yet, roughly most useful fir
 - **Problems Quick Fixes:** e.g. create a missing slot part stub, fix a misspelled mesh name to the nearest match.
 - **Jump from mesh to material:** click a mesh → open its `materials.json` entry and the texture files.
 
+## Look and feel
+- **Nicer buttons** (user, 2026-11-29): icons, grouped toolbars and clearer states across the viewer, edit bar and skin bar. For now the buttons use VS Code's own colours.
+
 ## Robustness / performance
 - **`$>>` component redirects** and remaining loader gaps (see `status.md` → Known gaps).
 - **Texture resolution setting** (cap at 1K/2K) for low-end GPUs; CPU BC7 decode fallback when the GPU lacks it.
