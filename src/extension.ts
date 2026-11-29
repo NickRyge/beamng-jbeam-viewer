@@ -659,6 +659,8 @@ export interface TestApi {
   answerSkinDialogs(a: { save?: string; open?: string; discard?: boolean }): void;
   /** What a skin bar button does, in every open viewer (enters Skin mode first). */
   skinCommand(action: SkinAction, opts?: { width?: number; data?: DataMode }): void;
+  /** Performance probe in every open viewer: drag a shape for `ms` and log the frame timings. */
+  skinProbe(ms: number): void;
 }
 
 export function activate(context: vscode.ExtensionContext): { testApi: TestApi } {
@@ -778,6 +780,9 @@ export function activate(context: vscode.ExtensionContext): { testApi: TestApi }
       },
       skinCommand: (action, opts) => {
         for (const s of sessions) s.panel.post({ type: 'skin/command', action, ...opts });
+      },
+      skinProbe: (ms) => {
+        for (const s of sessions) s.panel.post({ type: 'debug/skinProbe', ms });
       },
     },
   };

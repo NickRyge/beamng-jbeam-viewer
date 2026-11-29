@@ -312,6 +312,19 @@ export class SkinView {
     };
   }
 
+  /** RGBA the flat view shows at a skin UV (renders, then reads the pixel back; tests). */
+  pixelAt(u: number, v: number): number[] {
+    this.render();
+    const gl = this.renderer.getContext();
+    const m = this.screenMap();
+    const dpr = this.renderer.getPixelRatio();
+    const x = Math.floor((m.ox + u * m.aspect * m.k) * dpr);
+    const y = this.canvas.height - 1 - Math.floor((m.oy + v * m.k) * dpr);
+    const out = new Uint8Array(4);
+    gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, out);
+    return [...out];
+  }
+
   render(): void {
     const w = this.canvas.clientWidth;
     const h = this.canvas.clientHeight;

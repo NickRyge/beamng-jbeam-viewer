@@ -177,6 +177,12 @@ _Last updated: 2026-11-28_
 - **Fill:** colour, metallic, roughness and line width (export pixels) of the selection; the last fill used is also the fill for new shapes.
 - Shapes are stored in UV (`layers` in the `.skin.json`, docs/texture-editor-spec.md section 2) and painted into all three maps; rotation is in image pixels. Groups are in the file format already (see-through groups blend once); their UI comes in S2c.
 
+## Skin editor performance (2026-11-29, user report "quite laggy")
+- Measured inside VS Code with a probe (`npm run test:vscode`, see getting-started.md): dragging a shape took **66.6 ms per frame** (15 fps); all JavaScript together was ~3 ms. The time went into uploading the three 2048×1024 skin canvases into both WebGL contexts every frame (GPU-backed 2D canvases are read back before upload).
+- Fixes: CPU-backed canvases (`willReadFrequently`); the rasterizer redraws only the **changed rectangle** (old and new bounds of changed layers) and uploads just that (`texSubImage2D`) into both views; redraws at most once per frame.
+- Now: small shape **4.2 ms** (idle speed), large shape 12.5 ms, background slider 45.8 ms (it repaints everything; next step: composite the background colour in the shaders so it needs no upload).
+- Found on the way: a canvas that changes size (opening a project with another aspect) kept the old image on the GPU; the textures are now recreated.
+
 ## Skin editor: locate (2026-11-29, user request)
 - **Ctrl+click the car or the flat skin** in Skin mode: the same spot **blinks in both views** (a yellow ring, drawn on top so it shows through the car; blinks for 3 s, then stays). Esc or leaving Skin mode clears it.
 - **Car → skin:** the skin UV is interpolated from the clicked triangle's corners; the flat view pans to it if it is off screen. Other places on the car that show the same point of the skin blink too (shared UV islands). A material that isn't a skin material says so.

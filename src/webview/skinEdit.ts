@@ -30,6 +30,40 @@ export function shapePath(s: SkinShape, w: number, h: number): Path2D {
   return p;
 }
 
+/** Pixel rectangle [x0, y0, x1, y1). */
+export type PixelRect = [number, number, number, number];
+
+/** Where a layer can paint in a w×h image (rotation, line width and a margin for anti-aliasing included). */
+export function layerBounds(l: SkinLayer, w: number, h: number): PixelRect | undefined {
+  if (l.type === 'group') {
+    let r: PixelRect | undefined;
+    for (const c of l.children) r = unionRect(r, layerBounds(c, w, h));
+    return r;
+  }
+  const pad = 3;
+  if (l.box) {
+    const hw = (l.box.w * w) / 2;
+    const hh = (l.box.h * h) / 2;
+    const c = Math.abs(Math.cos(l.rotation));
+    const s = Math.abs(Math.sin(l.rotation));
+    const ex = hw * c + hh * s + pad;
+    const ey = hw * s + hh * c + pad;
+    return [l.box.x * w - ex, l.box.y * h - ey, l.box.x * w + ex, l.box.y * h + ey];
+  }
+  const pts = l.points ?? [];
+  if (!pts.length) return undefined;
+  const half = l.kind === 'line' ? Math.max(0.5, (l.width ?? 0.005) * h) / 2 : 0;
+  const xs = pts.map((p) => p[0] * w);
+  const ys = pts.map((p) => p[1] * h);
+  return [Math.min(...xs) - half - pad, Math.min(...ys) - half - pad, Math.max(...xs) + half + pad, Math.max(...ys) + half + pad];
+}
+
+function unionRect(a: PixelRect | undefined, b: PixelRect | undefined): PixelRect | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])];
+}
+
 /** The style a material paints into one map. */
 function styleFor(m: { color: string; metallic: number; roughness: number }, map: SkinMap, data: DataMode): string {
   if (map === 'color') return m.color;
@@ -44,6 +78,15 @@ export class SkinRaster {
   /** Live textures (shared by the car's and the flat view's renderers; each uploads on change). */
   readonly textures: { color: THREE.CanvasTexture; metallic: THREE.CanvasTexture; roughness: THREE.CanvasTexture };
 
+  /** What the canvases show: background + size, and per top-level layer its JSON, position and bounds. */
+  private shown: { key: string; layers: Map<string, { json: string; index: number; bounds?: PixelRect }> } | undefined;
+  /** The region changed by the last render (undefined: nothing; 'full': everything). Uploaded by upload(). */
+  private dirty: PixelRect | 'full' | undefined;
+  /** Source wrappers for partial uploads (never rendered, so three uploads them with texSubImage2D). */
+  private readonly sources: Record<SkinMap, THREE.Texture>;
+  /** Pixels uploaded by the last partial upload (for tests). */
+  lastUpload: { kind: 'none' | 'partial' | 'full'; rect?: PixelRect } = { kind: 'none' };
+
   constructor(private readonly workWidth = 2048) {
     const tex = (c: HTMLCanvasElement, srgb: boolean) => {
       const t = new THREE.CanvasTexture(c);
@@ -54,22 +97,87 @@ export class SkinRaster {
       return t;
     };
     this.textures = { color: tex(this.color, true), metallic: tex(this.metallic, false), roughness: tex(this.roughness, false) };
+    // CPU-backed canvases: uploading a GPU-backed 2D canvas to WebGL reads it back first (measured: ~60 ms per frame)
+    for (const c of [this.color, this.metallic, this.roughness]) c.getContext('2d', { willReadFrequently: true });
+    const src = (c: HTMLCanvasElement) => {
+      const t = new THREE.Texture(c);
+      t.flipY = false;
+      return t;
+    };
+    this.sources = { color: src(this.color), metallic: src(this.metallic), roughness: src(this.roughness) };
   }
 
-  /** Redraw the working canvases from the document and flag the textures for upload. */
+  /**
+   * Redraw the working canvases from the document: only the area that changed since the last render (the old
+   * and new bounds of changed, added, removed or restacked layers), or everything when the background or the
+   * size changed. Then upload() sends that area to each renderer.
+   */
   render(doc: SkinDoc): void {
     const w = this.workWidth;
     const h = Math.max(1, Math.round((w * doc.height) / doc.width));
-    for (const c of [this.color, this.metallic, this.roughness]) {
-      if (c.width !== w || c.height !== h) {
+    let full = false;
+    if (this.color.width !== w || this.color.height !== h) {
+      for (const c of [this.color, this.metallic, this.roughness]) {
         c.width = w;
         c.height = h;
       }
+      // GPU storage is allocated once per size: a resized canvas needs fresh textures in every renderer
+      for (const t of Object.values(this.textures)) t.dispose();
+      full = true;
     }
-    const ctx = { color: this.color, metallic: this.metallic, roughness: this.roughness };
-    for (const map of SKIN_MAPS) this.drawMap(doc, map, ctx[map].getContext('2d')!, w, h, 'grey');
-    for (const t of Object.values(this.textures)) t.needsUpdate = true;
+    const key = `${w}x${h}|${JSON.stringify(doc.background)}`;
+    const layers = new Map<string, { json: string; index: number; bounds?: PixelRect }>();
+    doc.layers.forEach((l, index) => layers.set(l.id, { json: JSON.stringify(l), index, bounds: layerBounds(l, w, h) }));
+    let rect: PixelRect | undefined;
+    if (full || !this.shown || this.shown.key !== key) full = true;
+    else {
+      for (const [id, now] of layers) {
+        const was = this.shown.layers.get(id);
+        if (was && was.json === now.json && was.index === now.index) continue;
+        rect = unionRect(unionRect(rect, was?.bounds), now.bounds);
+      }
+      for (const [id, was] of this.shown.layers) if (!layers.has(id)) rect = unionRect(rect, was.bounds);
+    }
+    this.shown = { key, layers };
+    const clip: PixelRect | undefined = rect && [Math.max(0, Math.floor(rect[0])), Math.max(0, Math.floor(rect[1])), Math.min(w, Math.ceil(rect[2])), Math.min(h, Math.ceil(rect[3]))];
+    if (!full && (!clip || clip[2] <= clip[0] || clip[3] <= clip[1])) return; // nothing visible changed
+    // a large change is cheaper as one full upload
+    if (clip && (clip[2] - clip[0]) * (clip[3] - clip[1]) > w * h * 0.5) full = true;
+    const canvases = { color: this.color, metallic: this.metallic, roughness: this.roughness };
+    for (const map of SKIN_MAPS) {
+      const ctx = canvases[map].getContext('2d')!;
+      ctx.save();
+      if (!full && clip) {
+        ctx.beginPath();
+        ctx.rect(clip[0], clip[1], clip[2] - clip[0], clip[3] - clip[1]);
+        ctx.clip();
+      }
+      this.drawMap(doc, map, ctx, w, h, 'grey');
+      ctx.restore();
+    }
+    this.dirty = full ? 'full' : unionRect(this.dirty === 'full' ? undefined : this.dirty, clip);
+    if (full) this.dirty = 'full';
   }
+
+  /**
+   * Send what the last render changed to the GPU, in every renderer that shows the skin (each WebGL context
+   * holds its own copy). A partial change goes up as a sub-rectangle (texSubImage2D), not the whole canvas.
+   */
+  upload(renderers: THREE.WebGLRenderer[]): void {
+    const d = this.dirty;
+    this.dirty = undefined;
+    if (!d) return;
+    if (d === 'full') {
+      for (const t of Object.values(this.textures)) t.needsUpdate = true;
+      this.lastUpload = { kind: 'full' };
+      return;
+    }
+    const region = new THREE.Box2(new THREE.Vector2(d[0], d[1]), new THREE.Vector2(d[2], d[3]));
+    const at = new THREE.Vector2(d[0], d[1]);
+    for (const r of renderers) for (const map of SKIN_MAPS) r.copyTextureToTexture(this.sources[map], this.textures[map], region, at);
+    this.lastUpload = { kind: 'partial', rect: d };
+  }
+
 
   /**
    * Draw one map of a document at any size (the working canvases, or an export). Data maps carry the value

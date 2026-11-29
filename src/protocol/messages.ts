@@ -284,6 +284,8 @@ export type HostToWebview =
   | { type: 'inspect/triangle'; index: number; details: TriangleDetailsMsg }
   /** Do what the skin bar's button does (the VS Code tests drive the editor through this). */
   | { type: 'skin/command'; action: SkinAction; width?: number; data?: DataMode }
+  /** Performance probe (tests): drag a shape in the skin editor for `ms`, then log the frame timings. */
+  | { type: 'debug/skinProbe'; ms: number }
   /**
    * Answer to a skin file action. ok false + cancelled: the user closed a dialog. open/new: `doc` is the
    * document to edit (new: null = a blank skin). save/export: `path` is the project file; export: `files` written.

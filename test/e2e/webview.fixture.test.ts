@@ -1305,6 +1305,70 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
     expect(h.problems()).toEqual([]);
   }, 90_000);
+
+  it('Skin uploads: a moved shape updates only its area on the GPU, and the flat view shows it at the new place', async () => {
+    type V = {
+      __beamngViewer: {
+        setMode(m: string): void;
+        skinUvScreen(u: number, v: number): [number, number];
+        skinFlatPixel(u: number, v: number): number[];
+      };
+    };
+    type Skin = { doc: { layers: Array<{ id: string; box?: { x: number } }> }; upload: { kind: string; rect?: number[] } };
+    const skin = async () => ((await h.state()) as unknown as { skin: Skin }).skin;
+    const flat = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinFlatPixel(a!, b!), [u, v]);
+    const at = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinUvScreen(a!, b!), [u, v]);
+    const drag = async (a: [number, number], b: [number, number]) => {
+      const [x0, y0] = await at(...a);
+      const [x1, y1] = await at(...b);
+      await h.page.mouse.move(x0, y0);
+      await h.page.mouse.down();
+      await h.page.mouse.move(x1, y1, { steps: 4 });
+      await h.page.mouse.up();
+      await h.nextFrames(2);
+    };
+    const close = (a: number[], b: number[]) => a.slice(0, 3).every((x, i) => Math.abs(x - b[i]!) <= 3);
+
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    await h.send({ type: 'skin/result', action: 'new', ok: true, doc: null });
+    // plain colour view: no layout lines, mask or reference over the image
+    for (const id of ['gLayout', 'gMask']) if (await h.page.locator(`#${id}`).isChecked()) await h.page.click(`#${id}`);
+    if (await h.page.locator('#gRef').isChecked()) await h.page.click('#gRef');
+    await h.page.click('#skinFit');
+    await h.nextFrames(2);
+    const white = [255, 255, 255];
+    const p0 = await flat(0.42, 0.52);
+    // (an earlier test changed the canvas size: the GPU copy must follow, not keep the old image)
+    expect(close(p0, white), JSON.stringify(p0)).toBe(true);
+
+    // draw a navy-ish square, then move it right: only the old + new area is uploaded
+    await h.page.locator('#fillColor').evaluate((el: HTMLInputElement) => {
+      el.value = '#204080';
+      el.dispatchEvent(new Event('input'));
+      el.dispatchEvent(new Event('change'));
+    });
+    await h.page.keyboard.press('r');
+    await drag([0.38, 0.48], [0.46, 0.56]);
+    expect(close(await flat(0.42, 0.52), [0x20, 0x40, 0x80])).toBe(true);
+    await drag([0.42, 0.52], [0.5, 0.52]);
+    const s = await skin();
+    expect(s.upload.kind).toBe('partial');
+    const [x0, y0, x1, y1] = s.upload.rect!;
+    const W = 2048;
+    expect((x1! - x0!) * (y1! - y0!)).toBeLessThan(W * (W / 2) * 0.1); // a small part of the 2048-wide canvas
+    // the GPU copy matches: square at the new place, background where it was
+    expect(close(await flat(0.5, 0.52), [0x20, 0x40, 0x80])).toBe(true);
+    expect(close(await flat(0.39, 0.52), white)).toBe(true);
+    // undo moves it back (again a partial upload)
+    await h.page.keyboard.press('Control+z');
+    await h.nextFrames(2);
+    expect(close(await flat(0.42, 0.52), [0x20, 0x40, 0x80])).toBe(true);
+    expect(close(await flat(0.53, 0.52), white)).toBe(true);
+
+    for (const id of ['gLayout', 'gMask']) await h.page.click(`#${id}`);
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
 });
 
 /** Edit focus on part /car of the fixture: node a and beam b-c on the cursor line, wheel node c attached, d mesh-bound. */

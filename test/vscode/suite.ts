@@ -139,6 +139,10 @@ export async function run(): Promise<void> {
         }
         api.skinCommand('open');
         await waitFor(() => api.logLines.some((l) => l.startsWith('Opened skin project')), 10_000, 'skin project opened');
+        // performance probe in the real window: drag a shape for 3 s
+        api.skinProbe(2000);
+        await waitFor(() => api.logLines.some((l) => l.includes('skin probe (')), 40_000, 'skin probe');
+        step(api.logLines.find((l) => l.includes('skin probe ('))!);
         const errors = api.panels().flatMap((p) => p.webviewErrors);
         if (errors.length) throw new Error(`Webview errors in the skin editor:\n${errors.join('\n')}`);
         const problems = api.logLines.filter((l) => l.startsWith('ERROR') || l.startsWith('WARN skin'));

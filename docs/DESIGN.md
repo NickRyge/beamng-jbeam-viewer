@@ -306,6 +306,8 @@ There are two runtimes.
 - Resolve plus assemble one `.pc`: under 500 ms.
 - First textured frame: under 5 s. Textures stream in after the geometry.
 - Webview memory: prefer compressed GPU textures, and cap mip levels if needed.
+- Skin editor: 60 fps while dragging shapes. Measured inside VS Code (2026-11-29, the probe in `npm run test:vscode`): small shape 4.2 ms/frame, large shape (40 % of the image height) 12.5 ms, background slider 45.8 ms (still a full upload; see status.md).
+- **Live canvas → WebGL uploads (verified 2026-11-29):** uploading a GPU-backed 2D canvas reads it back first (~60 ms/frame for three 2048×1024 canvases into two contexts); `willReadFrequently` canvases avoid that, and only the changed rectangle is uploaded (`copyTextureToTexture` with a region = `texSubImage2D`). Each WebGL context holds its own copy, so every upload is paid twice (car + flat view). A texture whose canvas changes size must be `dispose()`d: three allocates immutable storage once, and a different-size upload fails silently, leaving the old image on the GPU.
 
 ## 7. Milestones (each one is committed and shown to the user)
 - **M0 ✅. Skeleton.** Extension scaffold, build, a webview with a spinning three.js test cube, settings, and a `VirtualFS` that lists game vehicles from the zips. *Done when:* `F5`, then "Pick vehicle", lists the models.

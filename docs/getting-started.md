@@ -55,6 +55,7 @@ There are four layers, from fastest to most real:
 - `npm run test:vscode` opens a VS Code window for ~30 s with a throwaway profile and other extensions disabled. `VSCODE_PATH` tests a specific `Code.exe` instead of the downloaded one.
 - The webview reports its own errors: uncaught exceptions and rejected promises go to the "BeamNG Viewer" output channel and show in red in the viewer HUD.
 - Run `npm run test:vscode` before telling the user a UI change works.
+- `npm run test:vscode` also runs the **skin editor performance probe** in the real window: idle, dragging a small and a large shape, and the background slider, each for 2 s. Its step line (`skin probe (...)`) gives the median / p90 frame time and the time per frame part (raster, car, flat, overlay, changed). Headless Chrome can't measure this (it never presents frames).
 
 Integration tests run only when these env vars are set (PowerShell):
 ```powershell

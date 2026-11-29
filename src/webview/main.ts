@@ -198,17 +198,32 @@ function updateClipPlanes(): void {
   }
 }
 
+/** Rolling frame-part timings in ms (exponential average; for performance probes, read through state()). */
+const perf: Record<string, number> = {};
+let lastFrame = 0;
+function timed<T>(key: string, fn: () => T): T {
+  const t0 = performance.now();
+  const r = fn();
+  const dt = performance.now() - t0;
+  perf[key] = perf[key] === undefined ? dt : perf[key]! * 0.9 + dt * 0.1;
+  return r;
+}
+
 renderer.setAnimationLoop(() => {
+  const now = performance.now();
+  if (lastFrame) perf.frame = perf.frame === undefined ? now - lastFrame : perf.frame * 0.9 + (now - lastFrame) * 0.1;
+  lastFrame = now;
   controls.update();
   updateClipPlanes();
   carLocate.update();
-  renderer.render(scene, camera);
+  // the skin canvases first, so the car and the flat view show the same state
+  if (skinMode && skinRenderPending) timed('raster', flushSkinRender);
+  timed('car', () => renderer.render(scene, camera));
   editWire.updateLabels(camera, canvas, editMode && showLabels.checked);
   tris.resize(canvas.clientWidth, canvas.clientHeight);
   if (skinMode) {
-    flushSkinRender();
-    skinView?.render();
-    skinTools?.drawOverlay();
+    timed('flat', () => skinView?.render());
+    timed('overlay', () => skinTools?.drawOverlay());
   }
 });
 
@@ -700,11 +715,12 @@ const skinRedo: string[] = [];
 /** The state before a pointer/slider change in progress (one undo step when it ends). */
 let skinLiveBefore: string | undefined;
 
-/** Redraw the skin canvases now if a change is waiting. */
+/** Redraw the skin canvases now if a change is waiting, and send the changed area to both views. */
 function flushSkinRender(): void {
   if (!skinRenderPending || !skinDoc) return;
   skinRenderPending = false;
   skinRaster.render(skinDoc);
+  skinRaster.upload(skinView ? [renderer, skinView.renderer] : [renderer]);
 }
 
 const skinSnapshot = (d: SkinDoc) => JSON.stringify({ width: d.width, height: d.height, background: d.background, layers: d.layers });
@@ -717,12 +733,14 @@ function pushSkinUndo(snap: string): void {
 
 /** After any change to the document: redraw, mark unsaved, refresh panels. */
 function skinChanged(): void {
-  skinRenderPending = true;
-  skinTools?.prune();
-  skinPanel?.render();
-  syncSkinInputs();
-  markSkinDirty();
-  renderHud();
+  timed('changed', () => {
+    skinRenderPending = true;
+    skinTools?.prune();
+    skinPanel?.render();
+    syncSkinInputs();
+    markSkinDirty();
+    renderHud();
+  });
 }
 
 function undoSkin(redo = false): void {
@@ -860,7 +878,8 @@ function enterSkin(): void {
   skinDoc ??= newSkinDoc();
   syncSkinInputs();
   skinHost.changed();
-  skinRaster.render(skinDoc);
+  skinRenderPending = true;
+  flushSkinRender();
   meshes.setSkinOverride(skinRaster.textures);
   layerBeforeSkin = meshes.getLayer();
   applyCarLayer();
@@ -1067,7 +1086,7 @@ function onSkinResult(r: Extract<HostToWebview, { type: 'skin/result' }>): void 
       resetSkinHistory();
       skinChanged();
       skinDirty = false;
-      skinRaster.render(skinDoc);
+      flushSkinRender();
       break;
     case 'save':
     case 'saveAs':
@@ -1085,6 +1104,61 @@ function onSkinResult(r: Extract<HostToWebview, { type: 'skin/result' }>): void 
       break;
   }
   renderHud();
+}
+
+/**
+ * Performance probe: draw a rectangle and move it once per frame (like a mouse drag) for `ms`, then log
+ * the frame intervals and the frame-part timings (the VS Code test reads the log line).
+ */
+async function skinProbe(ms: number): Promise<void> {
+  if (!skinMode) setMode('skin');
+  const frame = () => new Promise<number>((r) => requestAnimationFrame(r));
+  let id = '';
+  skinHost.edit((d) => {
+    id = `probe${Date.now()}`;
+    d.layers.push({ id, name: 'probe', visible: true, locked: false, opacity: 1, type: 'shape', kind: 'rect', rotation: 0, box: { x: 0.3, y: 0.4, w: 0.1, h: 0.1 }, material: { color: '#000714', metallic: 0.1, roughness: 0.5 } });
+  });
+  /** `move(i)` changes the document once per pointer event (a real mouse sends a few per frame). */
+  const phase = async (label: string, move?: (d: SkinDoc, i: number) => void): Promise<string> => {
+    for (const k of Object.keys(perf)) delete perf[k];
+    const frames: number[] = [];
+    let last = await frame();
+    const t0 = last;
+    let i = 0;
+    while (last - t0 < ms) {
+      if (move) for (let e = 0; e < 3; e++) skinHost.live((d) => move(d, ++i));
+      const now = await frame();
+      frames.push(now - last);
+      last = now;
+    }
+    if (move) skinHost.endLive(false);
+    frames.sort((a, b) => a - b);
+    const pct = (p: number) => frames[Math.min(frames.length - 1, Math.floor(frames.length * p))]!.toFixed(1);
+    const parts = Object.entries(perf)
+      .filter(([k]) => k !== 'frame')
+      .map(([k, v]) => `${k} ${v.toFixed(1)}`)
+      .join(', ');
+    return `${label}: median ${pct(0.5)} / p90 ${pct(0.9)} ms (${parts})`;
+  };
+  const box = (d: SkinDoc) => {
+    const l = d.layers.find((x) => x.id === id);
+    return l?.type === 'shape' ? l.box : undefined;
+  };
+  const out = [
+    await phase('idle'),
+    await phase('drag small shape', (d, i) => {
+      const b = box(d);
+      if (b) b.x = 0.3 + 0.1 * Math.sin(i / 20);
+    }),
+    await phase('drag large shape', (d, i) => {
+      const b = box(d);
+      if (b) Object.assign(b, { w: 0.4, h: 0.4, x: 0.4 + 0.1 * Math.sin(i / 20), y: 0.5 });
+    }),
+    await phase('background slider', (d, i) => (d.background = { ...d.background, metallic: 0.5 + 0.4 * Math.sin(i / 20) })),
+  ];
+  undoSkin();
+  const size = `${canvas.width}x${canvas.height} + flat ${flatCanvas.width}x${flatCanvas.height} @${window.devicePixelRatio}`;
+  send({ type: 'log', level: 'info', message: `skin probe (${size}): ${out.join(' | ')}` });
 }
 
 /** skin/command: what a skin bar button does (the VS Code tests drive the editor with it). */
@@ -1951,6 +2025,8 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
       overridden: meshes.skinOverridden(),
       templates: meshes.skinTemplateNames(),
       tool: skinTools?.tool,
+      perf: { ...perf },
+      upload: skinRaster.lastUpload,
       selection: skinTools?.selection ?? [],
       undo: skinUndo.length,
       redo: skinRedo.length,
@@ -1991,6 +2067,11 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
     const m = skinView!.screenMap();
     const r = flatCanvas.getBoundingClientRect();
     return [r.left + m.ox + u * m.aspect * m.k, r.top + m.oy + v * m.k];
+  },
+  /** RGBA the flat view shows at a UV (what reached the GPU). */
+  skinFlatPixel: (u: number, v: number): number[] => {
+    flushSkinRender();
+    return skinView!.pixelAt(u, v);
   },
   /** RGBA of the rendered skin (colour, metallic, roughness) at a UV. */
   skinSample: (u: number, v: number) => {
@@ -2215,6 +2296,9 @@ function handleMessage(m: HostToWebview): void {
       break;
     case 'skin/command':
       onSkinCommand(m);
+      break;
+    case 'debug/skinProbe':
+      void skinProbe(m.ms);
       break;
     case 'inspect/beam':
       fillBeamCard(m.index, m.details);
