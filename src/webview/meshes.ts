@@ -281,6 +281,18 @@ const SKIN_UNIFORMS = ['map2', 'metallicMap2', 'roughnessMap2'] as const;
 /** A skin material: a layered material whose stage 1 colour is on UV set 2 (the skin UV). */
 export const isSkinMaterial = (def: MaterialMsg | null | undefined): boolean => (def?.layer2?.uv.baseColor ?? 0) === 1;
 
+/** One skin-material triangle group of a mesh: where the skin shows, and the mask that limits it. */
+export interface SkinPart {
+  geometry: THREE.BufferGeometry;
+  start: number;
+  count: number;
+  material: string;
+  /** stage-1 opacity map (the skin mask) */
+  mask?: string;
+  /** UV set the mask is read with (0 = the mesh's normal UV, 1 = the skin UV) */
+  maskUV: number;
+}
+
 /** Edit-mode tier of a mesh (docs/editor-spec.md section 2). */
 export type MeshTier = 'cursor' | 'focus' | 'context';
 
@@ -659,11 +671,15 @@ export class MeshLayer {
     }
   }
 
-  /** Skin materials on the car, the files their skin stage uses, and the skin UV layout (line pairs in UV set 2). */
-  skinInfo(): { materials: string[]; colorMap?: string; mask?: string; layout: Float32Array } {
+  /**
+   * Skin materials on the car, the files their skin stage uses, the skin UV layout (line pairs in UV set 2),
+   * and every skin-material triangle group (for baking the skin mask into skin-UV space: the mask uses the
+   * mesh's own UV set, usually set 1, not the skin UV).
+   */
+  skinInfo(): { materials: string[]; colorMap?: string; layout: Float32Array; parts: SkinPart[] } {
     const materials = new Set<string>();
     let colorMap: string | undefined;
-    let mask: string | undefined;
+    const parts: SkinPart[] = [];
     const seen = new Set<string>();
     const lines: number[] = [];
     for (const { obj, inst } of this.objects) {
@@ -679,10 +695,10 @@ export class MeshLayer {
         if (!isSkinMaterial(def)) return;
         materials.add(def!.name);
         colorMap ??= def!.layer2!.maps.baseColor;
-        mask ??= def!.layer2!.maps.opacity;
         const key = `${g.uuid}|${gi}`;
         if (seen.has(key)) return;
         seen.add(key);
+        parts.push({ geometry: g, start: grp.start, count: grp.count, material: def!.name, mask: def!.layer2!.maps.opacity, maskUV: def!.layer2!.uv.opacity ?? 0 });
         for (let i = grp.start; i + 2 < grp.start + grp.count; i += 3) {
           const a = index.getX(i);
           const b = index.getX(i + 1);
@@ -691,7 +707,7 @@ export class MeshLayer {
         }
       });
     }
-    return { materials: [...materials].sort(), colorMap, mask, layout: Float32Array.from(lines) };
+    return { materials: [...materials].sort(), colorMap, layout: Float32Array.from(lines), parts };
   }
 
   /** How many skin materials currently draw from the skin editor (for tests). */

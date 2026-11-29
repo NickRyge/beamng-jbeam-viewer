@@ -845,7 +845,7 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     type Skin = {
       mode: boolean;
       materials: string[];
-      view?: { layoutLines: number; refLoaded: boolean; maskLoaded: boolean; aspect: number };
+      view?: { layoutLines: number; refLoaded: boolean; maskLoaded: boolean; masks: number; maskUVs: number[]; coverage: number; aspect: number };
       overridden: number;
       centre?: { color: number[]; metallic: number[]; roughness: number[] };
     };
@@ -865,6 +865,11 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.nextFrames(2);
     s = await skin();
     expect(s.view!.refLoaded && s.view!.maskLoaded).toBe(true);
+    // the mask is baked through the skin material's triangles (read with the mesh's own UV, like the game)
+    expect(s.view!.coverage).toBe(1);
+    expect(s.view!.masks).toBe(1);
+    // no opacityMapUseUV on the skin stage: the mask is read with the mesh's own UV (set 0), not the skin UV
+    expect(s.view!.maskUVs).toEqual([0]);
     // blank skin: white, metallic 0, roughness 0.5
     expect(s.centre!.color).toEqual([255, 255, 255, 255]);
     expect(s.centre!.metallic[0]).toBe(0);

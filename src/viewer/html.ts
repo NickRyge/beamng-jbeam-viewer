@@ -77,12 +77,13 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   #editbar .seg button { border-radius: 0; background: transparent; padding: 3px 8px; }
   #editbar .seg button.on { background: var(--vscode-button-background, #0e639c); color: var(--vscode-button-foreground, #fff); }
   /* skin editor: flat canvas left, car right */
-  #flat { position: absolute; left: 0; top: 0; width: 50%; height: 100%; display: none; }
+  #flat { position: absolute; left: 50%; top: 0; width: 50%; height: 100%; display: none; border-left: 1px solid var(--vscode-panel-border, #444); box-sizing: border-box; }
   body.skinning { --side: 0px; }
   body.skinning #side, body.skinning #toolbar { display: none; }
   body.skinning #flat { display: block; }
-  body.skinning #view { left: 50%; width: 50%; }
-  #skinbar { position: absolute; left: 230px; right: calc(50% + 8px); top: 8px; display: none; gap: 6px; flex-wrap: wrap; align-items: center; }
+  body.skinning #view { left: 0; width: 50%; }
+  body.skinning #hud { right: auto; left: 8px; top: 44px; max-width: calc(50% - 24px); }
+  #skinbar { position: absolute; left: calc(50% + 8px); right: 8px; top: 8px; display: none; gap: 6px; flex-wrap: wrap; align-items: center; }
   body.skinning #skinbar { display: flex; }
   #skinbar > * { background: var(--vscode-editorWidget-background, #252526); padding: 3px 6px; border-radius: 3px; user-select: none; }
   #skinbar input[type=range] { width: 70px; vertical-align: middle; }

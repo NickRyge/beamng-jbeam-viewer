@@ -705,7 +705,8 @@ function refreshSkin(): void {
   if (!skinMode || !skinView) return;
   skinInfo = meshes.skinInfo();
   skinView.setLayout(skinInfo.layout);
-  skinView.setSources(skinInfo.colorMap, skinInfo.mask);
+  skinView.setReference(skinInfo.colorMap);
+  skinView.setCoverage(skinInfo.parts);
   applyGuides();
   renderHud();
 }
@@ -741,7 +742,10 @@ function skinHud(): string[] {
   } else {
     lines.push(`Skin materials: ${info.materials.join(', ')}`);
     const st = skinView?.state();
-    if (skinDoc) lines.push(`Canvas ${skinDoc.width}×${skinDoc.height} · layout ${st?.layoutLines ?? 0} edges · mask ${st?.maskLoaded ? '✓' : '–'} · reference ${st?.refLoaded ? '✓' : '–'}`);
+    if (skinDoc) {
+      lines.push(`Canvas ${skinDoc.width}×${skinDoc.height} · layout ${st?.layoutLines ?? 0} edges · reference ${st?.refLoaded ? '✓' : '–'}`);
+      lines.push(`Mask: ${st?.masks ?? 0} file(s) ${st?.maskLoaded ? '✓' : '…'}, baked through ${st?.coverage ?? 0} mesh parts (read with each mesh's own UV, like the game)`);
+    }
   }
   lines.push('Flat view: wheel = zoom, right/middle drag (or Alt+drag) = pan.');
   if (liveNote) lines.push(liveNote);

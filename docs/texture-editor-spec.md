@@ -45,9 +45,9 @@ Repeat   { count, offset (UV), along a line }                e.g. one tick drawn
 - **Where projects live: the user picks** (save/open dialogs); the default is `<mod>/skins/<name>.skin.json`, with copied images and exports in `<mod>/skins/<name>/`.
 
 ## 3. Workspace
-- **A third mode on the switch: Render | JBeam | Skin** (user, 2026-11-29). In Skin mode the flat canvas fills the left half and the car the right half.
+- **A third mode on the switch: Render | JBeam | Skin** (user, 2026-11-29). In Skin mode the car fills the left half and the flat canvas the right half (swapped at the user's request, 2026-11-29).
 - **Reference image:** the vehicle's current skin colour map, faded under the canvas, to rebuild an existing skin 1:1.
-- **Flat canvas** (main): the skin image with pan/zoom, the **UV layout** underneath as a guide (drawn from the meshes' UV set 2; the devs' `<vehicle>_skin_UVs.png` as an alternative), the **skin mask** (where a skin may appear) greyed outside.
+- **Flat canvas** (main): the skin image with pan/zoom, the **UV layout** underneath as a guide (drawn from the meshes' UV set 2; the devs' `<vehicle>_skin_UVs.png` as an alternative), the **skin mask** (where a skin may appear) greyed outside. The mask is baked through the meshes: each skin-material triangle is drawn at its skin-UV position and samples the mask with the UV set the material names (usually the mesh's normal UV), so unused areas of the image are greyed too.
 - **View channel:** colour / metallic / roughness / all, to check each map like the PNGs.
 - **Tools:** select/move (drag), resize and rotate handles, point editing for polygons/paths, rectangle, ellipse, polygon, line; place image; duplicate; align/distribute; snap to grid and to other shapes.
 - **Layers panel:** tree with groups; drag to reorder/nest; visibility, lock, opacity; rename.

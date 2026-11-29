@@ -152,10 +152,10 @@ _Last updated: 2026-11-28_
 - Not the game's lighting (no exposure, sun or game environment), and normal maps and the clear-coat map are not used yet. Unlit stays the default (user-approved exception, see CLAUDE.md).
 
 ## Skin editor S1a (2026-11-29)
-- **Skin** is the third position of the mode switch (Render | JBeam | Skin). The flat skin image fills the left half, the car the right half; the node wire is hidden.
+- **Skin** is the third position of the mode switch (Render | JBeam | Skin). The car fills the left half, the flat skin image the right half (HUD over the car); the node wire is hidden.
 - The skin stage (stage 1 on UV set 2) of every **skin material** on the car draws from three live canvases (colour, metallic, roughness) instead of its files while Skin mode is on; leaving puts the files back. File textures arriving meanwhile are kept, not shown.
 - **Background material** (colour, metal, rough) for a blank skin; the car updates as you drag (lit by default, "Lit car" toggles).
-- **Flat view guides:** the **skin UV layout** drawn from the meshes (132k edges on the patrol ETK800), the **skin mask** (darkened where the game never shows a skin), and the vehicle's **current skin as a faded reference**. View colour / metallic / roughness. Wheel zooms around the pointer; right/middle (or Alt) drag pans; Fit.
+- **Flat view guides:** the **skin UV layout** drawn from the meshes (132k edges on the patrol ETK800), the **skin mask** (darkened where the game never shows a skin; baked through every skin-material triangle with the mask's own UV set, like the game: 59 mesh parts, one mask on the patrol ETK800; areas no mesh uses are darkened too), and the vehicle's **current skin as a faded reference**. View colour / metallic / roughness. Wheel zooms around the pointer; right/middle (or Alt) drag pans; Fit.
 - Verified on the patrol ETK800: the layout lines sit on the panels of the real `politi_patrol.png` (no flip or mirror); the canvas aspect follows the reference (2:1).
 - Next: S1b (project save/open in `<mod>/skins/`, PNG export at a chosen size, never over the current skin files).
 

@@ -106,8 +106,13 @@ describe.skipIf(!GAME || !findBrowser())('webview with real vehicles', () => {
             el.dispatchEvent(new Event('input'));
           });
           await h.nextFrames(3);
-          const sk = ((await h.state()) as unknown as { skin: unknown }).skin;
+          const sk = ((await h.state()) as unknown as { skin: { materials: string[]; view?: { coverage: number; masks: number; maskLoaded: boolean; maskUVs: number[] } } }).skin;
           console.log('skin mode:', JSON.stringify(sk).slice(0, 400));
+          if (sk.materials.length > 0) {
+            // the mask is baked through every skin-material triangle group, each mask file loads
+            expect(sk.view!.coverage).toBeGreaterThan(0);
+            if (sk.view!.masks > 0) expect(sk.view!.maskLoaded).toBe(true);
+          }
           await h.screenshot(`${c.model}-skin-reference.png`);
           await h.page.click('#gRef');
           await h.page.evaluate(() => (window as unknown as { __beamngViewer: { setMode(m: string): void } }).__beamngViewer.setMode('render'));

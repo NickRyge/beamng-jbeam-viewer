@@ -3,6 +3,7 @@
 // appear at all) and the current skin as a faded reference. Textures are its own copies (separate GL context).
 import * as THREE from 'three';
 import type { TextureMsg, WebviewToHost } from '../protocol/messages';
+import type { SkinPart } from './meshes';
 import { makeTexture, textureCaps } from './textures';
 
 const VERT = /* glsl */ `
@@ -12,31 +13,56 @@ void main() {
   gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
 }`;
 
-const FRAG = /* glsl */ `
+// what the skin canvas shows at skin-UV t; 'shade' darkens (1 = full, 0.3 = where the game never shows it)
+const COMPOSITE = /* glsl */ `
 uniform sampler2D colorTex;
 uniform sampler2D metallicTex;
 uniform sampler2D roughnessTex;
 uniform sampler2D refTex;
-uniform sampler2D maskTex;
 uniform float channel;
 uniform float hasRef;
 uniform float refOpacity;
-uniform float hasMask;
-varying vec2 vUv;
-void main() {
+vec4 skinAt(vec2 t, float shade) {
   if (channel > 0.5) {
     // data maps: the raw value as grey (what the game reads from .r)
-    float v = (channel < 1.5 ? texture2D(metallicTex, vUv) : texture2D(roughnessTex, vUv)).r;
-    vec3 g = vec3(v);
-    if (hasMask > 0.5) g = mix(g, g * 0.35, 1.0 - texture2D(maskTex, vUv).r);
-    gl_FragColor = vec4(g, 1.0);
-    return;
+    float v = (channel < 1.5 ? texture2D(metallicTex, t) : texture2D(roughnessTex, t)).r;
+    return vec4(vec3(v) * mix(0.35, 1.0, shade), 1.0);
   }
-  vec3 col = texture2D(colorTex, vUv).rgb;
-  if (hasRef > 0.5) col = mix(col, texture2D(refTex, vUv).rgb, refOpacity);
-  // outside the skin mask the game never shows the skin: darken
-  if (hasMask > 0.5) col = mix(col, col * 0.3, 1.0 - texture2D(maskTex, vUv).r);
-  gl_FragColor = linearToOutputTexel(vec4(col, 1.0));
+  vec3 col = texture2D(colorTex, t).rgb;
+  if (hasRef > 0.5) col = mix(col, texture2D(refTex, t).rgb, refOpacity);
+  return linearToOutputTexel(vec4(col * mix(0.3, 1.0, shade), 1.0));
+}`;
+
+// the whole image; with the mask guide on, dimmed: only the coverage meshes below light up what the game shows
+const FRAG = /* glsl */ `
+${COMPOSITE}
+uniform float dim;
+varying vec2 vUv;
+void main() {
+  gl_FragColor = skinAt(vUv, dim > 0.5 ? 0.0 : 1.0);
+}`;
+
+// Skin-material triangles drawn at their skin-UV position, the mask read with the mesh's own UV (like the game)
+const COVER_VERT = /* glsl */ `
+// position = the skin UV (2 components), uv = the mesh's own UV (three declares both)
+uniform float aspect;
+varying vec2 vSkin;
+varying vec2 vUv0;
+void main() {
+  vSkin = position.xy;
+  vUv0 = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position.x * aspect, -position.y, 0.005, 1.0);
+}`;
+const COVER_FRAG = /* glsl */ `
+${COMPOSITE}
+uniform sampler2D maskTex;
+uniform float hasMask;
+uniform float maskUV;
+varying vec2 vSkin;
+varying vec2 vUv0;
+void main() {
+  float m = hasMask > 0.5 ? texture2D(maskTex, maskUV > 0.5 ? vSkin : vUv0).r : 1.0;
+  gl_FragColor = skinAt(vSkin, m);
 }`;
 
 export interface SkinGuides {
@@ -57,10 +83,16 @@ export class SkinView {
   /** view: centre (in quad units) and how many quad units fit the canvas height */
   private view = { x: 1, y: -0.5, height: 1.15 };
   private readonly waiting = new Map<string, 'ref' | 'mask'>();
-  private readonly loaded = { ref: false, mask: false };
+  private readonly loaded = { ref: false };
   private refPath: string | undefined;
-  private maskPath: string | undefined;
   private layoutCount = 0;
+  /** uniforms every material here shares (the skin canvases, channel, reference) */
+  private readonly shared: Record<string, THREE.IUniform>;
+  /** coverage: skin-material triangles at their skin-UV position, one material per mask file */
+  private readonly cover = new THREE.Group();
+  private readonly maskMaterials = new Map<string, THREE.ShaderMaterial>();
+  private readonly masks = new Map<string, THREE.Texture>();
+  private readonly aspectU: THREE.IUniform<number> = { value: 2 };
   /** Called when a guide texture has loaded (the HUD shows it). */
   onChange: () => void = () => undefined;
 
@@ -73,26 +105,22 @@ export class SkinView {
     this.renderer.setPixelRatio(window.devicePixelRatio);
     this.caps = textureCaps(this.renderer);
     this.scene.background = new THREE.Color(0x202124);
-    const blank = new THREE.Texture();
+    this.shared = {
+      colorTex: { value: sources.color },
+      metallicTex: { value: sources.metallic },
+      roughnessTex: { value: sources.roughness },
+      refTex: { value: new THREE.Texture() },
+      channel: { value: 0 },
+      hasRef: { value: 0 },
+      refOpacity: { value: 0.5 },
+    };
     this.quad = new THREE.Mesh(
       new THREE.PlaneGeometry(1, 1),
-      new THREE.ShaderMaterial({
-        vertexShader: VERT,
-        fragmentShader: FRAG,
-        uniforms: {
-          colorTex: { value: sources.color },
-          metallicTex: { value: sources.metallic },
-          roughnessTex: { value: sources.roughness },
-          refTex: { value: blank },
-          maskTex: { value: blank },
-          channel: { value: 0 },
-          hasRef: { value: 0 },
-          refOpacity: { value: 0.5 },
-          hasMask: { value: 0 },
-        },
-      }),
+      new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader: FRAG, uniforms: { ...this.shared, dim: { value: 0 } } }),
     );
     this.scene.add(this.quad);
+    this.cover.renderOrder = 1;
+    this.scene.add(this.cover);
     this.setAspect(2);
     this.attachPanZoom();
   }
@@ -101,6 +129,7 @@ export class SkinView {
   setAspect(aspect: number): void {
     if (!(aspect > 0)) return;
     this.aspect = aspect;
+    this.aspectU.value = aspect;
     this.quad.geometry.dispose();
     this.quad.geometry = new THREE.PlaneGeometry(aspect, 1).translate(aspect / 2, -0.5, 0);
     if (this.lines) this.lines.scale.set(aspect, 1, 1);
@@ -137,20 +166,61 @@ export class SkinView {
     this.layoutCount = uv.length / 4;
   }
 
-  /** Where the reference (current skin colour) and the skin mask come from; requested from the host. */
-  setSources(refPath: string | undefined, maskPath: string | undefined): void {
-    if (refPath !== this.refPath) {
-      this.refPath = refPath;
-      this.loaded.ref = false;
-      this.quad.material.uniforms.hasRef!.value = 0;
-      if (refPath) this.request(refPath, 'ref');
+  /** Where the reference (the current skin colour) comes from; requested from the host. */
+  setReference(refPath: string | undefined): void {
+    if (refPath === this.refPath) return;
+    this.refPath = refPath;
+    this.loaded.ref = false;
+    this.shared.hasRef!.value = 0;
+    if (refPath) this.request(refPath, 'ref');
+  }
+
+  /**
+   * Where the skin can show: every skin-material triangle drawn at its skin-UV position, sampling that material's
+   * skin mask with the UV set the game uses for it. The buffers are shared with the car view (this context
+   * uploads its own copy).
+   */
+  setCoverage(parts: SkinPart[]): void {
+    for (const c of [...this.cover.children]) {
+      this.cover.remove(c);
+      ((c as THREE.Mesh).geometry as THREE.BufferGeometry).dispose();
     }
-    if (maskPath !== this.maskPath) {
-      this.maskPath = maskPath;
-      this.loaded.mask = false;
-      this.quad.material.uniforms.hasMask!.value = 0;
-      if (maskPath) this.request(maskPath, 'mask');
+    for (const p of parts) {
+      const uvB = p.geometry.getAttribute('uvB');
+      const uv = p.geometry.getAttribute('uv');
+      const index = p.geometry.getIndex();
+      if (!uvB || !uv || !index) continue;
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', uvB);
+      g.setAttribute('uv', uv);
+      g.setIndex(index);
+      g.setDrawRange(p.start, p.count);
+      // 2-component positions (skin UV): three can't compute bounds (z reads NaN), so give the UV square's
+      g.boundingBox = new THREE.Box3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(1, 1, 0));
+      g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0.5, 0.5, 0), Math.SQRT1_2);
+      const mesh = new THREE.Mesh(g, this.maskMaterial(p.mask, p.maskUV));
+      mesh.frustumCulled = false;
+      mesh.renderOrder = 1;
+      this.cover.add(mesh);
     }
+    this.applyGuides();
+  }
+
+  private maskMaterial(path: string | undefined, maskUV: number): THREE.ShaderMaterial {
+    const key = `${path ?? ''}|${maskUV}`;
+    let m = this.maskMaterials.get(key);
+    if (m) return m;
+    m = new THREE.ShaderMaterial({
+      vertexShader: COVER_VERT,
+      fragmentShader: COVER_FRAG,
+      uniforms: { ...this.shared, aspect: this.aspectU, maskTex: { value: this.masks.get(path ?? '') ?? null }, hasMask: { value: this.masks.has(path ?? '') ? 1 : 0 }, maskUV: { value: maskUV } },
+      depthTest: false,
+      side: THREE.DoubleSide,
+    });
+    m.userData.mask = path;
+    this.maskMaterials.set(key, m);
+    if (path && !this.masks.has(path) && !this.waiting.has(path)) this.request(path, 'mask');
+    return m;
   }
 
   private guides: SkinGuides = { layout: true, mask: true, reference: false, refOpacity: 0.5 };
@@ -160,16 +230,18 @@ export class SkinView {
   }
 
   private applyGuides(): void {
-    const u = this.quad.material.uniforms;
-    u.hasRef!.value = this.guides.reference && this.loaded.ref ? 1 : 0;
-    u.refOpacity!.value = this.guides.refOpacity;
-    u.hasMask!.value = this.guides.mask && this.loaded.mask ? 1 : 0;
+    this.shared.hasRef!.value = this.guides.reference && this.loaded.ref ? 1 : 0;
+    this.shared.refOpacity!.value = this.guides.refOpacity;
+    // mask guide: dim the whole image, then the coverage lights up what the game can show
+    const masking = this.guides.mask && this.cover.children.length > 0;
+    this.quad.material.uniforms.dim!.value = masking ? 1 : 0;
+    this.cover.visible = masking;
     if (this.lines) this.lines.visible = this.guides.layout;
   }
 
   /** 0 colour, 1 metallic, 2 roughness */
   setChannel(c: number): void {
-    this.quad.material.uniforms.channel!.value = c;
+    this.shared.channel!.value = c;
   }
 
   private request(vpath: string, kind: 'ref' | 'mask'): void {
@@ -185,8 +257,19 @@ export class SkinView {
     if (msg.kind === 'error') return;
     const tex = await makeTexture(msg, kind === 'ref', this.renderer, this.caps, (_k, m) => this.send({ type: 'log', level: 'warn', message: m }));
     if (!tex) return;
-    this.quad.material.uniforms[kind === 'ref' ? 'refTex' : 'maskTex']!.value = tex;
-    this.loaded[kind] = true;
+    if (kind === 'mask') {
+      this.masks.set(msg.vpath, tex);
+      for (const m of this.maskMaterials.values()) {
+        if (m.userData.mask !== msg.vpath) continue;
+        m.uniforms.maskTex!.value = tex;
+        m.uniforms.hasMask!.value = 1;
+      }
+      this.applyGuides();
+      this.onChange();
+      return;
+    }
+    this.shared.refTex!.value = tex;
+    this.loaded.ref = true;
     // the reference skin decides the canvas aspect (e.g. 8192x4096 = 2)
     if (kind === 'ref' && msg.kind === 'compressed') this.setAspect(msg.width / msg.height);
     if (kind === 'ref' && msg.kind === 'image') {
@@ -197,8 +280,18 @@ export class SkinView {
     this.onChange();
   }
 
-  state(): { layoutLines: number; refLoaded: boolean; maskLoaded: boolean; aspect: number } {
-    return { layoutLines: this.layoutCount, refLoaded: this.loaded.ref, maskLoaded: this.loaded.mask, aspect: this.aspect };
+  state(): { layoutLines: number; refLoaded: boolean; maskLoaded: boolean; masks: number; maskUVs: number[]; coverage: number; aspect: number } {
+    const wanted = new Set([...this.maskMaterials.values()].map((m) => m.userData.mask as string | undefined).filter((p): p is string => !!p));
+    return {
+      layoutLines: this.layoutCount,
+      refLoaded: this.loaded.ref,
+      maskLoaded: wanted.size > 0 && [...wanted].every((p) => this.masks.has(p)),
+      masks: wanted.size,
+      /** UV set each mask is read with (0 = the mesh's own UV, 1 = the skin UV) */
+      maskUVs: [...this.maskMaterials.values()].map((m) => m.uniforms.maskUV!.value as number),
+      coverage: this.cover.children.length,
+      aspect: this.aspect,
+    };
   }
 
   render(): void {
