@@ -17,7 +17,7 @@ _Last updated: 2026-11-28_
 | E3 | Multi-select, rotate/scale a group, pivots, mirror X | ✅ done (awaiting user's check) |
 | E4 | Snapping to mesh vertices/edges/faces | deferred (user, 2026-11-28) |
 | E5–E6 | Creating nodes/beams, CLI/MCP for agents | planned |
-| TX | Skin editor ([texture-editor-spec.md](texture-editor-spec.md)) | S1 done (S1a: Skin mode, flat view, background, live car; S1b: project save/open, PNG export) (awaiting user's check); S2 next |
+| TX | Skin editor ([texture-editor-spec.md](texture-editor-spec.md)) | S1 done (user checked); S2a done (shapes, select/move, layers list, undo); S2b (handles, point edit, properties) next |
 
 ## What works now
 **Viewer**
@@ -169,10 +169,18 @@ _Last updated: 2026-11-28_
 - Now the host offers a **skin template** per mesh material: the alphabetically first `<material>.skin.<name>` the vehicle defines whose colour is on the skin UV (vanilla etk800: `etk800.skin.carabinieri`, mask `etk800_main_c`, the same as the police skin). It is sent only when no global skin is equipped.
 - In Skin mode those slots draw through the template (a separate material), so the layout, the mask, locate and the live painting work as with a skin. Leaving Skin mode gives the slots their own material back. The HUD says which template is used.
 
+## Skin editor S2a: shapes (2026-11-29)
+- **Tools** (strip at the left of the flat view): **Select (V)**, **Rect (R)**, **Ellipse (E)**, **Polygon (P)**, **Line (L)**. Rect/ellipse/line: drag (Shift: square/circle); polygon: click points, then click the first point, double-click or Enter (Backspace drops the last point, Esc cancels). The shape shows on the car while you drag. After a shape the tool returns to Select with the shape selected (hold Shift to keep the tool).
+- **Select:** click (Shift adds/removes), drag to move. Arrows nudge one export pixel (Shift: 10). **Del** deletes, **Ctrl+D** duplicates, Esc deselects.
+- **Undo / Redo** (buttons, Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z): every edit, one step per finished drag, slider drag or colour pick; the background and export size too. 200 steps; cleared by New/Open.
+- **Layers panel** (right): top layer first; show/hide, lock (can't be picked on the canvas), double-click to rename, click to select, ▲▼ raise/lower, duplicate, delete.
+- **Fill:** colour, metallic, roughness and line width (export pixels) of the selection; the last fill used is also the fill for new shapes.
+- Shapes are stored in UV (`layers` in the `.skin.json`, docs/texture-editor-spec.md section 2) and painted into all three maps; rotation is in image pixels. Groups are in the file format already (see-through groups blend once); their UI comes in S2c.
+
 ## Skin editor: locate (2026-11-29, user request)
 - **Ctrl+click the car or the flat skin** in Skin mode: the same spot **blinks in both views** (a yellow ring, drawn on top so it shows through the car; blinks for 3 s, then stays). Esc or leaving Skin mode clears it.
 - **Car → skin:** the skin UV is interpolated from the clicked triangle's corners; the flat view pans to it if it is off screen. Other places on the car that show the same point of the skin blink too (shared UV islands). A material that isn't a skin material says so.
 - **Skin → car:** every visible skin-material triangle containing the point is found and the spot is placed on the car (all of them, merged within 5 mm). The HUD names the meshes, or says no part of the car shows that point.
 
 ## Next step
-Wait for the user's check of S1 (skin editor), and of E2, triangles and E3. Then skin editor S2: shapes (rect/ellipse/polygon/line), select/move/resize/rotate/point edit, layers + groups, undo/redo ([texture-editor-spec.md](texture-editor-spec.md) section 6). E4 is deferred. Later ideas are in [ideas.md](ideas.md).
+Skin editor S2b: resize/rotate handles, polygon point editing, properties panel (opacity, exact position/size/rotation). Then S2c: groups (nest, drag to reorder, group opacity). Still awaiting the user's check: E2, triangles, E3. E4 is deferred. Later ideas are in [ideas.md](ideas.md).

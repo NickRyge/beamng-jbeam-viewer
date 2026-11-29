@@ -19,6 +19,8 @@ import { TriangleLayer } from './triangles';
 import { blankSkin, SkinRaster, type SkinDoc } from './skinEdit';
 import { EXPORT_WIDTHS } from '../skin/project';
 import { LocateMarkers } from './locate';
+import { SkinPanel } from './skinPanel';
+import { SkinTools, TOOL_KEYS, type SkinTool, type ToolHost } from './skinTools';
 import { SkinView } from './skinView';
 import { centre, groupTransform, mirrorPartNames, mirrorPartner, mirrorX, selectionAxes, type Vec3 } from './groupEdit';
 import { MeshLayer, type Instance, type MaterialInfo, type MeshTier, type ViewLayer } from './meshes';
@@ -68,6 +70,7 @@ const frameBtn = $<HTMLButtonElement>('frame');
 const snapSelect = $<HTMLSelectElement>('snap');
 const showTris = $<HTMLInputElement>('showTris');
 const flatCanvas = $<HTMLCanvasElement>('flat');
+const flatOverlay = $<HTMLCanvasElement>('flatOverlay');
 const skinIn = {
   color: $<HTMLInputElement>('skinColor'),
   metal: $<HTMLInputElement>('skinMetal'),
@@ -202,7 +205,11 @@ renderer.setAnimationLoop(() => {
   renderer.render(scene, camera);
   editWire.updateLabels(camera, canvas, editMode && showLabels.checked);
   tris.resize(canvas.clientWidth, canvas.clientHeight);
-  if (skinMode) skinView?.render();
+  if (skinMode) {
+    flushSkinRender();
+    skinView?.render();
+    skinTools?.drawOverlay();
+  }
 });
 
 // ---------------------------------------------------------------- state
@@ -682,6 +689,154 @@ let locateMs = 0;
 let skinPath: string | undefined;
 let skinDirty = false;
 let skinNote = '';
+/** Shapes, selection and the layers panel (created with the flat view). */
+let skinTools: SkinTools | undefined;
+let skinPanel: SkinPanel | undefined;
+/** Redraw the skin canvases on the next frame (drags change the document many times per frame). */
+let skinRenderPending = false;
+/** Undo history: document snapshots (size, background, layers). */
+const skinUndo: string[] = [];
+const skinRedo: string[] = [];
+/** The state before a pointer/slider change in progress (one undo step when it ends). */
+let skinLiveBefore: string | undefined;
+
+/** Redraw the skin canvases now if a change is waiting. */
+function flushSkinRender(): void {
+  if (!skinRenderPending || !skinDoc) return;
+  skinRenderPending = false;
+  skinRaster.render(skinDoc);
+}
+
+const skinSnapshot = (d: SkinDoc) => JSON.stringify({ width: d.width, height: d.height, background: d.background, layers: d.layers });
+
+function pushSkinUndo(snap: string): void {
+  skinUndo.push(snap);
+  if (skinUndo.length > 200) skinUndo.shift();
+  skinRedo.length = 0;
+}
+
+/** After any change to the document: redraw, mark unsaved, refresh panels. */
+function skinChanged(): void {
+  skinRenderPending = true;
+  skinTools?.prune();
+  skinPanel?.render();
+  syncSkinInputs();
+  markSkinDirty();
+  renderHud();
+}
+
+function undoSkin(redo = false): void {
+  if (!skinDoc) return;
+  skinTools?.cancelDrawing();
+  const from = redo ? skinRedo : skinUndo;
+  const to = redo ? skinUndo : skinRedo;
+  const snap = from.pop();
+  if (!snap) return;
+  to.push(skinSnapshot(skinDoc));
+  Object.assign(skinDoc, JSON.parse(snap) as Partial<SkinDoc>);
+  skinChanged();
+}
+
+function resetSkinHistory(): void {
+  skinUndo.length = 0;
+  skinRedo.length = 0;
+  skinLiveBefore = undefined;
+  skinTools?.select([]);
+}
+
+const skinHost: ToolHost = {
+  doc: () => skinDoc,
+  edit: (fn) => {
+    if (!skinDoc) return;
+    skinHost.endLive(true);
+    pushSkinUndo(skinSnapshot(skinDoc));
+    fn(skinDoc);
+    skinChanged();
+  },
+  live: (fn) => {
+    if (!skinDoc) return;
+    skinLiveBefore ??= skinSnapshot(skinDoc);
+    fn(skinDoc);
+    skinChanged();
+  },
+  endLive: (keep) => {
+    const before = skinLiveBefore;
+    if (before === undefined || !skinDoc) return;
+    skinLiveBefore = undefined;
+    if (keep) pushSkinUndo(before);
+    else {
+      Object.assign(skinDoc, JSON.parse(before) as Partial<SkinDoc>);
+      skinChanged();
+    }
+  },
+  newMaterial: () => skinPanel?.defaults ?? { color: '#000714', metallic: 0.08, roughness: 0.48 },
+  lineWidth: () => (skinPanel?.lineWidthPx ?? 16) / (skinDoc?.height ?? 4096),
+  changed: () => {
+    skinPanel?.render();
+    for (const b of document.querySelectorAll<HTMLButtonElement>('#skinTools [data-tool]')) b.classList.toggle('on', b.dataset.tool === skinTools?.tool);
+    renderHud();
+  },
+};
+for (const b of document.querySelectorAll<HTMLButtonElement>('#skinTools [data-tool]')) b.addEventListener('click', () => skinTools?.setTool(b.dataset.tool as SkinTool));
+$<HTMLButtonElement>('skinUndo').addEventListener('click', () => undoSkin());
+$<HTMLButtonElement>('skinRedo').addEventListener('click', () => undoSkin(true));
+
+/** Keys in Skin mode (outside text fields). Returns whether the key was used. */
+function skinKey(e: KeyboardEvent): boolean {
+  const t = skinTools;
+  if (!t) return false;
+  const ctrl = e.ctrlKey || e.metaKey;
+  const key = e.key.toLowerCase();
+  if (ctrl && key === 'z') {
+    undoSkin(e.shiftKey);
+    return true;
+  }
+  if (ctrl && key === 'y') {
+    undoSkin(true);
+    return true;
+  }
+  if (ctrl && key === 'd') {
+    t.duplicateSelection();
+    return true;
+  }
+  if (ctrl || e.altKey) return false;
+  if (e.key === 'Escape') {
+    if (t.cancelDrawing()) return true;
+    if (locateNote) {
+      clearLocate();
+      renderHud();
+      return true;
+    }
+    if (t.selection.length) {
+      t.select([]);
+      return true;
+    }
+    return false;
+  }
+  if (e.key === 'Enter' && t.drawingPoints) {
+    t.closePolygon();
+    return true;
+  }
+  if (e.key === 'Backspace' || e.key === 'Delete') {
+    if (e.key === 'Backspace' && t.undoPolygonPoint()) return true;
+    t.deleteSelection();
+    return true;
+  }
+  const arrows: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+  const a = arrows[e.key];
+  if (a && skinDoc) {
+    const n = e.shiftKey ? 10 : 1;
+    t.nudge((a[0] * n) / skinDoc.width, (a[1] * n) / skinDoc.height);
+    return true;
+  }
+  const tool = TOOL_KEYS[key];
+  if (tool) {
+    t.setTool(tool);
+    return true;
+  }
+  return false;
+}
+
 /** Export clicked on a never-saved project: save first, then export. */
 let exportAfterSave = false;
 let skinBusy = false;
@@ -699,9 +854,12 @@ function enterSkin(): void {
     skinView = new SkinView(flatCanvas, send, skinRaster.textures);
     skinView.onChange = renderHud;
     skinView.onLocate = locateFromFlat;
+    skinTools = new SkinTools(skinView, flatCanvas, flatOverlay, skinHost);
+    skinPanel = new SkinPanel($('skinPanel'), skinTools, skinHost);
   }
   skinDoc ??= newSkinDoc();
   syncSkinInputs();
+  skinHost.changed();
   skinRaster.render(skinDoc);
   meshes.setSkinOverride(skinRaster.textures);
   layerBeforeSkin = meshes.getLayer();
@@ -770,13 +928,12 @@ function syncSkinInputs(): void {
   skinIn.rough.value = String(Math.round(skinDoc.background.roughness * 100));
 }
 
+// background: one undo step per slider drag / colour pick
 for (const el2 of [skinIn.color, skinIn.metal, skinIn.rough]) {
-  el2.addEventListener('input', () => {
-    if (!skinDoc) return;
-    skinDoc.background = { color: skinIn.color.value, metallic: Number(skinIn.metal.value) / 100, roughness: Number(skinIn.rough.value) / 100 };
-    skinRaster.render(skinDoc);
-    markSkinDirty();
-  });
+  el2.addEventListener('input', () =>
+    skinHost.live((d) => (d.background = { color: skinIn.color.value, metallic: Number(skinIn.metal.value) / 100, roughness: Number(skinIn.rough.value) / 100 })),
+  );
+  el2.addEventListener('change', () => skinHost.endLive(true));
 }
 skinIn.size.addEventListener('change', () => setSkinSize(Number(skinIn.size.value)));
 skinIn.newBtn.addEventListener('click', () => skinFileAction('new'));
@@ -842,11 +999,11 @@ function markSkinDirty(): void {
 /** Export width (height keeps the aspect); stored in the project. */
 function setSkinSize(width: number): void {
   if (!skinDoc || !(width > 0) || width === skinDoc.width) return;
-  const aspect = skinDoc.width / skinDoc.height;
-  skinDoc.width = width;
-  skinDoc.height = Math.max(1, Math.round(width / aspect));
-  syncSkinInputs();
-  markSkinDirty();
+  skinHost.edit((d) => {
+    const aspect = d.width / d.height;
+    d.width = width;
+    d.height = Math.max(1, Math.round(width / aspect));
+  });
 }
 
 /** New / Open / Save / Save as / Export: the host shows the dialogs and touches the files. */
@@ -906,9 +1063,10 @@ function onSkinResult(r: Extract<HostToWebview, { type: 'skin/result' }>): void 
     case 'open':
       skinDoc = r.doc ?? newSkinDoc();
       skinPath = r.path;
-      skinDirty = false;
       skinNote = r.action === 'open' ? `Opened ${baseName(r.path ?? '')}${r.message ? ` (${r.message})` : ''}` : 'New blank skin';
-      syncSkinInputs();
+      resetSkinHistory();
+      skinChanged();
+      skinDirty = false;
       skinRaster.render(skinDoc);
       break;
     case 'save':
@@ -945,7 +1103,13 @@ skinIn.lit.addEventListener('change', applyCarLayer);
 skinIn.fit.addEventListener('click', () => skinView?.fit());
 
 function skinHud(): string[] {
-  const lines = ['🎨 Skin editor (S1: background only so far)'];
+  const lines = ['🎨 Skin editor'];
+  if (skinTools && skinDoc) {
+    const t = skinTools;
+    lines.push(
+      `Tool: ${t.tool}${t.drawingPoints ? ` (${t.drawingPoints} points; Enter or click the first point to close, Esc cancels)` : ''} · ${skinDoc.layers.length} layer(s) · ${t.selection.length} selected · undo ${skinUndo.length} / redo ${skinRedo.length}`,
+    );
+  }
   const info = skinInfo;
   if (!info || !info.materials.length) {
     lines.push('No skin to paint: the config equips none, and no materials.json of the vehicle defines a <material>.skin.<name> on the skin UV.');
@@ -1475,9 +1639,8 @@ window.addEventListener('keydown', (e) => {
     navigate(e.key === 'ArrowLeft' ? -1 : 1);
     return;
   }
-  if (skinMode && e.key === 'Escape' && locateNote) {
-    clearLocate();
-    renderHud();
+  if (skinMode && !['INPUT', 'SELECT'].includes((e.target as HTMLElement).tagName) && skinKey(e)) {
+    e.preventDefault();
     return;
   }
   if (!editMode || e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement).tagName === 'INPUT') return;
@@ -1787,7 +1950,11 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
       view: skinView?.state(),
       overridden: meshes.skinOverridden(),
       templates: meshes.skinTemplateNames(),
-      centre: skinMode ? skinRaster.sample(0.5, 0.5) : undefined,
+      tool: skinTools?.tool,
+      selection: skinTools?.selection ?? [],
+      undo: skinUndo.length,
+      redo: skinRedo.length,
+      centre: skinMode ? (flushSkinRender(), skinRaster.sample(0.5, 0.5)) : undefined,
       doc: skinDoc,
       path: skinPath,
       dirty: skinDirty,
@@ -1819,6 +1986,17 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
   setMode: (mode: 'render' | 'jbeam' | 'skin'): void => modeSwitch.querySelector<HTMLElement>(`[data-mode="${mode}"]`)!.click(),
   /** Client (page) coordinates of a node, for clicking it in tests. */
   nodeScreen,
+  /** Page coordinates of a skin UV in the flat view (Skin mode). */
+  skinUvScreen: (u: number, v: number): [number, number] => {
+    const m = skinView!.screenMap();
+    const r = flatCanvas.getBoundingClientRect();
+    return [r.left + m.ox + u * m.aspect * m.k, r.top + m.oy + v * m.k];
+  },
+  /** RGBA of the rendered skin (colour, metallic, roughness) at a UV. */
+  skinSample: (u: number, v: number) => {
+    flushSkinRender();
+    return skinRaster.sample(u, v);
+  },
   /** A node's position as the viewer has it (BeamNG space). */
   nodePos: (i: number): number[] => posOf(i),
   /** Page coordinates of a BeamNG-space point. */

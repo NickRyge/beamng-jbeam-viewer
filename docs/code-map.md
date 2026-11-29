@@ -55,8 +55,9 @@ src/
                             (beams / other parts' beams / props / flexbody groups) as indices for the webview;
                             cursorForPart/partSrc (focus a part picked in the viewer), beamDetails (beam card)
   util/pmap.ts              Promise map with a concurrency limit
-  skin/project.ts           Skin project document (pure, shared with the webview): SkinDoc, blank skin, parse/validate,
-                            serialize, export file names (<name>.png, _metallic, _roughness)
+  skin/project.ts           Skin project document (pure, shared with the webview): SkinDoc with layers (shapes, groups),
+                            blank skin, parse/validate, serialize, layer tree helpers (walk/find/ids/effective flags),
+                            export file names (<name>.png, _metallic, _roughness)
   skin/files.ts             Skin project files on disk (no vscode): save/open the .skin.json, write an export into
                             <project dir>/<name>/ after checking PNG sizes and the "never over a used texture" guard
   protocol/
@@ -72,9 +73,13 @@ src/
                             edit bar, HUD, part overview, click cards, back/forward history, Frame / F, move gizmo -> edit/moveNodes); the extension
                             tracks the jbeam text cursor (cursorOf/postFocus/focusPart in extension.ts)
     groupEdit.ts            E3 math (pure): group transform about a pivot, mirror partners (l/r name, else -x), centre
-    skinEdit.ts             SkinRaster: draws a skin document per map (colour/metallic/roughness) into live CanvasTextures
+    skinEdit.ts             shapePath (shape -> Path2D in image pixels); SkinRaster: draws a skin document per map (colour/metallic/roughness) into live CanvasTextures
                             (flipY off: row 0 = v 0, like the skin PNGs), and at export size into PNGs (data maps red-only or grey)
-    skinView.ts             Skin editor flat view: own WebGL context, pan/zoom, channel view, layout/mask/reference guides
+    skinView.ts             Skin editor flat view: own WebGL context, pan/zoom, channel view, layout/mask/reference guides,
+                            screenMap (UV -> canvas pixels)
+    skinTools.ts            Skin editor tools on the flat view: select/move, rect/ellipse/polygon/line, picking (Path2D),
+                            selection edits (nudge/delete/duplicate), overlay (outlines, polygon guide); edits via ToolHost
+    skinPanel.ts            Skin editor layers list (visibility, lock, rename, restack) + fill of the selection
     locate.ts               Skin editor "where is this?" markers (blinking ring sprites, on top) for the car and the flat
                             view; the lookups are MeshLayer.skinUvAt (car hit -> skin UV) and skinPointsAt (UV -> car spots)
     textures.ts             Host texture message -> three.js texture (shared by the car view and the flat view)

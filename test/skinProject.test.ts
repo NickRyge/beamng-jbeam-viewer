@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { exportDir, pngSize, readProject, writeExport, writeProject } from '../src/skin/files';
-import { blankSkin, exportFileNames, nameFromFile, parseSkinDoc, safeName, serializeSkinDoc } from '../src/skin/project';
+import { blankSkin, effectiveFlags, exportFileNames, idMaker, nameFromFile, parseSkinDoc, safeName, serializeSkinDoc, type SkinDoc } from '../src/skin/project';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'skin-project-'));
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -41,6 +41,48 @@ describe('skin project document', () => {
     // colours are stored lower case; unknown keys are dropped
     const r = parseSkinDoc(JSON.stringify({ ...doc, extra: 1, background: { ...doc.background, color: '#E8EEF0' } }));
     expect(r).toEqual({ doc });
+  });
+});
+
+describe('skin layers', () => {
+  const mat = { color: '#000714', metallic: 0.08, roughness: 0.48 };
+  const doc: SkinDoc = {
+    ...blankSkin('etk800'),
+    layers: [
+      { id: 'l1', name: 'Navy', visible: true, locked: false, opacity: 1, type: 'shape', kind: 'rect', rotation: 0.3, box: { x: 0.5, y: 0.5, w: 0.1, h: 0.05 }, material: mat },
+      {
+        id: 'l2',
+        name: 'Ticks',
+        visible: false,
+        locked: true,
+        opacity: 0.5,
+        type: 'group',
+        open: true,
+        children: [{ id: 'l3', name: 'Tick', visible: true, locked: false, opacity: 1, type: 'shape', kind: 'line', rotation: 0, points: [[0.1, 0.1], [0.2, 0.1]], width: 0.004, material: mat }],
+      },
+    ],
+  };
+
+  it('round-trips shapes and groups; reports bad layers', () => {
+    expect(parseSkinDoc(serializeSkinDoc(doc))).toEqual({ doc });
+    const bad = (layer: unknown) => parseSkinDoc(JSON.stringify({ ...doc, layers: [layer] }));
+    const rect = doc.layers[0]!;
+    expect(bad({ ...rect, kind: 'star' })).toMatchObject({ error: 'layers[0].kind: expected rect, ellipse, polygon or line' });
+    expect(bad({ ...rect, box: { x: 0, y: 0, w: -1, h: 1 } })).toMatchObject({ error: expect.stringContaining('layers[0].box') });
+    expect(bad({ ...rect, kind: 'polygon', box: undefined, points: [[0, 0], [1, 1]] })).toMatchObject({ error: 'layers[0].points: expected at least 3 [u, v] points' });
+    expect(bad({ ...rect, type: 'thing' })).toMatchObject({ error: 'layers[0].type: expected "shape" or "group"' });
+    expect(parseSkinDoc(JSON.stringify({ ...doc, layers: [rect, { ...rect }] }))).toMatchObject({ error: 'layers[1].id: "l1" is used twice' });
+    // older files without layers open with none
+    const { layers: _l, ...noLayers } = doc;
+    expect(parseSkinDoc(JSON.stringify(noLayers))).toMatchObject({ doc: { layers: [] } });
+  });
+
+  it('hands out unused ids; groups pass hidden/locked down', () => {
+    const next = idMaker(doc);
+    expect([next(), next()]).toEqual(['l4', 'l5']);
+    expect(effectiveFlags(doc, 'l1')).toEqual({ visible: true, locked: false });
+    expect(effectiveFlags(doc, 'l3')).toEqual({ visible: false, locked: true });
+    expect(effectiveFlags(doc, 'nope')).toEqual({ visible: false, locked: true });
   });
 });
 

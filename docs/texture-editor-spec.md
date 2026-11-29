@@ -1,6 +1,6 @@
 # Skin editor spec (draft)
 
-_Status: agreed 2026-11-29. S1 built (S1a: Skin mode, flat view with layout/mask/reference, background material, live car; S1b: project save/open, PNG export); S2 (shapes, layers, undo) next._
+_Status: agreed 2026-11-29. S1 built. S2a built (shapes, select/move, layers list, undo); S2b (handles, point edit, properties) and S2c (groups UI) next._
 
 ## Goal
 Make full-body skins for BeamNG vehicles in a **simplified Photoshop**, inside the viewer:

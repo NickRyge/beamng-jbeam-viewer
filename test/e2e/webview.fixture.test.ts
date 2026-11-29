@@ -1006,7 +1006,7 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     at = h.fromWebview.length;
     await h.page.click('#skinOpen');
     expect((await next('skin/open', at)).dirty).toBe(false);
-    const opened: SkinDoc = { version: 1, name: 'other', vehicle: 'fixture', width: 2048, height: 1024, background: { color: '#00ff00', metallic: 0, roughness: 1 } };
+    const opened: SkinDoc = { version: 1, name: 'other', vehicle: 'fixture', width: 2048, height: 1024, background: { color: '#00ff00', metallic: 0, roughness: 1 }, layers: [] };
     await result({ action: 'open', ok: true, path: '/m/skins/other.skin.json', doc: opened, message: 'made for fixture' });
     s = await skin();
     expect(s.doc).toEqual(opened);
@@ -1102,7 +1102,8 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(l.note).toMatch(/spot\(s\) on the car \(skinned\)/);
 
     // a point of the image no triangle uses
-    await ctrlClick(flat.x + flat.width * 0.8, flat.y + flat.height * 0.3);
+    // (low on the right: the layers panel covers the upper right)
+    await ctrlClick(flat.x + flat.width * 0.8, flat.y + flat.height * 0.75);
     l = await locate();
     expect(l.uv![0]).toBeGreaterThan(0.75); // right of the skin triangle
     expect(l.car).toEqual([]);
@@ -1161,6 +1162,149 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(Object.fromEntries(Object.keys(colors(before)).map((k) => [k, after[k]]))).toEqual(colors(before));
     expect(h.problems()).toEqual([]);
   }, 60_000);
+
+  it('Skin shapes (S2a): draw rect/ellipse/line/polygon, select + move, fill, undo/redo, layers panel, keys; shapes paint all three maps and are saved', async () => {
+    type V = {
+      __beamngViewer: {
+        setMode(m: string): void;
+        skinUvScreen(u: number, v: number): [number, number];
+        skinSample(u: number, v: number): { color: number[]; metallic: number[]; roughness: number[] };
+      };
+    };
+    type Shape = { id: string; name: string; kind: string; visible: boolean; locked: boolean; box?: { x: number; y: number; w: number; h: number }; points?: number[][]; width?: number; material: { color: string } };
+    type Skin = { doc: { layers: Shape[]; height: number; width: number }; tool: string; selection: string[]; undo: number; redo: number };
+    const skin = async () => ((await h.state()) as unknown as { skin: Skin }).skin;
+    const at = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinUvScreen(a!, b!), [u, v]);
+    const sample = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinSample(a!, b!), [u, v]);
+    const drag = async (a: [number, number], b: [number, number]) => {
+      const [x0, y0] = await at(...a);
+      const [x1, y1] = await at(...b);
+      await h.page.mouse.move(x0, y0);
+      await h.page.mouse.down();
+      await h.page.mouse.move(x1, y1, { steps: 4 });
+      await h.page.mouse.up();
+      await h.nextFrames(1);
+    };
+    const click = async (u: number, v: number, mods: string[] = []) => {
+      const [x, y] = await at(u, v);
+      for (const m of mods) await h.page.keyboard.down(m);
+      await h.page.mouse.click(x, y);
+      for (const m of mods) await h.page.keyboard.up(m);
+      await h.nextFrames(1);
+    };
+    const near = (a: number, b: number, eps = 0.01) => Math.abs(a - b) <= eps;
+
+    for (const m of MESSAGES) await h.send(m);
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    await h.send({ type: 'skin/result', action: 'new', ok: true, doc: null });
+    await h.page.click('#skinFit');
+    await h.nextFrames(2);
+    expect((await skin()).doc.layers).toEqual([]);
+    expect(await h.page.locator('#layerList').innerText()).toContain('No layers yet');
+
+    // rectangle (key R): drag corner to corner; the tool goes back to Select with the new shape selected
+    await h.page.keyboard.press('r');
+    expect((await skin()).tool).toBe('rect');
+    await drag([0.35, 0.45], [0.5, 0.6]);
+    let s = await skin();
+    expect(s.doc.layers.map((l) => l.kind)).toEqual(['rect']);
+    const rect = s.doc.layers[0]!;
+    expect(near(rect.box!.x, 0.425) && near(rect.box!.y, 0.525) && near(rect.box!.w, 0.15) && near(rect.box!.h, 0.15)).toBe(true);
+    expect([s.tool, s.selection, s.undo]).toEqual(['select', [rect.id], 1]);
+    // it paints all three maps with the fill for new shapes (navy, metal 0.08, rough 0.48)
+    let px = await sample(0.425, 0.525);
+    expect([px.color, px.metallic[0], px.roughness[0]]).toEqual([[0, 7, 20, 255], 20, 122]);
+
+    // fill of the selection: one undo step
+    await h.page.locator('#fillColor').evaluate((el: HTMLInputElement) => {
+      el.value = '#ffff06';
+      el.dispatchEvent(new Event('input'));
+      el.dispatchEvent(new Event('change'));
+    });
+    s = await skin();
+    expect([s.doc.layers[0]!.material.color, s.undo]).toEqual(['#ffff06', 2]);
+    expect((await sample(0.425, 0.525)).color).toEqual([255, 255, 6, 255]);
+
+    // ellipse (button), line (key L), polygon (key P: three clicks + Enter)
+    await h.page.click('#toolEllipse');
+    await drag([0.52, 0.62], [0.6, 0.7]);
+    await h.page.keyboard.press('l');
+    await drag([0.3, 0.75], [0.45, 0.75]);
+    await h.page.keyboard.press('p');
+    for (const [u, v] of [[0.6, 0.75], [0.68, 0.75], [0.64, 0.85]] as const) await click(u, v);
+    expect(await h.page.locator('#hud').innerText()).toContain('3 points');
+    await h.page.keyboard.press('Enter');
+    s = await skin();
+    expect(s.doc.layers.map((l) => l.kind)).toEqual(['rect', 'ellipse', 'line', 'polygon']);
+    const [, ellipse, line, poly] = s.doc.layers as [Shape, Shape, Shape, Shape];
+    expect(line.width! * s.doc.height).toBeCloseTo(16, 5);
+    expect(poly.points!.length).toBe(3);
+    expect(s.selection).toEqual([poly.id]);
+    expect((await sample(0.64, 0.78)).color).toEqual([255, 255, 6, 255]); // drawn with the last fill (yellow)
+
+    // select + move: drag the rectangle; undo / redo
+    await h.page.keyboard.press('v');
+    await drag([0.4, 0.5], [0.45, 0.5]);
+    s = await skin();
+    const moved = s.doc.layers[0]!.box!.x;
+    expect(near(moved, 0.475)).toBe(true);
+    const undoBefore = s.undo;
+    await h.page.keyboard.press('Control+z');
+    expect(near((await skin()).doc.layers[0]!.box!.x, 0.425)).toBe(true);
+    await h.page.keyboard.press('Control+y');
+    s = await skin();
+    expect([near(s.doc.layers[0]!.box!.x, moved, 1e-9), s.undo]).toEqual([true, undoBefore]);
+
+    // Shift+click adds to the selection; Delete removes both; undo brings them back
+    await click(0.475, 0.525);
+    await click(0.56, 0.66, ['Shift']);
+    expect((await skin()).selection).toEqual([rect.id, ellipse.id]);
+    await h.page.keyboard.press('Delete');
+    expect((await skin()).doc.layers.map((l) => l.kind)).toEqual(['line', 'polygon']);
+    await h.page.keyboard.press('Control+z');
+    expect((await skin()).doc.layers.map((l) => l.kind)).toEqual(['rect', 'ellipse', 'line', 'polygon']);
+
+    // layers panel: top layer first; hide, lock, rename, raise, select from the list
+    const rows = h.page.locator('#layerList .lrow');
+    expect(await rows.count()).toBe(4);
+    expect(await rows.nth(0).getAttribute('data-id')).toBe(poly.id);
+    await rows.nth(0).locator('.eye').click();
+    expect((await skin()).doc.layers[3]!.visible).toBe(false);
+    expect((await sample(0.64, 0.78)).color).not.toEqual([255, 255, 6, 255]);
+    await h.page.locator(`#layerList .lrow[data-id="${line.id}"] .lock`).click();
+    await click(0.375, 0.75); // a locked line can't be picked on the canvas
+    expect((await skin()).selection).toEqual([]);
+    await h.page.locator(`#layerList .lrow[data-id="${rect.id}"] .lname`).dblclick();
+    await h.page.locator('#layerList input.lname').fill('Navy block');
+    await h.page.keyboard.press('Enter');
+    expect((await skin()).doc.layers[0]!.name).toBe('Navy block');
+    await h.page.locator(`#layerList .lrow[data-id="${rect.id}"]`).click();
+    await h.page.click('#layerUp');
+    expect((await skin()).doc.layers.map((l) => l.id)).toEqual([ellipse.id, rect.id, line.id, poly.id]);
+
+    // Ctrl+D duplicates above the original; arrows nudge by one export pixel; Esc deselects
+    await h.page.keyboard.press('Control+d');
+    s = await skin();
+    expect(s.doc.layers.length).toBe(5);
+    const copy = s.doc.layers[2]!;
+    expect([copy.name, s.selection]).toEqual(['Navy block copy', [copy.id]]);
+    const x0 = copy.box!.x;
+    await h.page.keyboard.press('ArrowRight');
+    expect((await skin()).doc.layers[2]!.box!.x).toBeCloseTo(x0 + 1 / s.doc.width, 9);
+    await h.page.keyboard.press('Escape');
+    expect((await skin()).selection).toEqual([]);
+
+    // Save sends the layers along
+    const from = h.fromWebview.length;
+    await h.page.click('#skinSave');
+    await h.nextFrames(1);
+    const save = h.fromWebview.slice(from).find((m) => m.type === 'skin/save') as Extract<WebviewToHost, { type: 'skin/save' }>;
+    expect(save.doc.layers.map((l) => l.id)).toEqual((await skin()).doc.layers.map((l) => l.id));
+    await h.send({ type: 'skin/result', action: 'saveAs', ok: false, cancelled: true });
+
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    expect(h.problems()).toEqual([]);
+  }, 90_000);
 });
 
 /** Edit focus on part /car of the fixture: node a and beam b-c on the cursor line, wheel node c attached, d mesh-bound. */

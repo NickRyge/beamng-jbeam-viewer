@@ -86,6 +86,26 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   body.skinning { --side: 0px; }
   body.skinning #side, body.skinning #toolbar { display: none; }
   body.skinning #flat { display: block; }
+  #flatOverlay { position: absolute; left: 50%; top: 0; width: 50%; height: 100%; display: none; pointer-events: none; }
+  body.skinning #flatOverlay { display: block; }
+  #skinTools, #skinPanel { position: absolute; display: none; background: var(--vscode-editorWidget-background, #252526); border-radius: 4px; padding: 4px; user-select: none; }
+  body.skinning #skinTools, body.skinning #skinPanel { display: flex; flex-direction: column; gap: 3px; }
+  #skinTools { left: calc(50% + 8px); top: 110px; }
+  #skinTools button.on { background: var(--vscode-button-background, #0e639c); color: var(--vscode-button-foreground, #fff); }
+  #skinPanel { right: 8px; top: 110px; width: 230px; max-height: calc(100% - 130px); }
+  #skinPanel .head { display: flex; gap: 3px; align-items: center; }
+  #skinPanel .head b { flex: 1; }
+  #layerList { overflow-y: auto; min-height: 40px; max-height: 45vh; }
+  .lrow { display: flex; gap: 4px; align-items: center; padding: 2px 4px; cursor: pointer; border-radius: 2px; white-space: nowrap; }
+  .lrow:hover { background: var(--vscode-list-hoverBackground, #2a2d2e); }
+  .lrow.sel { background: var(--vscode-list-activeSelectionBackground, #04395e); }
+  .lrow.hidden .lname { opacity: .45; }
+  .lrow .ltog { width: 16px; text-align: center; opacity: .8; }
+  .lrow .lname { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+  .lrow input.lname { font: inherit; color: inherit; background: var(--vscode-input-background, #3c3c3c); border: 1px solid var(--vscode-focusBorder, #007fd4); padding: 0 2px; }
+  #skinProps label { display: flex; justify-content: space-between; gap: 6px; align-items: center; }
+  #skinProps input[type=range] { width: 110px; }
+  #skinProps input[type=number] { width: 60px; }
   body.skinning #view { left: 0; width: 50%; }
   body.skinning #hud { right: auto; left: 8px; top: 44px; max-width: calc(50% - 24px); }
   #skinbar { position: absolute; left: calc(50% + 8px); right: 8px; top: 8px; display: none; gap: 6px; flex-wrap: wrap; align-items: center; }
@@ -161,6 +181,32 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <label title="The vehicle's current skin, faded under the canvas, to rebuild it"><input type="checkbox" id="gRef"> Reference <input type="range" id="gRefOpacity" min="0" max="100" value="50"></label>
   <label title="Show the car with studio lighting (metallic, roughness, clear coat)"><input type="checkbox" id="skinLit" checked> Lit car</label>
   <button id="skinFit" type="button" title="Show the whole skin image">Fit</button>
+</div>
+<canvas id="flatOverlay"></canvas>
+<div id="skinTools" title="Tools (keys in brackets). Shift while drawing: square / circle; Shift after a shape keeps the tool.">
+  <button id="toolSelect" type="button" data-tool="select" title="Select and move (V). Shift+click adds.">Select</button>
+  <button id="toolRect" type="button" data-tool="rect" title="Rectangle (R): drag corner to corner">Rect</button>
+  <button id="toolEllipse" type="button" data-tool="ellipse" title="Ellipse (E): drag corner to corner">Ellipse</button>
+  <button id="toolPolygon" type="button" data-tool="polygon" title="Polygon (P): click points; click the first point, double-click or Enter to close; Backspace removes the last point">Polygon</button>
+  <button id="toolLine" type="button" data-tool="line" title="Line (L): drag from start to end">Line</button>
+  <button id="skinUndo" type="button" title="Undo (Ctrl+Z)">↶ Undo</button>
+  <button id="skinRedo" type="button" title="Redo (Ctrl+Y / Ctrl+Shift+Z)">↷ Redo</button>
+</div>
+<div id="skinPanel">
+  <div class="head"><b>Layers</b>
+    <button id="layerUp" type="button" title="Raise the selected layers">▲</button>
+    <button id="layerDown" type="button" title="Lower the selected layers">▼</button>
+    <button id="layerDup" type="button" title="Duplicate (Ctrl+D)">⧉</button>
+    <button id="layerDel" type="button" title="Delete (Del)">🗑</button>
+  </div>
+  <div id="layerList"></div>
+  <div id="skinProps">
+    <b id="fillLabel">Fill for new shapes</b>
+    <label>Colour <input type="color" id="fillColor" value="#000714"></label>
+    <label>Metal <input type="range" id="fillMetal" min="0" max="100" value="8"></label>
+    <label>Rough <input type="range" id="fillRough" min="0" max="100" value="48"></label>
+    <label title="Line width in pixels of the export height">Line width <input type="number" id="fillWidth" min="1" max="2000" value="16"></label>
+  </div>
 </div>
 <div id="labels"></div>
 <div id="overview"><div class="head">Pick a part to edit (or put the text cursor in a .jbeam part)</div><input id="partFilter" type="text" placeholder="Filter parts"><div id="partList"></div></div>

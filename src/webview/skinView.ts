@@ -328,6 +328,19 @@ export class SkinView {
   }
 
   /** Canvas pixel -> UV (0..1, may be outside). */
+  /**
+   * Skin UV -> canvas pixels (CSS): x = ox + u * aspect * k, y = oy + v * k. k = pixels per image height,
+   * so a shape drawn with shapePath(s, aspect * k, k) and translated by (ox, oy) sits on the image.
+   */
+  screenMap(): { ox: number; oy: number; k: number; aspect: number } {
+    const w = this.canvas.clientWidth;
+    const h = Math.max(this.canvas.clientHeight, 1);
+    const halfH = this.view.height / 2;
+    const halfW = halfH * (w / h);
+    const k = h / this.view.height;
+    return { ox: -(this.view.x - halfW) * k, oy: (this.view.y + halfH) * k, k, aspect: this.aspect };
+  }
+
   toUV(clientX: number, clientY: number): [number, number] {
     const r = this.canvas.getBoundingClientRect();
     const halfH = this.view.height / 2;
