@@ -2,6 +2,7 @@
 // type and UI path so a crash in the webview fails `npm test`.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PROTOCOL_VERSION, type EditFocusMsg, type HostToWebview, type MeshDataMsg, type WebviewToHost } from '../../src/protocol/messages';
+import type { SkinDoc } from '../../src/skin/project';
 import { findBrowser, WebviewHarness } from './harness';
 
 function cube(key: string, material: string, origin: [number, number, number]): MeshDataMsg {
@@ -916,6 +917,129 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
     expect((await skin()).mode).toBe(true);
     expect(await h.page.evaluate(() => document.body.classList.contains('editing'))).toBe(false);
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
+
+  it('Skin files (S1b): save before the first export, PNGs at the picked size, red-only or grey data maps, open, new, errors, host commands', async () => {
+    type V = { __beamngViewer: { setMode(m: string): void } };
+    type SkinFile = { doc: SkinDoc; path?: string; dirty: boolean; note: string; centre?: { color: number[] } };
+    const skin = async () => ((await h.state()) as unknown as { skin: SkinFile }).skin;
+    /** the next message of this type the webview sends after `from` */
+    const next = async <T extends WebviewToHost['type']>(type: T, from: number): Promise<Extract<WebviewToHost, { type: T }>> => {
+      for (let i = 0; i < 200; i++) {
+        const m = h.fromWebview.slice(from).find((x) => x.type === type);
+        if (m) return m as Extract<WebviewToHost, { type: T }>;
+        await h.page.waitForTimeout(25);
+      }
+      throw new Error(`no ${type} from the webview`);
+    };
+    const result = async (r: Omit<Extract<HostToWebview, { type: 'skin/result' }>, 'type'>) => {
+      await h.send({ type: 'skin/result', ...r });
+      await h.nextFrames(1);
+    };
+    const set = (id: string, v: string) =>
+      h.page.locator(`#${id}`).evaluate((el: HTMLInputElement, val) => {
+        el.value = val;
+        el.dispatchEvent(new Event(el.tagName === 'SELECT' ? 'change' : 'input'));
+      }, v);
+    /** decode an exported PNG in the browser and read its centre pixel */
+    const pixel = async (bytes: unknown): Promise<number[]> => {
+      const arr = bytes instanceof Uint8Array ? Array.from(bytes) : Object.values(bytes as Record<string, number>);
+      return h.page.evaluate(async (a) => {
+        const bmp = await createImageBitmap(new Blob([new Uint8Array(a)], { type: 'image/png' }));
+        const c = document.createElement('canvas');
+        c.width = bmp.width;
+        c.height = bmp.height;
+        const ctx = c.getContext('2d')!;
+        ctx.drawImage(bmp, 0, 0);
+        return [...Array.from(ctx.getImageData(bmp.width >> 1, bmp.height >> 1, 1, 1).data), bmp.width, bmp.height];
+      }, arr);
+    };
+
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    await set('skinColor', '#336699');
+    await set('skinMetal', '100');
+    await set('skinRough', '20');
+    let s = await skin();
+    expect(s.dirty).toBe(true);
+    expect(s.path).toBeUndefined();
+    const aspect = s.doc.width / s.doc.height;
+
+    // export size: the picked width, height keeps the aspect
+    await set('skinSize', '1024');
+    s = await skin();
+    expect([s.doc.width, s.doc.height]).toEqual([1024, Math.round(1024 / aspect)]);
+
+    // Export on a never-saved project: save first (host asks where), then the PNGs
+    let at = h.fromWebview.length;
+    await h.page.click('#skinExport');
+    const save = await next('skin/save', at);
+    expect(save.path).toBeUndefined();
+    expect(save.doc.background).toEqual({ color: '#336699', metallic: 1, roughness: 0.2 });
+    at = h.fromWebview.length;
+    await result({ action: 'save', ok: true, path: 'C:\\mods\\police\\skins\\test.skin.json', doc: { ...save.doc, name: 'test' } });
+    let exp = await next('skin/export', at);
+    expect(exp.path).toBe('C:\\mods\\police\\skins\\test.skin.json');
+    expect(exp.data).toBe('red');
+    expect(exp.files.map((f) => f.map)).toEqual(['color', 'metallic', 'roughness']);
+    const h2 = Math.round(1024 / aspect);
+    expect(await pixel(exp.files[0]!.bytes)).toEqual([0x33, 0x66, 0x99, 255, 1024, h2]);
+    expect(await pixel(exp.files[1]!.bytes)).toEqual([255, 0, 0, 255, 1024, h2]); // red channel only
+    expect(await pixel(exp.files[2]!.bytes)).toEqual([51, 0, 0, 255, 1024, h2]);
+    await result({ action: 'export', ok: true, path: exp.path, files: ['C:\\mods\\police\\skins\\test\\test.png', 'C:\\mods\\police\\skins\\test\\test_metallic.png', 'C:\\mods\\police\\skins\\test\\test_roughness.png'] });
+    s = await skin();
+    expect(s.dirty).toBe(false);
+    expect(s.doc.name).toBe('test');
+    expect(s.note).toBe('Exported 3 PNGs to C:\\mods\\police\\skins\\test: test.png, test_metallic.png, test_roughness.png');
+
+    // a saved project exports straight away; grey data maps
+    await set('skinData', 'grey');
+    at = h.fromWebview.length;
+    await h.page.click('#skinExport');
+    exp = await next('skin/export', at);
+    expect(h.fromWebview.slice(at).some((m) => m.type === 'skin/save')).toBe(false);
+    expect(await pixel(exp.files[1]!.bytes)).toEqual([255, 255, 255, 255, 1024, h2]);
+    await result({ action: 'export', ok: true, path: exp.path, files: [] });
+
+    // Open: the host's document replaces the canvas
+    at = h.fromWebview.length;
+    await h.page.click('#skinOpen');
+    expect((await next('skin/open', at)).dirty).toBe(false);
+    const opened: SkinDoc = { version: 1, name: 'other', vehicle: 'fixture', width: 2048, height: 1024, background: { color: '#00ff00', metallic: 0, roughness: 1 } };
+    await result({ action: 'open', ok: true, path: '/m/skins/other.skin.json', doc: opened, message: 'made for fixture' });
+    s = await skin();
+    expect(s.doc).toEqual(opened);
+    expect(s.path).toBe('/m/skins/other.skin.json');
+    expect(s.centre!.color).toEqual([0, 255, 0, 255]);
+    expect(await h.page.locator('#skinSize').inputValue()).toBe('2048');
+    expect(await h.page.locator('#skinColor').inputValue()).toBe('#00ff00');
+    expect(s.note).toBe('Opened other.skin.json (made for fixture)');
+
+    // New with unsaved changes: the host asks; cancelled keeps everything, confirmed gives a blank skin
+    await set('skinColor', '#123456');
+    at = h.fromWebview.length;
+    await h.page.click('#skinNew');
+    expect((await next('skin/new', at)).dirty).toBe(true);
+    await result({ action: 'new', ok: false, cancelled: true });
+    s = await skin();
+    expect([s.dirty, s.doc.background.color, s.note]).toEqual([true, '#123456', '']);
+    await result({ action: 'new', ok: true, doc: null });
+    s = await skin();
+    expect([s.dirty, s.path, s.doc.name, s.doc.background.color]).toEqual([false, undefined, 'new_skin', '#ffffff']);
+
+    // a failed save is shown, not swallowed; Save as from the host (the VS Code test path)
+    at = h.fromWebview.length;
+    await h.page.click('#skinSave');
+    expect((await next('skin/save', at)).saveAs).toBe(false);
+    await result({ action: 'save', ok: false, message: 'disk full' });
+    expect((await skin()).note).toBe('⚠ Save failed: disk full');
+    at = h.fromWebview.length;
+    await h.send({ type: 'skin/command', action: 'saveAs' });
+    expect((await next('skin/save', at)).saveAs).toBe(true);
+    await result({ action: 'saveAs', ok: false, cancelled: true });
+    expect(await h.page.locator('#hud').innerText()).toContain('Project: new_skin (not saved)');
+
     await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
     expect(h.problems()).toEqual([]);
   }, 60_000);

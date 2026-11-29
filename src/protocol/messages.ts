@@ -2,7 +2,9 @@
  * Typed messages between the extension host and the webview.
  * Both sides import this file. Bump PROTOCOL_VERSION on breaking changes.
  */
-export const PROTOCOL_VERSION = 4;
+import type { DataMode, SkinDoc, SkinMap } from '../skin/project';
+
+export const PROTOCOL_VERSION = 5;
 
 export interface SrcRef {
   vpath: string;
@@ -250,6 +252,9 @@ export interface TriangleDetailsMsg {
   src?: SrcRef;
 }
 
+/** Skin editor file actions (docs/texture-editor-spec.md section 4). */
+export type SkinAction = 'new' | 'open' | 'save' | 'saveAs' | 'export';
+
 export type HostToWebview =
   | { type: 'vehicle/show'; version: number; vehicle: VehicleSummary }
   /** reload: a live reload after file changes; the webview keeps camera, visibility, selection and layer. */
@@ -272,7 +277,23 @@ export type HostToWebview =
   | { type: 'edit/focus'; focus: EditFocusMsg | null; note?: string; pinned: boolean }
   /** Resolved properties of one beam (answer to inspect/beam). */
   | { type: 'inspect/beam'; index: number; details: BeamDetailsMsg }
-  | { type: 'inspect/triangle'; index: number; details: TriangleDetailsMsg };
+  | { type: 'inspect/triangle'; index: number; details: TriangleDetailsMsg }
+  /** Do what the skin bar's button does (the VS Code tests drive the editor through this). */
+  | { type: 'skin/command'; action: SkinAction; width?: number; data?: DataMode }
+  /**
+   * Answer to a skin file action. ok false + cancelled: the user closed a dialog. open/new: `doc` is the
+   * document to edit (new: null = a blank skin). save/export: `path` is the project file; export: `files` written.
+   */
+  | {
+      type: 'skin/result';
+      action: SkinAction;
+      ok: boolean;
+      cancelled?: boolean;
+      message?: string;
+      path?: string;
+      doc?: SkinDoc | null;
+      files?: string[];
+    };
 
 export type WebviewToHost =
   | { type: 'ready'; version: number }
@@ -292,4 +313,11 @@ export type WebviewToHost =
   /** Gizmo released: move these nodes by `delta` (final BeamNG space) in the jbeam text, unsaved. */
   | { type: 'edit/moveNodes'; moves: Array<{ node: number; delta: [number, number, number] }> }
   /** Keep the current focus while the cursor moves elsewhere. */
-  | { type: 'edit/pin'; pinned: boolean };
+  | { type: 'edit/pin'; pinned: boolean }
+  /** Write the project file: to `path`, or ask where (no path, or saveAs). */
+  | { type: 'skin/save'; doc: SkinDoc; path?: string; saveAs?: boolean }
+  /** Open / start a project; `dirty`: ask before dropping unsaved changes. */
+  | { type: 'skin/open'; dirty: boolean }
+  | { type: 'skin/new'; dirty: boolean }
+  /** Write the rasterized maps (PNG bytes) into the saved project's export folder. */
+  | { type: 'skin/export'; path: string; doc: SkinDoc; data: DataMode; files: Array<{ map: SkinMap; bytes: Uint8Array }> };

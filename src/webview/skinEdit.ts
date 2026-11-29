@@ -2,35 +2,10 @@
 // the rasterizer draws it into three canvases (colour, metallic, roughness) that the car and the flat view
 // use as live textures. Rendering only: saving/exporting goes through the host.
 import * as THREE from 'three';
+import { SKIN_MAPS, type DataMode, type SkinDoc, type SkinMap } from '../skin/project';
 
-/** What every element paints: colour plus the two data maps (0..1). */
-export interface SkinMaterial {
-  /** #rrggbb */
-  color: string;
-  metallic: number;
-  roughness: number;
-}
-
-export interface SkinDoc {
-  version: 1;
-  name: string;
-  vehicle: string;
-  /** Export size (the canvas aspect follows it). */
-  width: number;
-  height: number;
-  background: SkinMaterial;
-}
-
-export function blankSkin(vehicle: string, aspect = 2): SkinDoc {
-  return {
-    version: 1,
-    name: 'new_skin',
-    vehicle,
-    width: 4096,
-    height: Math.round(4096 / aspect),
-    background: { color: '#ffffff', metallic: 0, roughness: 0.5 },
-  };
-}
+export type { SkinDoc, SkinMaterial } from '../skin/project';
+export { blankSkin } from '../skin/project';
 
 /** 0..1 -> 0..255 */
 const byte = (v: number) => Math.round(Math.min(1, Math.max(0, v)) * 255);
@@ -64,21 +39,42 @@ export class SkinRaster {
         c.height = h;
       }
     }
-    this.draw(doc, this.color.getContext('2d')!, this.metallic.getContext('2d')!, this.roughness.getContext('2d')!, w, h);
+    const ctx = { color: this.color, metallic: this.metallic, roughness: this.roughness };
+    for (const map of SKIN_MAPS) this.drawMap(doc, map, ctx[map].getContext('2d')!, w, h, 'grey');
     for (const t of Object.values(this.textures)) t.needsUpdate = true;
   }
 
-  /** Draw a document into three contexts of any size (the working canvases, or export canvases). */
-  draw(doc: SkinDoc, color: CanvasRenderingContext2D, metallic: CanvasRenderingContext2D, roughness: CanvasRenderingContext2D, w: number, h: number): void {
+  /**
+   * Draw one map of a document at any size (the working canvases, or an export). Data maps carry the value
+   * in red only, or in R, G and B (`grey`); the shaders read .r either way.
+   */
+  drawMap(doc: SkinDoc, map: SkinMap, ctx: CanvasRenderingContext2D, w: number, h: number, data: DataMode): void {
     const b = doc.background;
-    color.fillStyle = b.color;
-    color.fillRect(0, 0, w, h);
-    // data maps: the value in every channel (the shaders read .r; export decides red-only or grey)
-    const grey = (v: number) => `rgb(${byte(v)},${byte(v)},${byte(v)})`;
-    metallic.fillStyle = grey(b.metallic);
-    metallic.fillRect(0, 0, w, h);
-    roughness.fillStyle = grey(b.roughness);
-    roughness.fillRect(0, 0, w, h);
+    const dataStyle = (x: number) => (data === 'red' ? `rgb(${byte(x)},0,0)` : `rgb(${byte(x)},${byte(x)},${byte(x)})`);
+    ctx.fillStyle = map === 'color' ? b.color : dataStyle(map === 'metallic' ? b.metallic : b.roughness);
+    ctx.fillRect(0, 0, w, h);
+  }
+
+  /** Rasterize the document at its export size and encode each map as PNG (one canvas at a time, to bound memory). */
+  async exportPngs(doc: SkinDoc, data: DataMode): Promise<Array<{ map: SkinMap; bytes: Uint8Array }>> {
+    const c = document.createElement('canvas');
+    c.width = doc.width;
+    c.height = doc.height;
+    const ctx = c.getContext('2d');
+    if (!ctx) throw new Error(`no 2D canvas of ${doc.width}×${doc.height} available`);
+    const out: Array<{ map: SkinMap; bytes: Uint8Array }> = [];
+    try {
+      for (const map of SKIN_MAPS) {
+        ctx.clearRect(0, 0, doc.width, doc.height);
+        this.drawMap(doc, map, ctx, doc.width, doc.height, data);
+        const blob = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/png'));
+        if (!blob) throw new Error(`could not encode the ${map} map (${doc.width}×${doc.height})`);
+        out.push({ map, bytes: new Uint8Array(await blob.arrayBuffer()) });
+      }
+    } finally {
+      c.width = c.height = 0;
+    }
+    return out;
   }
 
   /** RGBA of one working-canvas pixel per map (for tests). */

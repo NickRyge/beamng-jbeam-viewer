@@ -1,6 +1,8 @@
 // Runs INSIDE a real VS Code extension host (see run.mjs). Throws = test failure.
 // A crash of the extension host fails the run too (non-zero exit code).
 import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { TestApi } from '../../src/extension';
 
@@ -114,6 +116,38 @@ export async function run(): Promise<void> {
       api.setEditMode(false);
       api.closeViewers();
       await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      api.logLines.length = 0;
+    }
+    // skin editor files (S1b): save + export + open through the real host, dialogs answered into a temp folder
+    {
+      await api.openViewer('etk800', process.env.BEAMNG_TEST_CONFIG || '/vehicles/etk800/854_politi_patrol_A.pc');
+      await waitFor(() => api.panels().length > 0 && api.panels().every((p) => p.ready), 60_000, 'skin viewer ready');
+      await waitFor(() => api.logLines.some((l) => l.startsWith('Meshes:')), 60_000, 'skin viewer meshes');
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beamng-skin-'));
+      try {
+        const project = path.join(dir, 'vs_test.skin.json');
+        api.answerSkinDialogs({ save: project, open: project });
+        api.skinCommand('export', { width: 1024, data: 'red' });
+        await waitFor(() => api.logLines.some((l) => l.startsWith('Exported skin 1024×')), 60_000, 'skin export');
+        const saved = JSON.parse(fs.readFileSync(project, 'utf8')) as { name: string; vehicle: string; width: number; height: number };
+        if (saved.name !== 'vs_test' || saved.vehicle !== 'etk800' || saved.width !== 1024) throw new Error(`unexpected project file ${JSON.stringify(saved)}`);
+        for (const f of ['vs_test.png', 'vs_test_metallic.png', 'vs_test_roughness.png']) {
+          const b = fs.readFileSync(path.join(dir, 'vs_test', f));
+          const w = b.readUInt32BE(16);
+          const h = b.readUInt32BE(20);
+          if (b.readUInt32BE(0) !== 0x89504e47 || w !== 1024 || h !== saved.height) throw new Error(`${f}: not a ${1024}×${saved.height} PNG (${w}×${h})`);
+        }
+        api.skinCommand('open');
+        await waitFor(() => api.logLines.some((l) => l.startsWith('Opened skin project')), 10_000, 'skin project opened');
+        const errors = api.panels().flatMap((p) => p.webviewErrors);
+        if (errors.length) throw new Error(`Webview errors in the skin editor:\n${errors.join('\n')}`);
+        const problems = api.logLines.filter((l) => l.startsWith('ERROR') || l.startsWith('WARN skin'));
+        if (problems.length) throw new Error(`Host problems in the skin editor:\n${problems.join('\n')}`);
+        step(`skin editor: ${api.logLines.find((l) => l.startsWith('Exported skin'))}`);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+      api.closeViewers();
       api.logLines.length = 0;
     }
     // live reload: edit a scratch .pc (in a second workspace folder) while its viewer is open

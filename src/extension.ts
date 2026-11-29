@@ -1,3 +1,5 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { addVehicleTypes, buildVehicleCatalog, DEFAULT_VEHICLE_TYPES, visibleVehicles, type VehicleEntry } from './catalog/VehicleCatalog';
@@ -23,7 +25,10 @@ import { lockedNodes, planNodeMoves, type NodeMove } from './edit/nodeEdit';
 import { namespaceOfPath } from './scene/reload';
 import { affectsView, Debouncer, planReload, type ChangeType, type FileChange } from './scene/reload';
 import type { DiagnosticMsg, MaterialMsg } from './protocol/messages';
-import { openPanels, ViewerPanel } from './viewer/ViewerPanel';
+import { openPanels, ViewerPanel, type SkinRequest } from './viewer/ViewerPanel';
+import type { HostToWebview, SkinAction } from './protocol/messages';
+import { readProject, writeExport, writeProject } from './skin/files';
+import { PROJECT_EXT, type DataMode } from './skin/project';
 import type { LoadedVehicle } from './jbeam/loadVehicle';
 import { beamDetails, computeFocus, cursorForPart, partSrc, triangleDetails, type Cursor } from './scene/focus';
 
@@ -175,6 +180,8 @@ interface ViewSession {
   edit: { on: boolean; pinned: boolean; cursor?: Cursor; seq?: number };
   /** serialises loads/reloads of this viewer */
   queue: Promise<void>;
+  /** Texture files the vehicle's materials use (lower-case VPaths without extension); skin exports never overwrite them. */
+  textures?: Set<string>;
 }
 const sessions = new Set<ViewSession>();
 
@@ -225,7 +232,15 @@ function loadSession(s: ViewSession, m: Mounted, reload?: { changed: string[] })
 
 function sinkOf(s: ViewSession): ViewSink {
   return {
-    post: (msg) => s.panel.post(msg),
+    post: (msg) => {
+      if (msg.type === 'materials') {
+        s.textures ??= new Set();
+        for (const def of Object.values(msg.materials)) {
+          for (const p of [...Object.values(def?.maps ?? {}), ...Object.values(def?.layer2?.maps ?? {})]) if (p) s.textures.add(textureKey(p));
+        }
+      }
+      s.panel.post(msg);
+    },
     log: (line) => log.appendLine(line),
     loaded: (lv) => (s.loaded = lv),
     sent: (x) => (s.sent = x),
@@ -322,6 +337,13 @@ async function openViewer(context: vscode.ExtensionContext, model: string, confi
         if (c) session.edit.cursor = c;
       }
       postFocus(session);
+    },
+    onSkin: (msg) => {
+      handleSkin(session, msg).catch((e) => {
+        const message = e instanceof Error ? e.message : String(e);
+        log.appendLine(`WARN skin ${msg.type}: ${message}`);
+        session.panel.post({ type: 'skin/result', action: skinActionOf(msg), ok: false, message });
+      });
     },
   });
   sessions.add(session);
@@ -444,6 +466,94 @@ function onCursor(ed: vscode.TextEditor | undefined): void {
   }
 }
 
+// ---------------------------------------------------------------- skin editor files (docs/texture-editor-spec.md section 4)
+
+/** The skin editor's dialogs. The VS Code tests replace them (testApi.answerSkinDialogs). */
+const skinDialogs = {
+  save: (defaultUri: vscode.Uri) =>
+    vscode.window.showSaveDialog({ defaultUri, filters: { 'Skin project': ['json'] }, saveLabel: 'Save skin project', title: 'Save skin project' }),
+  open: (defaultUri: vscode.Uri) =>
+    vscode.window
+      .showOpenDialog({ defaultUri, canSelectMany: false, filters: { 'Skin project': ['json'] }, openLabel: 'Open skin project', title: 'Open skin project' })
+      .then((r) => r?.[0]),
+  discard: () => vscode.window.showWarningMessage('The skin has unsaved changes. Discard them?', { modal: true }, 'Discard').then((r) => r === 'Discard'),
+};
+
+function skinActionOf(m: SkinRequest): SkinAction {
+  return m.type === 'skin/save' ? (m.saveAs ? 'saveAs' : 'save') : m.type === 'skin/open' ? 'open' : m.type === 'skin/new' ? 'new' : 'export';
+}
+
+/** A texture reference as compared for the overwrite guard: lower case, no extension (.png/.dds resolve to each other). */
+function textureKey(vpath: string): string {
+  return vpath.toLowerCase().replace(/\.[a-z0-9]+$/, '');
+}
+
+/** The mod a vehicle's skins belong to: the first workspace folder / extra mod with `vehicles/<model>`, else the first folder. */
+function modRootFor(model: string): string | undefined {
+  const roots = [
+    ...(vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath),
+    ...(vscode.workspace.getConfiguration('beamngViewer').get<string[]>('extraMods') ?? []).filter((p) => !p.toLowerCase().endsWith('.zip')),
+  ];
+  return roots.find((r) => fs.existsSync(path.join(r, 'vehicles', model))) ?? roots[0];
+}
+
+/** Default folder for skin projects: `<mod>/skins`. */
+function skinsDir(s: ViewSession): string {
+  return path.join(modRootFor(s.model) ?? os.homedir(), 'skins');
+}
+
+/** postMessage may hand typed arrays over as plain objects depending on the VS Code version. */
+function toBytes(x: unknown): Uint8Array {
+  if (x instanceof Uint8Array) return x;
+  if (x instanceof ArrayBuffer) return new Uint8Array(x);
+  if (x && typeof x === 'object') return Uint8Array.from(Object.values(x as Record<string, number>));
+  throw new Error('export data is not binary');
+}
+
+async function handleSkin(s: ViewSession, m: SkinRequest): Promise<void> {
+  const reply = (r: Omit<Extract<HostToWebview, { type: 'skin/result' }>, 'type'>) => s.panel.post({ type: 'skin/result', ...r });
+  const action = skinActionOf(m);
+  switch (m.type) {
+    case 'skin/new':
+    case 'skin/open': {
+      if (m.dirty && !(await skinDialogs.discard())) return reply({ action, ok: false, cancelled: true });
+      if (m.type === 'skin/new') return reply({ action, ok: true, doc: null });
+      const uri = await skinDialogs.open(vscode.Uri.file(skinsDir(s)));
+      if (!uri) return reply({ action, ok: false, cancelled: true });
+      const r = await readProject(uri.fsPath);
+      if ('error' in r) return reply({ action, ok: false, message: `${path.basename(uri.fsPath)}: ${r.error}` });
+      const other = r.doc.vehicle.toLowerCase() !== s.model.toLowerCase();
+      log.appendLine(`Opened skin project ${uri.fsPath}${other ? ` (made for ${r.doc.vehicle})` : ''}`);
+      return reply({ action, ok: true, path: uri.fsPath, doc: r.doc, message: other ? `made for ${r.doc.vehicle}, shown on ${s.model}` : undefined });
+    }
+    case 'skin/save': {
+      let file = m.saveAs ? undefined : m.path;
+      if (!file) {
+        const uri = await skinDialogs.save(vscode.Uri.file(m.path ?? path.join(skinsDir(s), `${m.doc.name}${PROJECT_EXT}`)));
+        if (!uri) return reply({ action, ok: false, cancelled: true });
+        file = uri.fsPath;
+      }
+      const doc = await writeProject(file, m.doc);
+      log.appendLine(`Saved skin project ${file}`);
+      return reply({ action, ok: true, path: file, doc });
+    }
+    case 'skin/export': {
+      const t0 = Date.now();
+      const files = await writeExport(
+        m.path,
+        m.doc,
+        m.files.map((f) => ({ map: f.map, bytes: toBytes(f.bytes) })),
+        (file) => {
+          const vp = toVPath(file);
+          return !!vp && !!s.textures?.has(textureKey(vp));
+        },
+      );
+      log.appendLine(`Exported skin ${m.doc.width}×${m.doc.height} (data maps: ${m.data === 'red' ? 'red channel only' : 'grey'}) in ${Date.now() - t0} ms: ${files.join(', ')}`);
+      return reply({ action, ok: true, path: m.path, files });
+    }
+  }
+}
+
 /** Map a file on disk to its VPath (workspace / extra mods / the game's compiled-shape cache). */
 function toVPath(fsPath: string): string | undefined {
   const roots = [
@@ -545,6 +655,10 @@ export interface TestApi {
   moveNode(id: string, delta: [number, number, number]): Promise<void>;
   openViewer(model: string, config?: string): Promise<void>;
   closeViewers(): void;
+  /** Answer the skin editor's dialogs from now on (undefined = cancel); `discard`: answer to "discard unsaved changes?". */
+  answerSkinDialogs(a: { save?: string; open?: string; discard?: boolean }): void;
+  /** What a skin bar button does, in every open viewer (enters Skin mode first). */
+  skinCommand(action: SkinAction, opts?: { width?: number; data?: DataMode }): void;
 }
 
 export function activate(context: vscode.ExtensionContext): { testApi: TestApi } {
@@ -656,6 +770,14 @@ export function activate(context: vscode.ExtensionContext): { testApi: TestApi }
       openViewer: (model, config) => openViewer(context, model, config),
       closeViewers: () => {
         for (const p of [...openPanels]) p.dispose();
+      },
+      answerSkinDialogs: (a) => {
+        skinDialogs.save = async () => (a.save ? vscode.Uri.file(a.save) : undefined);
+        skinDialogs.open = async () => (a.open ? vscode.Uri.file(a.open) : undefined);
+        skinDialogs.discard = async () => !!a.discard;
+      },
+      skinCommand: (action, opts) => {
+        for (const s of sessions) s.panel.post({ type: 'skin/command', action, ...opts });
       },
     },
   };

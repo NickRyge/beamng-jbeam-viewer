@@ -55,6 +55,10 @@ src/
                             (beams / other parts' beams / props / flexbody groups) as indices for the webview;
                             cursorForPart/partSrc (focus a part picked in the viewer), beamDetails (beam card)
   util/pmap.ts              Promise map with a concurrency limit
+  skin/project.ts           Skin project document (pure, shared with the webview): SkinDoc, blank skin, parse/validate,
+                            serialize, export file names (<name>.png, _metallic, _roughness)
+  skin/files.ts             Skin project files on disk (no vscode): save/open the .skin.json, write an export into
+                            <project dir>/<name>/ after checking PNG sizes and the "never over a used texture" guard
   protocol/
     messages.ts             Typed host <-> webview messages (PROTOCOL_VERSION)
   viewer/
@@ -68,8 +72,8 @@ src/
                             edit bar, HUD, part overview, click cards, back/forward history, Frame / F, move gizmo -> edit/moveNodes); the extension
                             tracks the jbeam text cursor (cursorOf/postFocus/focusPart in extension.ts)
     groupEdit.ts            E3 math (pure): group transform about a pivot, mirror partners (l/r name, else -x), centre
-    skinEdit.ts             Skin editor document (JSON, UV space) + SkinRaster: colour/metallic/roughness canvases as
-                            live CanvasTextures (flipY off: row 0 = v 0, like the skin PNGs)
+    skinEdit.ts             SkinRaster: draws a skin document per map (colour/metallic/roughness) into live CanvasTextures
+                            (flipY off: row 0 = v 0, like the skin PNGs), and at export size into PNGs (data maps red-only or grey)
     skinView.ts             Skin editor flat view: own WebGL context, pan/zoom, channel view, layout/mask/reference guides
     textures.ts             Host texture message -> three.js texture (shared by the car view and the flat view)
     triangles.ts            Collision/aero triangles: front face by type, back face magenta, outlines, picking

@@ -1,0 +1,75 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import { exportDir, pngSize, readProject, writeExport, writeProject } from '../src/skin/files';
+import { blankSkin, exportFileNames, nameFromFile, parseSkinDoc, safeName, serializeSkinDoc } from '../src/skin/project';
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'skin-project-'));
+afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+/** A minimal PNG header (signature + IHDR size); enough for the size check. */
+function fakePng(width: number, height: number): Uint8Array {
+  const b = new Uint8Array(33);
+  b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+  const v = new DataView(b.buffer);
+  v.setUint32(16, width);
+  v.setUint32(20, height);
+  return b;
+}
+
+describe('skin project document', () => {
+  it('blank skin follows the aspect; names are file-safe', () => {
+    expect(blankSkin('etk800', 2)).toMatchObject({ version: 1, vehicle: 'etk800', width: 4096, height: 2048 });
+    expect(blankSkin('pickup', 1).height).toBe(4096);
+    expect(safeName(' politi patrol / v2 ')).toBe('politi_patrol_v2');
+    expect(safeName('...')).toBe('new_skin');
+    expect(nameFromFile('C:\\mods\\x\\skins\\Politi.skin.json')).toBe('Politi');
+    expect(nameFromFile('/a/b/other.json')).toBe('other');
+    expect(exportFileNames('politi')).toEqual({ color: 'politi.png', metallic: 'politi_metallic.png', roughness: 'politi_roughness.png' });
+  });
+
+  it('round-trips through JSON and reports what is wrong instead of guessing', () => {
+    const doc = { ...blankSkin('etk800'), background: { color: '#e8eef0', metallic: 0.08, roughness: 0.08 } };
+    expect(parseSkinDoc(serializeSkinDoc(doc))).toEqual({ doc });
+    expect(parseSkinDoc('{')).toMatchObject({ error: expect.stringContaining('not valid JSON') });
+    expect(parseSkinDoc('[]')).toEqual({ error: 'expected a JSON object' });
+    expect(parseSkinDoc(JSON.stringify({ ...doc, version: 2 }))).toMatchObject({ error: expect.stringContaining('unsupported version 2') });
+    expect(parseSkinDoc(JSON.stringify({ ...doc, width: 0 }))).toMatchObject({ error: expect.stringContaining('width/height') });
+    expect(parseSkinDoc(JSON.stringify({ ...doc, background: { ...doc.background, color: 'red' } }))).toEqual({ error: 'background.color: expected #rrggbb' });
+    expect(parseSkinDoc(JSON.stringify({ ...doc, background: { ...doc.background, roughness: 2 } }))).toEqual({ error: 'background.roughness: expected a number 0..1' });
+    // colours are stored lower case; unknown keys are dropped
+    const r = parseSkinDoc(JSON.stringify({ ...doc, extra: 1, background: { ...doc.background, color: '#E8EEF0' } }));
+    expect(r).toEqual({ doc });
+  });
+});
+
+describe('skin project files', () => {
+  it('saves and opens; the project takes the file name', async () => {
+    const file = path.join(tmp, 'skins', 'Politi.skin.json');
+    const saved = await writeProject(file, blankSkin('etk800'));
+    expect(saved.name).toBe('Politi');
+    expect(fs.readFileSync(file, 'utf8')).toBe(serializeSkinDoc(saved));
+    expect(await readProject(file)).toEqual({ doc: saved });
+    fs.writeFileSync(path.join(tmp, 'bad.skin.json'), '{"version":1}');
+    expect(await readProject(path.join(tmp, 'bad.skin.json'))).toEqual({ error: 'vehicle: missing' });
+  });
+
+  it('exports three PNGs into <project dir>/<name>/, checking size and never over a protected file', async () => {
+    const file = path.join(tmp, 'skins', 'Politi.skin.json');
+    const doc = { ...blankSkin('etk800'), width: 1024, height: 512 };
+    const files = (['color', 'metallic', 'roughness'] as const).map((map) => ({ map, bytes: fakePng(1024, 512) }));
+    expect(exportDir(file)).toBe(path.join(tmp, 'skins', 'Politi'));
+    const written = await writeExport(file, doc, files, () => false);
+    expect(written.map((f) => path.relative(tmp, f))).toEqual(['Politi.png', 'Politi_metallic.png', 'Politi_roughness.png'].map((n) => path.join('skins', 'Politi', n)));
+    expect(pngSize(fs.readFileSync(written[0]!))).toEqual({ width: 1024, height: 512 });
+
+    await expect(writeExport(file, doc, files.slice(1), () => false)).rejects.toThrow('missing the color map');
+    await expect(writeExport(file, doc, [{ map: 'color', bytes: new Uint8Array(40) }, ...files.slice(1)], () => false)).rejects.toThrow('not a PNG');
+    await expect(writeExport(file, { ...doc, width: 2048 }, files, () => false)).rejects.toThrow('expected 2048×512');
+    // a target the vehicle uses: nothing is written
+    const other = path.join(tmp, 'skins', 'Guarded.skin.json');
+    await expect(writeExport(other, doc, files, (f) => f.endsWith('Guarded_metallic.png'))).rejects.toThrow('never overwrite the current skin');
+    expect(fs.existsSync(exportDir(other))).toBe(false);
+  });
+});

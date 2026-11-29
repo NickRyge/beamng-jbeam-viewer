@@ -147,6 +147,8 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
 </div>
 <canvas id="flat"></canvas>
 <div id="skinbar">
+  <span title="Skin project file (.skin.json; default folder: <mod>/skins)"><button id="skinNew" type="button">New</button> <button id="skinOpen" type="button">Open…</button> <button id="skinSave" type="button">Save</button> <button id="skinSaveAs" type="button">Save as…</button></span>
+  <span title="Write the colour, metallic and roughness PNGs into the project's folder (<project>/<name>/). Never over the current skin files.">Export <select id="skinSize"></select> <select id="skinData"><option value="red">data: red only</option><option value="grey">data: grey</option></select> <button id="skinExport" type="button">Export PNG</button></span>
   <label title="Background material: colour">Background <input type="color" id="skinColor" value="#ffffff"></label>
   <label title="Background metallic (0 = paint, 1 = metal)">Metal <input type="range" id="skinMetal" min="0" max="100" value="0"></label>
   <label title="Background roughness (0 = glossy, 1 = matte)">Rough <input type="range" id="skinRough" min="0" max="100" value="50"></label>

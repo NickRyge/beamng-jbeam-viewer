@@ -1,6 +1,6 @@
 # Skin editor spec (draft)
 
-_Status: agreed 2026-11-29. S1a built (Skin mode, flat view with layout/mask/reference, background material, live car); S1b (save/open/export) next._
+_Status: agreed 2026-11-29. S1 built (S1a: Skin mode, flat view with layout/mask/reference, background material, live car; S1b: project save/open, PNG export); S2 (shapes, layers, undo) next._
 
 ## Goal
 Make full-body skins for BeamNG vehicles in a **simplified Photoshop**, inside the viewer:
@@ -59,7 +59,7 @@ Repeat   { count, offset (UV), along a line }                e.g. one tick drawn
 
 ## 4. Export
 - **PNG** now: colour RGBA; metallic and roughness as **red channel only** (like the current files) or greyscale; size picked by the user (e.g. 2048×1024 … 8192×4096 for a 2:1 skin).
-- Written into the project's folder (`<mod>/skins/<name>/`), **never over the current skin files**. Pointing the skin material at the new files is a separate, explicit step (with the new-skin scaffolding).
+- Written into the project's folder (`<mod>/skins/<name>/`) as `<name>.png`, `<name>_metallic.png`, `<name>_roughness.png`, **never over the current skin files** (the host refuses any target a material of the vehicle uses). A project that was never saved is saved first, since the export folder sits next to it. Pointing the skin material at the new files is a separate, explicit step (with the new-skin scaffolding).
 - **DDS** later (the format and compression the game ships), same picker.
 - Creating a brand-new skin's jbeam part + materials.json entry + config hookup is a later step ("new skin" button).
 
@@ -87,3 +87,4 @@ The user confirms in the viewer; nothing is exported without asking.
 ## Decisions
 - Project location: user-selectable, default `<mod>/skins/` (2026-11-29).
 - A third mode next to Render | JBeam (2026-11-29).
+- Data maps export **red only** by default (what the police skin's files are); grey is the alternative (S1b, 2026-11-29).

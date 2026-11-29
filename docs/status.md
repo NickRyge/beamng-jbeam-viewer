@@ -17,7 +17,7 @@ _Last updated: 2026-11-28_
 | E3 | Multi-select, rotate/scale a group, pivots, mirror X | ✅ done (awaiting user's check) |
 | E4 | Snapping to mesh vertices/edges/faces | deferred (user, 2026-11-28) |
 | E5–E6 | Creating nodes/beams, CLI/MCP for agents | planned |
-| TX | Skin editor ([texture-editor-spec.md](texture-editor-spec.md)) | S1a done (Skin mode, flat view, background, live car); S1b next |
+| TX | Skin editor ([texture-editor-spec.md](texture-editor-spec.md)) | S1 done (S1a: Skin mode, flat view, background, live car; S1b: project save/open, PNG export) (awaiting user's check); S2 next |
 
 ## What works now
 **Viewer**
@@ -157,7 +157,12 @@ _Last updated: 2026-11-28_
 - **Background material** (colour, metal, rough) for a blank skin; the car updates as you drag (lit by default, "Lit car" toggles).
 - **Flat view guides:** the **skin UV layout** drawn from the meshes (132k edges on the patrol ETK800), the **skin mask** (darkened where the game never shows a skin; baked through every skin-material triangle with the mask's own UV set, like the game: 59 mesh parts, one mask on the patrol ETK800; areas no mesh uses are darkened too), and the vehicle's **current skin as a faded reference**. View colour / metallic / roughness. Wheel zooms around the pointer; right/middle (or Alt) drag pans; Fit.
 - Verified on the patrol ETK800: the layout lines sit on the panels of the real `politi_patrol.png` (no flip or mirror); the canvas aspect follows the reference (2:1).
-- Next: S1b (project save/open in `<mod>/skins/`, PNG export at a chosen size, never over the current skin files).
+
+## Skin editor S1b: project files and export (2026-11-29)
+- **Skin bar: New / Open… / Save / Save as…** The project is a `.skin.json` file (`src/skin/project.ts`); the dialogs open in `<mod>/skins/` (the workspace folder or extra mod that has `vehicles/<model>`), but you pick the place. The project takes the file's name. Unsaved changes show in the HUD, and New / Open ask before dropping them (VS Code modal). A project made for another vehicle opens with a note.
+- **Export:** pick the size (1024 … 8192 wide, the height keeps the aspect; stored in the project) and the data-map format (**red only**, like the police skin's `metallic.png`/`rough.png`, or grey), then **Export PNG**. The webview draws each map at full size and encodes it as PNG; the host writes `<name>.png`, `<name>_metallic.png`, `<name>_roughness.png` into `<project dir>/<name>/`. A never-saved project is saved first.
+- **Never over the current skin:** the host refuses an export whose target is a texture any of the vehicle's materials use (compared without extension, since .png and .dds resolve to each other), checks every PNG's size, and writes nothing if anything is off.
+- The HUD shows the project, its path, unsaved changes and the last action's result (or why it failed).
 
 ## Next step
-Wait for the user's check of E2, triangles and E3. Then the texture editor (scope to be discussed with the user first); E4 is deferred. Then E3 (multi-select, rotate/scale a group, pivots, mirror X), triangles as a toggle with a details card, then E4 (snapping to mesh vertices/edges/faces). Later ideas are in [ideas.md](ideas.md).
+Wait for the user's check of S1 (skin editor), and of E2, triangles and E3. Then skin editor S2: shapes (rect/ellipse/polygon/line), select/move/resize/rotate/point edit, layers + groups, undo/redo ([texture-editor-spec.md](texture-editor-spec.md) section 6). E4 is deferred. Later ideas are in [ideas.md](ideas.md).

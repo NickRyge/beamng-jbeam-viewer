@@ -7,6 +7,7 @@ import {
   type DiagnosticMsg,
   type EditFocusMsg,
   type HostToWebview,
+  type SkinAction,
   type SrcRef,
   type TreeNode,
   type VehicleLoadedMsg,
@@ -16,6 +17,7 @@ import {
 import { EditWire, type EditSelection, type PickSet } from './editWire';
 import { TriangleLayer } from './triangles';
 import { blankSkin, SkinRaster, type SkinDoc } from './skinEdit';
+import { EXPORT_WIDTHS } from '../skin/project';
 import { SkinView } from './skinView';
 import { centre, groupTransform, mirrorPartNames, mirrorPartner, mirrorX, selectionAxes, type Vec3 } from './groupEdit';
 import { MeshLayer, type Instance, type MaterialInfo, type MeshTier, type ViewLayer } from './meshes';
@@ -76,6 +78,13 @@ const skinIn = {
   refOpacity: $<HTMLInputElement>('gRefOpacity'),
   lit: $<HTMLInputElement>('skinLit'),
   fit: $<HTMLButtonElement>('skinFit'),
+  newBtn: $<HTMLButtonElement>('skinNew'),
+  open: $<HTMLButtonElement>('skinOpen'),
+  save: $<HTMLButtonElement>('skinSave'),
+  saveAs: $<HTMLButtonElement>('skinSaveAs'),
+  size: $<HTMLSelectElement>('skinSize'),
+  data: $<HTMLSelectElement>('skinData'),
+  exportBtn: $<HTMLButtonElement>('skinExport'),
 };
 const gmButtons = { translate: $<HTMLButtonElement>('gmMove'), rotate: $<HTMLButtonElement>('gmRotate'), scale: $<HTMLButtonElement>('gmScale') };
 const pivotSelect = $<HTMLSelectElement>('pivot');
@@ -655,6 +664,13 @@ function setMode(mode: 'render' | 'jbeam' | 'skin'): void {
 let skinMode = false;
 const skinRaster = new SkinRaster();
 let skinDoc: SkinDoc | undefined;
+/** The project file (unset until saved or opened), unsaved changes, and the last file action's outcome for the HUD. */
+let skinPath: string | undefined;
+let skinDirty = false;
+let skinNote = '';
+/** Export clicked on a never-saved project: save first, then export. */
+let exportAfterSave = false;
+let skinBusy = false;
 /** created on first use: a second WebGL context only when the skin editor is opened */
 let skinView: SkinView | undefined;
 let skinInfo: ReturnType<MeshLayer['skinInfo']> | undefined;
@@ -669,7 +685,7 @@ function enterSkin(): void {
     skinView = new SkinView(flatCanvas, send, skinRaster.textures);
     skinView.onChange = renderHud;
   }
-  skinDoc ??= blankSkin(summary?.model ?? 'vehicle');
+  skinDoc ??= newSkinDoc();
   syncSkinInputs();
   skinRaster.render(skinDoc);
   meshes.setSkinOverride(skinRaster.textures);
@@ -715,8 +731,24 @@ function applyGuides(): void {
   skinView?.setGuides({ layout: skinIn.layout.checked, mask: skinIn.mask.checked, reference: skinIn.ref.checked, refOpacity: Number(skinIn.refOpacity.value) / 100 });
 }
 
+function newSkinDoc(): SkinDoc {
+  return blankSkin(summary?.model ?? 'vehicle', skinView?.state().aspect ?? 2);
+}
+
 function syncSkinInputs(): void {
   if (!skinDoc) return;
+  // export sizes keep the document's aspect
+  const aspect = skinDoc.width / skinDoc.height;
+  const widths = [...new Set([...EXPORT_WIDTHS, skinDoc.width])].sort((a, b) => a - b);
+  skinIn.size.replaceChildren(
+    ...widths.map((w) => {
+      const o = document.createElement('option');
+      o.value = String(w);
+      o.textContent = `${w}×${Math.round(w / aspect)}`;
+      return o;
+    }),
+  );
+  skinIn.size.value = String(skinDoc.width);
   skinIn.color.value = skinDoc.background.color;
   skinIn.metal.value = String(Math.round(skinDoc.background.metallic * 100));
   skinIn.rough.value = String(Math.round(skinDoc.background.roughness * 100));
@@ -727,8 +759,122 @@ for (const el2 of [skinIn.color, skinIn.metal, skinIn.rough]) {
     if (!skinDoc) return;
     skinDoc.background = { color: skinIn.color.value, metallic: Number(skinIn.metal.value) / 100, roughness: Number(skinIn.rough.value) / 100 };
     skinRaster.render(skinDoc);
+    markSkinDirty();
   });
 }
+skinIn.size.addEventListener('change', () => setSkinSize(Number(skinIn.size.value)));
+skinIn.newBtn.addEventListener('click', () => skinFileAction('new'));
+skinIn.open.addEventListener('click', () => skinFileAction('open'));
+skinIn.save.addEventListener('click', () => skinFileAction('save'));
+skinIn.saveAs.addEventListener('click', () => skinFileAction('saveAs'));
+skinIn.exportBtn.addEventListener('click', () => skinFileAction('export'));
+
+function markSkinDirty(): void {
+  if (skinDirty) return;
+  skinDirty = true;
+  renderHud();
+}
+
+/** Export width (height keeps the aspect); stored in the project. */
+function setSkinSize(width: number): void {
+  if (!skinDoc || !(width > 0) || width === skinDoc.width) return;
+  const aspect = skinDoc.width / skinDoc.height;
+  skinDoc.width = width;
+  skinDoc.height = Math.max(1, Math.round(width / aspect));
+  syncSkinInputs();
+  markSkinDirty();
+}
+
+/** New / Open / Save / Save as / Export: the host shows the dialogs and touches the files. */
+function skinFileAction(action: SkinAction): void {
+  if (!skinDoc || skinBusy) return;
+  skinNote = '';
+  switch (action) {
+    case 'new':
+    case 'open':
+      send({ type: action === 'new' ? 'skin/new' : 'skin/open', dirty: skinDirty });
+      break;
+    case 'save':
+    case 'saveAs':
+      send({ type: 'skin/save', doc: skinDoc, path: skinPath, saveAs: action === 'saveAs' });
+      break;
+    case 'export':
+      if (!skinPath) {
+        // exports live next to the project file, so a new project is saved first
+        exportAfterSave = true;
+        send({ type: 'skin/save', doc: skinDoc });
+      } else void exportSkin();
+      break;
+  }
+  renderHud();
+}
+
+async function exportSkin(): Promise<void> {
+  if (!skinDoc || !skinPath) return;
+  const doc = skinDoc;
+  const data = skinIn.data.value === 'grey' ? 'grey' : 'red';
+  skinBusy = true;
+  skinNote = `Exporting ${doc.width}×${doc.height}…`;
+  renderHud();
+  try {
+    const t0 = performance.now();
+    const files = await skinRaster.exportPngs(doc, data);
+    skinNote = `Encoded in ${Math.round(performance.now() - t0)} ms, writing…`;
+    send({ type: 'skin/export', path: skinPath, doc, data, files });
+  } catch (e) {
+    skinBusy = false;
+    skinNote = `⚠ Export failed: ${e instanceof Error ? e.message : String(e)}`;
+    send({ type: 'log', level: 'warn', message: skinNote });
+  }
+  renderHud();
+}
+
+function onSkinResult(r: Extract<HostToWebview, { type: 'skin/result' }>): void {
+  if (r.action === 'export') skinBusy = false;
+  if (!r.ok) {
+    if (r.action === 'save' || r.action === 'saveAs') exportAfterSave = false;
+    skinNote = r.cancelled ? '' : `⚠ ${r.action === 'saveAs' ? 'Save as' : r.action[0]!.toUpperCase() + r.action.slice(1)} failed: ${r.message ?? 'unknown error'}`;
+    renderHud();
+    return;
+  }
+  switch (r.action) {
+    case 'new':
+    case 'open':
+      skinDoc = r.doc ?? newSkinDoc();
+      skinPath = r.path;
+      skinDirty = false;
+      skinNote = r.action === 'open' ? `Opened ${baseName(r.path ?? '')}${r.message ? ` (${r.message})` : ''}` : 'New blank skin';
+      syncSkinInputs();
+      skinRaster.render(skinDoc);
+      break;
+    case 'save':
+    case 'saveAs':
+      skinPath = r.path;
+      if (skinDoc && r.doc) skinDoc.name = r.doc.name;
+      skinDirty = false;
+      skinNote = `Saved ${baseName(r.path ?? '')}`;
+      if (exportAfterSave) {
+        exportAfterSave = false;
+        void exportSkin();
+      }
+      break;
+    case 'export':
+      skinNote = `Exported ${r.files?.length ?? 0} PNGs to ${dirName(r.files?.[0] ?? '')}: ${(r.files ?? []).map(baseName).join(', ')}`;
+      break;
+  }
+  renderHud();
+}
+
+/** skin/command: what a skin bar button does (the VS Code tests drive the editor with it). */
+function onSkinCommand(m: Extract<HostToWebview, { type: 'skin/command' }>): void {
+  if (!skinMode) setMode('skin');
+  if (m.width) setSkinSize(m.width);
+  if (m.data) skinIn.data.value = m.data;
+  skinFileAction(m.action);
+}
+
+const baseName = (p: string) => p.slice(Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\')) + 1);
+const dirName = (p: string) => p.slice(0, Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\')));
 skinIn.channel.addEventListener('change', () => skinView?.setChannel(Number(skinIn.channel.value)));
 for (const el2 of [skinIn.layout, skinIn.mask, skinIn.ref, skinIn.refOpacity]) el2.addEventListener('input', applyGuides);
 skinIn.lit.addEventListener('change', applyCarLayer);
@@ -743,6 +889,8 @@ function skinHud(): string[] {
     lines.push(`Skin materials: ${info.materials.join(', ')}`);
     const st = skinView?.state();
     if (skinDoc) {
+      lines.push(`Project: ${skinDoc.name}${skinPath ? ` (${skinPath})` : ' (not saved)'}${skinDirty ? ' · unsaved changes' : ''}`);
+      if (skinNote) lines.push(skinNote);
       lines.push(`Canvas ${skinDoc.width}×${skinDoc.height} · layout ${st?.layoutLines ?? 0} edges · reference ${st?.refLoaded ? '✓' : '–'}`);
       lines.push(`Mask: ${st?.masks ?? 0} file(s) ${st?.maskLoaded ? '✓' : '…'}, baked through ${st?.coverage ?? 0} mesh parts (read with each mesh's own UV, like the game)`);
     }
@@ -1568,6 +1716,9 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
       overridden: meshes.skinOverridden(),
       centre: skinMode ? skinRaster.sample(0.5, 0.5) : undefined,
       doc: skinDoc,
+      path: skinPath,
+      dirty: skinDirty,
+      note: skinNote,
     },
     liveNote,
     triangles: tris.count(),
@@ -1806,6 +1957,12 @@ function handleMessage(m: HostToWebview): void {
       break;
     case 'inspect/triangle':
       fillTriCard(m.index, m.details);
+      break;
+    case 'skin/result':
+      onSkinResult(m);
+      break;
+    case 'skin/command':
+      onSkinCommand(m);
       break;
     case 'inspect/beam':
       fillBeamCard(m.index, m.details);
