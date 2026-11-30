@@ -310,6 +310,64 @@ export function moveLayers(doc: SkinDoc, ids: readonly string[], targetId: strin
   return true;
 }
 
+// ---------------------------------------------------------------- copy / paste of layers
+
+/** Marks clipboard text as layers copied from the skin editor. */
+export const LAYER_CLIP_MARK = 'beamng-skin-layers';
+
+/** What Ctrl+C puts on the clipboard (as JSON text): the layers, plus the pictures their image layers use (base64). */
+export interface LayerClip {
+  [LAYER_CLIP_MARK]: 1;
+  vehicle: string;
+  layers: SkinLayer[];
+  images: Record<string, string>;
+}
+
+/** Clipboard text -> copied layers (checked like a project file), or undefined if it is anything else. */
+export function parseLayerClip(text: string | undefined): { layers: SkinLayer[]; images: Record<string, string>; vehicle: string } | undefined {
+  if (!text || !text.includes(LAYER_CLIP_MARK)) return undefined;
+  let o: Record<string, unknown>;
+  try {
+    o = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+  if (!o || o[LAYER_CLIP_MARK] !== 1 || !Array.isArray(o.layers)) return undefined;
+  const r = parseSkinDoc(JSON.stringify({ ...blankSkin('clip'), layers: o.layers }));
+  if (!('doc' in r) || !r.doc.layers.length) return undefined;
+  const images: Record<string, string> = {};
+  if (o.images && typeof o.images === 'object') {
+    for (const [k, v] of Object.entries(o.images as Record<string, unknown>)) if (typeof v === 'string' && safeImageName(k) === k) images[k] = v;
+  }
+  return { layers: r.doc.layers, images, vehicle: typeof o.vehicle === 'string' ? o.vehicle : '' };
+}
+
+/** A deep copy of a layer with fresh ids (children too), image files renamed through `files`. */
+export function cloneLayer(l: SkinLayer, nextId: () => string, files: Record<string, string> = {}): SkinLayer {
+  const c = JSON.parse(JSON.stringify(l)) as SkinLayer;
+  const fix = (x: SkinLayer) => {
+    x.id = nextId();
+    if (x.type === 'image' && files[x.file]) x.file = files[x.file]!;
+    if (x.type === 'group') x.children.forEach(fix);
+  };
+  fix(c);
+  return c;
+}
+
+/**
+ * Paste layers into a document: copies with fresh ids, right above the topmost of `above` (in its list), else
+ * on top of the document. Returns the new ids (draw order).
+ */
+export function insertLayers(doc: SkinDoc, layers: SkinLayer[], above: readonly string[], files: Record<string, string> = {}): string[] {
+  const next = idMaker(doc);
+  const copies = layers.map((l) => cloneLayer(l, next, files));
+  const sel = outermost(doc, above);
+  const top = sel.length ? findLayer(doc, sel[sel.length - 1]!) : undefined;
+  if (top) top.list.splice(top.index + 1, 0, ...copies);
+  else doc.layers.push(...copies);
+  return copies.map((c) => c.id);
+}
+
 // ---------------------------------------------------------------- parsing
 
 const HEX = /^#[0-9a-f]{6}$/i;

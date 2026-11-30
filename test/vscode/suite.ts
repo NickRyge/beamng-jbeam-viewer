@@ -189,10 +189,22 @@ export async function run(): Promise<void> {
           await new Promise((r) => setTimeout(r, 500));
           await vscode.commands.executeCommand('editor.action.clipboardPasteAction');
           await waitFor(() => api.logLines.some((l) => l.includes('skin paste: no picture on the clipboard')), 10_000, 'paste reaches the skin editor');
+          // paste layers through the real clipboard: the text Ctrl+C writes (the saved image layer with its picture).
+          // Copy itself needs a real key press (Chromium user activation), so it is covered by the browser e2e test.
+          const proj = JSON.parse(fs.readFileSync(project, 'utf8')) as { layers: unknown[] };
+          const pic = fs.readFileSync(path.join(dir, 'vs_test', 'images', 'POLITI_logo.png')).toString('base64');
+          await vscode.env.clipboard.writeText(JSON.stringify({ 'beamng-skin-layers': 1, vehicle: 'etk800', layers: proj.layers, images: { 'POLITI_logo.png': pic } }));
+          api.skinSelectAll();
+          await new Promise((r) => setTimeout(r, 300));
+          await vscode.commands.executeCommand('editor.action.clipboardPasteAction');
+          await waitFor(() => api.logLines.some((l) => l.includes('skin paste: 1 layer(s)')), 10_000, 'layers pasted').catch((e: Error) => {
+            throw new Error(`${e.message}; recent log:\n${api.logLines.slice(-12).join('\n')}`);
+          });
+          if (!api.logLines.some((l) => l.startsWith('Skin layers pasted with 1 picture(s)'))) throw new Error('the pasted picture did not reach the host');
         } finally {
           await vscode.env.clipboard.writeText(clip);
         }
-        step('paste command reaches the skin editor');
+        step('clipboard: paste of a picture and of copied layers (with their picture) reach the skin editor');
         // performance probe in the real window: drag a shape for 3 s
         api.skinProbe(2000);
         await waitFor(() => api.logLines.some((l) => l.includes('skin probe (')), 40_000, 'skin probe');

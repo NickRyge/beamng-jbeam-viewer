@@ -6,14 +6,18 @@ import { exportDir, ImageStore, imageKind, pngSize, readProject, writeExport, wr
 import {
   ancestors,
   blankSkin,
+  cloneLayer,
   effectiveFlags,
   exportFileNames,
   groupLayers,
   idMaker,
   imageFiles,
+  insertLayers,
+  LAYER_CLIP_MARK,
   moveLayers,
   nameFromFile,
   outermost,
+  parseLayerClip,
   parseSkinDoc,
   safeImageName,
   safeName,
@@ -221,6 +225,43 @@ describe('skin image layers (S3)', () => {
     expect(fresh.get('politi_2.png')).toEqual(b);
     // saving again without the pictures in memory keeps the files already there
     expect((await new ImageStore().writeFor(file, d)).missing).toEqual(['gone.png']);
+  });
+});
+
+describe('skin layer copy / paste', () => {
+  const mat = { color: '#000714', metallic: 0.08, roughness: 0.48 };
+  const r = (id: string): SkinLayer => ({ id, name: id, visible: true, locked: false, opacity: 1, type: 'shape', kind: 'rect', rotation: 0, box: { x: 0.5, y: 0.5, w: 0.1, h: 0.1 }, material: mat });
+  const im = (id: string, file: string): SkinLayer => ({ id, name: id, visible: true, locked: false, opacity: 1, type: 'image', file, size: [4, 2], box: { x: 0.5, y: 0.5, w: 0.1, h: 0.05 }, rotation: 0, tint: false, material: mat });
+  const grp = (id: string, children: SkinLayer[]): SkinLayer => ({ id, name: id, visible: true, locked: false, opacity: 1, type: 'group', open: true, children });
+
+  it('reads only its own clipboard text, checked like a project file', () => {
+    const clip = { [LAYER_CLIP_MARK]: 1, vehicle: 'etk800', layers: [r('l1'), grp('l2', [im('l3', 'logo.png')])], images: { 'logo.png': 'AAAA', '../x.png': 'BBBB' } };
+    const got = parseLayerClip(JSON.stringify(clip))!;
+    expect(got.layers.map((l) => l.id)).toEqual(['l1', 'l2']);
+    expect(got.images).toEqual({ 'logo.png': 'AAAA' }); // unsafe names dropped
+    expect(got.vehicle).toBe('etk800');
+    expect(parseLayerClip('hello')).toBeUndefined();
+    expect(parseLayerClip(`{"${LAYER_CLIP_MARK}": 1, "layers": [{"type": "star"}]}`)).toBeUndefined();
+    expect(parseLayerClip(`{"${LAYER_CLIP_MARK}": 1, "layers": []}`)).toBeUndefined();
+    expect(parseLayerClip(`{"${LAYER_CLIP_MARK}": 1`)).toBeUndefined();
+  });
+
+  it('pastes copies with fresh ids above the selection (else on top), renaming pictures', () => {
+    const doc: SkinDoc = { ...blankSkin('etk800'), layers: [r('l1'), grp('l2', [r('l3'), r('l4')]), r('l5')] };
+    const pasted = [grp('l2', [im('l3', 'logo.png')]), r('l1')];
+    const ids = insertLayers(doc, pasted, ['l3'], { 'logo.png': 'logo_2.png' });
+    expect(ids).toEqual(['l6', 'l8']);
+    const g = doc.layers[1] as Extract<SkinLayer, { type: 'group' }>;
+    // inside the group, right above l3
+    expect(g.children.map((l) => l.id)).toEqual(['l3', 'l6', 'l8', 'l4']);
+    const copy = g.children[1] as Extract<SkinLayer, { type: 'group' }>;
+    expect(copy.children[0]).toMatchObject({ id: 'l7', type: 'image', file: 'logo_2.png' });
+    // the clipboard layers themselves are untouched
+    expect(pasted[0]!.id).toBe('l2');
+    // nothing selected: on top
+    expect(insertLayers(doc, [r('x')], [])).toEqual(['l9']);
+    expect(doc.layers[doc.layers.length - 1]!.id).toBe('l9');
+    expect(cloneLayer(r('a'), () => 'z').id).toBe('z');
   });
 });
 

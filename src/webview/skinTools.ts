@@ -4,6 +4,7 @@
 // redraws the skin. Pan/zoom/locate stay in skinView. Geometry lives in ../skin/transform.
 import {
   ancestors,
+  cloneLayer,
   effectiveFlags,
   findLayer,
   groupLayers,
@@ -627,6 +628,13 @@ export class SkinTools {
 
   // ------------------------------------------------------------------ selection edits
 
+  /** Ctrl+A: every top-level layer that is visible and not locked. */
+  selectAll(): void {
+    const doc = this.host.doc();
+    if (!doc) return;
+    this.select(doc.layers.filter((l) => l.visible && !l.locked).map((l) => l.id));
+  }
+
   /** Selected layers that can be changed (not locked), outermost only (a layer inside a selected group moves with it). */
   editable(doc: SkinDoc): SkinLayer[] {
     return outermost(doc, this.selection)
@@ -691,12 +699,7 @@ export class SkinTools {
       for (const id of outermost(d, this.selection)) {
         const f = findLayer(d, id);
         if (!f) continue;
-        const copy = JSON.parse(JSON.stringify(f.layer)) as SkinLayer;
-        const renumber = (l: SkinLayer) => {
-          l.id = nextId();
-          if (l.type === 'group') for (const c of l.children) renumber(c);
-        };
-        renumber(copy);
+        const copy = cloneLayer(f.layer, nextId);
         copy.name = `${f.layer.name} copy`;
         moveLayer(copy, 16 / d.width, 16 / d.height);
         f.list.splice(f.index + 1, 0, copy);

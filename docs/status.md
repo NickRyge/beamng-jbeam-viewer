@@ -216,5 +216,10 @@ _Last updated: 2026-11-30_
 - How it gets there: VS Code receives Ctrl+V and runs its paste command back in the webview (`execCommand('paste')`), but **only when the webview has keyboard focus**, so click the viewer first. The webview sends the bytes to the host (`skin/pasteImage`), which stores them like a picked file.
 - Image… (I) still picks a file, for when the picture is on disk.
 
+## Skin editor: copy / cut / paste layers (2026-11-30, user request)
+- **Ctrl+C / Ctrl+X** put the selected layers (groups with their children) on the clipboard as JSON text (`{"beamng-skin-layers": 1, layers, images}`), with the pictures of image layers as base64. **Ctrl+V** pastes them right above the selection (else on top), with fresh ids, selected; into this or another project (UV coordinates, so another aspect keeps the relative place). Pasted pictures go to the host first, which stores them like a picked file and may rename one (`logo_2.png`) if a different picture has its name. **Ctrl+A** selects every visible, unlocked top-level layer.
+- Text fields keep their own copy/paste. A picture on the clipboard still becomes an image layer.
+- In VS Code the clipboard keys run VS Code's clipboard commands back in the focused webview. Copy also needs Chromium's user activation (a real key press) and a cancelled `beforecopy`, so the VS Code test covers paste through the real clipboard, and copy/cut are covered in the browser test. **Not yet checked by hand in VS Code** (user, 2026-11-30: "assume it works", check later).
+
 ## Next step
 Skin editor S4: patterns (the reflective yellow film), fades (gradients, the tick rows) and repeat. Still awaiting the user's check: E2, triangles, E3. E4 is deferred. Later ideas are in [ideas.md](ideas.md).

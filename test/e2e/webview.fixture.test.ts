@@ -1862,6 +1862,131 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(pastes(from)).toEqual([]);
     expect(h.problems()).toEqual([]);
   }, 60_000);
+
+  it('Skin copy / cut / paste of layers: Ctrl+A, the clipboard JSON, paste above the selection, pictures go to the host and come back renamed', async () => {
+    type V = { __beamngViewer: { setMode(m: string): void; skinUvScreen(u: number, v: number): [number, number] } };
+    type L = { id: string; type: string; file?: string; children?: L[] };
+    type Skin = { doc: { layers: L[] }; selection: string[]; note: string; undo: number };
+    const skin = async () => ((await h.state()) as unknown as { skin: Skin }).skin;
+    const at = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinUvScreen(a!, b!), [u, v]);
+    /** fire copy / cut like VS Code's clipboard commands do; returns what the page put on the clipboard */
+    const copy = (kind: 'copy' | 'cut') =>
+      h.page.evaluate((k) => {
+        const dt = new DataTransfer();
+        document.body.dispatchEvent(new ClipboardEvent(k, { clipboardData: dt, bubbles: true, cancelable: true }));
+        return dt.getData('text/plain');
+      }, kind);
+    const paste = async (text: string) => {
+      await h.page.evaluate((t) => {
+        const dt = new DataTransfer();
+        dt.setData('text/plain', t);
+        document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+      }, text);
+      await h.nextFrames(2);
+    };
+    const drag = async (a: [number, number], b: [number, number]) => {
+      const [x0, y0] = await at(...a);
+      const [x1, y1] = await at(...b);
+      await h.page.mouse.move(x0, y0);
+      await h.page.mouse.down();
+      await h.page.mouse.move(x1, y1, { steps: 4 });
+      await h.page.mouse.up();
+      await h.nextFrames(1);
+    };
+    const png = Uint8Array.from(
+      await h.page.evaluate(async () => {
+        const c = document.createElement('canvas');
+        c.width = 8;
+        c.height = 4;
+        c.getContext('2d')!.fillRect(0, 0, 8, 4);
+        const blob = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/png'));
+        return Array.from(new Uint8Array(await blob!.arrayBuffer()));
+      }),
+    );
+
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    await h.send({ type: 'skin/result', action: 'new', ok: true, doc: null });
+    await h.page.click('#skinFit');
+    await h.nextFrames(1);
+    // two rectangles and an image
+    await h.page.keyboard.press('r');
+    await drag([0.2, 0.2], [0.3, 0.3]);
+    await h.page.keyboard.press('r');
+    await drag([0.4, 0.2], [0.5, 0.3]);
+    await h.send({ type: 'skin/result', action: 'image', ok: true, image: { file: 'logo.png', name: 'logo', bytes: png } });
+    await h.nextFrames(3);
+    let s = await skin();
+    const [a, b, img] = s.doc.layers.map((l) => l.id) as [string, string, string];
+
+    // nothing selected: copy leaves the clipboard alone
+    await h.page.keyboard.press('Escape');
+    expect(await copy('copy')).toBe('');
+
+    // Ctrl+A selects all; the debug message does the same (VS Code tests)
+    await h.page.keyboard.press('Control+a');
+    expect((await skin()).selection).toEqual([a, b, img]);
+    await h.page.keyboard.press('Escape');
+    await h.send({ type: 'debug/skinSelectAll' });
+    await h.nextFrames(1);
+    expect((await skin()).selection).toEqual([a, b, img]);
+
+    // copy a alone: JSON text with the layer; paste puts a copy right above it, selected
+    await h.page.click(`.lrow[data-id="${a}"]`);
+    const textA = await copy('copy');
+    expect(JSON.parse(textA)).toMatchObject({ 'beamng-skin-layers': 1, layers: [{ id: a, type: 'shape' }], images: {} });
+    expect((await skin()).note).toContain('Copied 1 layer');
+    let from = h.fromWebview.length;
+    await paste(textA);
+    s = await skin();
+    expect(s.doc.layers.length).toBe(4);
+    const pastedA = s.doc.layers[1]!.id;
+    expect([s.doc.layers[0]!.id, s.doc.layers[2]!.id, s.selection]).toEqual([a, b, [pastedA]]);
+    expect(pastedA).not.toBe(a);
+    expect(h.fromWebview.slice(from).some((m) => m.type === 'skin/pasteImages')).toBe(false); // no pictures: no host round trip
+
+    // cut b: gone, one undo step; paste brings it back on top
+    await h.page.click(`.lrow[data-id="${b}"]`);
+    const undo0 = (await skin()).undo;
+    const textB = await copy('cut');
+    s = await skin();
+    expect(s.doc.layers.map((l) => l.id)).not.toContain(b);
+    expect(s.undo).toBe(undo0 + 1);
+    await h.page.keyboard.press('Escape');
+    await paste(textB);
+    s = await skin();
+    expect(s.doc.layers.length).toBe(4);
+    expect(s.doc.layers[3]!.type).toBe('shape');
+
+    // the image layer carries its picture; the host stores it and answers with the name it got
+    await h.page.click(`.lrow[data-id="${img}"]`);
+    const textI = await copy('copy');
+    const clip = JSON.parse(textI) as { images: Record<string, string> };
+    expect(Object.keys(clip.images)).toEqual(['logo.png']);
+    from = h.fromWebview.length;
+    await paste(textI);
+    const req = h.fromWebview.slice(from).find((m) => m.type === 'skin/pasteImages') as unknown as { images: Array<{ file: string; bytes: Uint8Array }> };
+    expect(req.images.map((i) => [i.file, Object.values(i.bytes).length])).toEqual([['logo.png', png.length]]);
+    expect((await skin()).doc.layers.length).toBe(4); // waits for the host
+    await h.send({ type: 'skin/result', action: 'pasteLayers', ok: true, renamed: { 'logo.png': 'logo_2.png' } });
+    await h.nextFrames(3);
+    s = await skin();
+    expect(s.doc.layers.length).toBe(5);
+    const pastedImg = s.doc.layers.find((l) => s.selection.includes(l.id))!;
+    expect([pastedImg.type, pastedImg.file]).toEqual(['image', 'logo_2.png']);
+
+    // a text field keeps its own copy
+    await h.page.click(`.lrow[data-id="${a}"]`);
+    expect(
+      await h.page.evaluate(() => {
+        const dt = new DataTransfer();
+        document.querySelector('#propX')!.dispatchEvent(new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true }));
+        return dt.getData('text/plain');
+      }),
+    ).toBe('');
+
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
 });
 
 /** Edit focus on part /car of the fixture: node a and beam b-c on the cursor line, wheel node c attached, d mesh-bound. */

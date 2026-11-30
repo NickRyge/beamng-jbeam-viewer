@@ -487,6 +487,7 @@ const skinDialogs = {
 
 function skinActionOf(m: SkinRequest): SkinAction {
   if (m.type === 'skin/image' || m.type === 'skin/pasteImage') return 'image';
+  if (m.type === 'skin/pasteImages') return 'pasteLayers';
   return m.type === 'skin/save' ? (m.saveAs ? 'saveAs' : 'save') : m.type === 'skin/open' ? 'open' : m.type === 'skin/new' ? 'new' : 'export';
 }
 
@@ -537,6 +538,17 @@ async function handleSkin(s: ViewSession, m: SkinRequest): Promise<void> {
       const notes = [other ? `made for ${r.doc.vehicle}, shown on ${s.model}` : '', missing.length ? `pictures not found in images/: ${missing.join(', ')}` : ''].filter(Boolean);
       log.appendLine(`Opened skin project ${uri.fsPath}${notes.length ? ` (${notes.join('; ')})` : ''}`);
       return reply({ action, ok: true, path: uri.fsPath, doc: r.doc, images, missing, message: notes.join('; ') || undefined });
+    }
+    case 'skin/pasteImages': {
+      const renamed: Record<string, string> = {};
+      const bad: string[] = [];
+      for (const im of m.images) {
+        const r = s.skinImages.add(im.file, toBytes(im.bytes));
+        if ('error' in r) bad.push(r.error);
+        else renamed[im.file] = r.file;
+      }
+      log.appendLine(`Skin layers pasted with ${Object.keys(renamed).length} picture(s)${bad.length ? `; refused: ${bad.join('; ')}` : ''}`);
+      return reply({ action, ok: true, renamed, message: bad.length ? bad.join('; ') : undefined });
     }
     case 'skin/pasteImage': {
       const bytes = toBytes(m.bytes);
@@ -686,6 +698,8 @@ export interface TestApi {
   closeViewers(): void;
   /** Give the first open viewer keyboard focus. */
   focusViewer(): void;
+  /** Select every layer in the open viewers' skin editors (like Ctrl+A). */
+  skinSelectAll(): void;
   /** Answer the skin editor's dialogs from now on (undefined = cancel); `discard`: answer to "discard unsaved changes?". */
   answerSkinDialogs(a: { save?: string; open?: string; discard?: boolean; image?: string }): void;
   /** What a skin bar button does, in every open viewer (enters Skin mode first). */
@@ -805,6 +819,9 @@ export function activate(context: vscode.ExtensionContext): { testApi: TestApi }
         for (const p of [...openPanels]) p.dispose();
       },
       focusViewer: () => [...openPanels][0]?.focus(),
+      skinSelectAll: () => {
+        for (const s of sessions) s.panel.post({ type: 'debug/skinSelectAll' });
+      },
       answerSkinDialogs: (a) => {
         skinDialogs.save = async () => (a.save ? vscode.Uri.file(a.save) : undefined);
         skinDialogs.open = async () => (a.open ? vscode.Uri.file(a.open) : undefined);

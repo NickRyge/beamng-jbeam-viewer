@@ -17,7 +17,7 @@ import {
 import { EditWire, type EditSelection, type PickSet } from './editWire';
 import { TriangleLayer } from './triangles';
 import { blankSkin, SkinRaster, type SkinDoc } from './skinEdit';
-import { EXPORT_WIDTHS } from '../skin/project';
+import { effectiveFlags, EXPORT_WIDTHS, findLayer, imageFiles, insertLayers, LAYER_CLIP_MARK, outermost, parseLayerClip, type LayerClip, type SkinLayer } from '../skin/project';
 import { LocateMarkers } from './locate';
 import { SkinPanel } from './skinPanel';
 import { SkinTools, TOOL_KEYS, type SkinTool, type ToolHost } from './skinTools';
@@ -817,6 +817,10 @@ function skinKey(e: KeyboardEvent): boolean {
     t.duplicateSelection();
     return true;
   }
+  if (ctrl && key === 'a') {
+    t.selectAll();
+    return true;
+  }
   if (ctrl || e.altKey) return false;
   if (e.key === 'Escape') {
     if (t.cancelDrawing()) return true;
@@ -1104,6 +1108,7 @@ async function loadSkinPictures(images: Array<{ file: string; bytes: Uint8Array 
     images.map(async (im) => {
       try {
         skinRaster.setPicture(im.file, await decodePicture(im.bytes));
+        skinPictureBytes.set(im.file, asBytes(im.bytes));
       } catch {
         bad.push(im.file);
       }
@@ -1115,8 +1120,95 @@ async function loadSkinPictures(images: Array<{ file: string; bytes: Uint8Array 
   renderHud();
 }
 
+/** The bytes of every picture the editor has decoded (by project file name), so a copy can carry them along. */
+const skinPictureBytes = new Map<string, Uint8Array>();
+
+const isTextField = (t: EventTarget | null) => !!t && ((t as HTMLElement).tagName === 'INPUT' || (t as HTMLElement).tagName === 'TEXTAREA');
+
+function toBase64(b: Uint8Array): string {
+  let s = '';
+  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+function fromBase64(s: string): Uint8Array {
+  const bin = atob(s);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
 /**
- * Ctrl+V in Skin mode: a picture on the clipboard becomes an image layer. In VS Code the key goes to the
+ * Ctrl+C / Ctrl+X in Skin mode: the selected layers (groups with their children) go on the clipboard as JSON
+ * text, with the pictures their image layers use, so they paste into this or another project. Like paste, VS Code
+ * runs its copy/cut command back in a focused webview, which fires these events.
+ */
+function onSkinCopy(e: ClipboardEvent, cut: boolean): void {
+  if (!skinMode || !skinDoc || !skinTools || isTextField(e.target)) return;
+  const ls = outermost(skinDoc, skinTools.selection)
+    .map((id) => findLayer(skinDoc!, id)!.layer)
+    .filter((l) => !cut || !effectiveFlags(skinDoc!, l.id).locked);
+  if (!ls.length) return;
+  e.preventDefault();
+  const images: Record<string, string> = {};
+  for (const f of imageFiles({ ...skinDoc, layers: ls })) {
+    const b = skinPictureBytes.get(f);
+    if (b) images[f] = toBase64(b);
+  }
+  const clip: LayerClip = { [LAYER_CLIP_MARK]: 1, vehicle: skinDoc.vehicle, layers: ls, images };
+  e.clipboardData?.setData('text/plain', JSON.stringify(clip));
+  if (cut) skinTools.deleteSelection();
+  skinNote = `${cut ? 'Cut' : 'Copied'} ${ls.length} layer(s)${Object.keys(images).length ? ` with ${Object.keys(images).length} picture(s)` : ''}; Ctrl+V pastes them here or in another project`;
+  send({ type: 'log', level: 'info', message: `skin ${cut ? 'cut' : 'copy'}: ${ls.length} layer(s)` });
+  renderHud();
+}
+document.addEventListener('copy', (e) => onSkinCopy(e, false));
+document.addEventListener('cut', (e) => onSkinCopy(e, true));
+// Chromium enables the copy/cut command (VS Code's execCommand) only over selected text, unless the page cancels
+// beforecopy / beforecut to say it handles the copy itself. It also needs a real key press or click just before
+// (user activation): Ctrl+C by hand works, VS Code's copy command run by a test does not reach the page.
+for (const kind of ['beforecopy', 'beforecut']) {
+  document.addEventListener(kind, (e) => {
+    if (skinMode && skinDoc && skinTools?.selection.length && !isTextField(e.target)) e.preventDefault();
+  });
+}
+
+/** Copied layers waiting for the host to store the pictures they brought (pasteLayers result). */
+let pendingLayerPaste: { layers: SkinLayer[]; images: Record<string, string> } | undefined;
+
+/** Ctrl+V with copied layers on the clipboard: pictures to the host first (if any), then into the document. */
+function pasteSkinLayers(clip: { layers: SkinLayer[]; images: Record<string, string> }): void {
+  const files = Object.keys(clip.images);
+  if (!files.length) return finishLayerPaste(clip.layers, {});
+  pendingLayerPaste = clip;
+  send({ type: 'skin/pasteImages', images: files.map((file) => ({ file, bytes: fromBase64(clip.images[file]!) })) });
+}
+
+/** Insert pasted layers above the selection (else on top), pictures under the names the host gave them. */
+function finishLayerPaste(layers: SkinLayer[], renamed: Record<string, string>, images: Record<string, string> = {}): void {
+  if (!skinDoc || !skinTools) return;
+  for (const [file, b64] of Object.entries(images)) {
+    const to = renamed[file];
+    if (!to || skinRaster.hasPicture(to)) continue;
+    const bytes = fromBase64(b64);
+    skinPictureBytes.set(to, bytes);
+    void decodePicture(bytes).then((pic) => {
+      skinRaster.setPicture(to, pic);
+      skinRenderPending = true;
+      skinPanel?.render();
+    });
+  }
+  let ids: string[] = [];
+  const above = skinTools.selection;
+  skinHost.edit((d) => (ids = insertLayers(d, layers, above, renamed)));
+  skinTools.select(ids);
+  skinNote = `Pasted ${layers.length} layer(s)`;
+  send({ type: 'log', level: 'info', message: `skin paste: ${layers.length} layer(s)` });
+  renderHud();
+}
+
+/**
+ * Ctrl+V in Skin mode: layers copied in the editor are pasted; else a picture on the clipboard becomes an image layer. In VS Code the key goes to the
  * workbench, which runs the paste command back in the webview (execCommand), so this arrives as a paste event.
  * Pictures in other formats (BMP, GIF, ...) are re-encoded as PNG; the host stores them like a picked file.
  */
@@ -1125,6 +1217,8 @@ document.addEventListener('paste', (e) => {
   const t = e.target as HTMLElement | null;
   if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return; // text into a field (renaming a layer)
   e.preventDefault();
+  const clip = parseLayerClip(e.clipboardData?.getData('text/plain'));
+  if (clip) return pasteSkinLayers(clip);
   const file = [...(e.clipboardData?.items ?? [])].find((i) => i.kind === 'file' && i.type.startsWith('image/'))?.getAsFile();
   if (!file) {
     skinNote = 'Paste: the clipboard has no picture. Copy an image (e.g. right-click → Copy image in a browser, or a screenshot) and press Ctrl+V again.';
@@ -1164,6 +1258,7 @@ async function placeSkinImage(im: { file: string; name: string; bytes: Uint8Arra
   try {
     const pic = await decodePicture(im.bytes);
     skinRaster.setPicture(im.file, pic);
+    skinPictureBytes.set(im.file, asBytes(im.bytes));
     skinTools?.placeImage(im.file, [pic.width, pic.height], im.name);
     skinNote = `Placed ${im.file} (${pic.width}×${pic.height}); it is copied into the project's images/ folder when you save`;
     send({ type: 'log', level: 'info', message: `skin image placed: ${im.file} ${pic.width}×${pic.height}` });
@@ -1187,6 +1282,7 @@ function onSkinResult(r: Extract<HostToWebview, { type: 'skin/result' }>): void 
       skinDoc = r.doc ?? newSkinDoc();
       skinPath = r.path;
       skinRaster.clearPictures();
+      skinPictureBytes.clear();
       if (r.images?.length) void loadSkinPictures(r.images);
       skinNote = r.action === 'open' ? `Opened ${baseName(r.path ?? '')}${r.message ? ` (${r.message})` : ''}` : 'New blank skin';
       resetSkinHistory();
@@ -1208,6 +1304,13 @@ function onSkinResult(r: Extract<HostToWebview, { type: 'skin/result' }>): void 
     case 'image':
       if (r.image) void placeSkinImage(r.image);
       break;
+    case 'pasteLayers': {
+      const p = pendingLayerPaste;
+      pendingLayerPaste = undefined;
+      if (p) finishLayerPaste(p.layers, r.renamed ?? {}, p.images);
+      if (r.message) skinNote += ` · ⚠ ${r.message}`;
+      break;
+    }
     case 'export':
       skinNote = `Exported ${r.files?.length ?? 0} PNGs to ${dirName(r.files?.[0] ?? '')}: ${(r.files ?? []).map(baseName).join(', ')}`;
       break;
@@ -1310,6 +1413,7 @@ function skinHud(): string[] {
   }
   lines.push('Flat view: wheel = zoom, right/middle drag (or Alt+drag) = pan. Ctrl+click the car or the flat skin: the same spot blinks in both.');
   if (skinTools) lines.push('Images: Ctrl+V pastes a picture from the clipboard (or I / Image… picks a file); corner handles keep its proportions (Shift frees them); "Tint" paints the fill colour through it.');
+  if (skinTools) lines.push('Ctrl+C / Ctrl+X / Ctrl+V copy, cut and paste layers (also into another project); Ctrl+A selects all; Ctrl+D duplicates.');
   if (skinTools) lines.push('Groups: G groups the selection, Shift+G ungroups. A click selects the whole group; double-click selects inside it. Drag rows in the layers list to reorder or nest.');
   if (locateNote) lines.push(locateNote);
   if (liveNote) lines.push(liveNote);
@@ -2416,6 +2520,9 @@ function handleMessage(m: HostToWebview): void {
       break;
     case 'debug/skinProbe':
       void skinProbe(m.ms);
+      break;
+    case 'debug/skinSelectAll':
+      if (skinMode) skinTools?.selectAll();
       break;
     case 'inspect/beam':
       fillBeamCard(m.index, m.details);

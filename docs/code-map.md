@@ -58,7 +58,8 @@ src/
   skin/project.ts           Skin project document (pure, shared with the webview): SkinDoc with layers (shapes, groups),
                             blank skin, parse/validate, serialize, layer tree helpers (walk/find/ids/effective flags,
                             ancestors/outermost) and tree edits (group, ungroup, move above/below/into), image layers
-                            (safe image names, the files a document uses),
+                            (safe image names, the files a document uses), layer clipboard (parse, clone with new ids,
+                            insert above the selection),
                             export file names (<name>.png, _metallic, _roughness)
   skin/transform.ts         Skin geometry in document pixels (pure): resize a box by a handle, rotate/scale layers about a
                             pivot, polygon point move/insert/remove, placement (centre/size/rotation) get/set
