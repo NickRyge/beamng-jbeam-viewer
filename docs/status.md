@@ -17,7 +17,7 @@ _Last updated: 2026-11-30_
 | E3 | Multi-select, rotate/scale a group, pivots, mirror X | ✅ done (awaiting user's check) |
 | E4 | Snapping to mesh vertices/edges/faces | deferred (user, 2026-11-28) |
 | E5–E6 | Creating nodes/beams, CLI/MCP for agents | planned |
-| TX | Skin editor ([texture-editor-spec.md](texture-editor-spec.md)) | S1 done (user checked); S2a done (shapes, select/move, layers list, undo); S2b done (handles, point edit, placement panel); S2c done (groups); S3 done (image layers); S4 done (patterns, fades, repeat); S5 done (on-car selection and drag, material presets); S6 (agent functions) next |
+| TX | Skin editor ([texture-editor-spec.md](texture-editor-spec.md)) | S1 done (user checked); S2a done (shapes, select/move, layers list, undo); S2b done (handles, point edit, placement panel); S2c done (groups); S3 done (image layers); S4 done (patterns, fades, repeat); S5 done (on-car selection and drag, material presets); **usability pass (U) next**, then S6 |
 
 ## What works now
 **Viewer**
@@ -247,5 +247,13 @@ _Last updated: 2026-11-30_
 - **Material presets** (Fill → Preset): picking one fills the selection (one undo step) and new shapes. Built-ins from the measured police skin: Police navy (`#000714`, 21 / 122), Police background (`#E8EEF0`, 21 / 21), Reflective yellow (prism film). **Save** keeps the fill (with its pattern) under a name in VS Code's global state, for every project and vehicle; a picture tile travels inside the preset and is stored in the project when used (renamed if the project has another picture of that name). Saved presets can be deleted; built-ins can't.
 - Found on the way: the metal / rough sliders snapped to whole percent, so 137/255 exported as 138. They now step by 0.1 %, which hits every byte level.
 
-## Next step
-Skin editor S6: agent functions (CLI/MCP), named regions, render to PNG. Still awaiting the user's check: E2, triangles, E3, and copy/paste of layers in VS Code by hand. E4 is deferred. Later ideas are in [ideas.md](ideas.md).
+## Next step: usability pass (user, 2026-11-30)
+"We have been storming ahead adding features… now we need to start fixing the product." Designs are picked from artifact mockups first, then built in small steps. Deterministic ("tried and true") over heuristics.
+1. **Layout:** the skin bar, tool strip and side panel overlap the views and each other; buttons are all over the place.
+2. **Layer style panel** (Photoshop "blending options"): fill, pattern (turn, tile size), fade, repeat, opacity in one tidy panel of its own; **copy / paste a layer's style** onto other layers.
+3. **Flip / mirror items** (horizontal / vertical) on the selection.
+4. **Skin texture quality** picker for the live preview (only the skin canvases): low / medium / high / native.
+5. **Draw on one part:** click a mesh, and everything placed there is clipped to that part (hidden where it sticks out).
+6. **Mirror across the car:** UV maps are often not symmetrical, so no half-width flip. Through the 3D model and/or preconfigured part pairs per vehicle, with the user able to set which parts go together.
+- Parked: Edit on car works but is laggy and buggy (user, 2026-11-30); revisit after the pass.
+- After the pass: S6 agent functions (CLI/MCP), named regions, render to PNG. Still awaiting the user's check: E2, triangles, E3, and copy/paste of layers in VS Code by hand. E4 is deferred. Later ideas are in [ideas.md](ideas.md).
