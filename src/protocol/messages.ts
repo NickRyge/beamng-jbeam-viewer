@@ -4,7 +4,7 @@
  */
 import type { DataMode, SkinDoc, SkinMap } from '../skin/project';
 
-export const PROTOCOL_VERSION = 7;
+export const PROTOCOL_VERSION = 8;
 
 export interface SrcRef {
   vpath: string;
@@ -332,5 +332,7 @@ export type WebviewToHost =
   | { type: 'skin/new'; dirty: boolean }
   /** Pick a picture for a new image layer (the host shows the dialog and keeps the bytes for the project). */
   | { type: 'skin/image' }
+  /** A picture pasted from the clipboard: store it in the project like a picked file (answered as action 'image'). */
+  | { type: 'skin/pasteImage'; name: string; bytes: Uint8Array }
   /** Write the rasterized maps (PNG bytes) into the saved project's export folder. */
   | { type: 'skin/export'; path: string; doc: SkinDoc; data: DataMode; files: Array<{ map: SkinMap; bytes: Uint8Array }> };

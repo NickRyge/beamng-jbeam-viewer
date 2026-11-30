@@ -211,5 +211,10 @@ _Last updated: 2026-11-30_
 - **Files:** the host keeps the picked bytes for the project (`ImageStore`, `src/skin/files.ts`; a different picture with the same name becomes `name_2.png`, the same picture twice is stored once). **Save** writes every picture the project uses to `<project dir>/<name>/images/` (Save as copies them to the new place too); **Open** reads them back. A picture not found shows "picture missing" in the Image section and draws nothing; the HUD lists it.
 - Tested: unit (format, names, store write/read), e2e (place, tint, data maps, handles, missing picture, open), and in VS Code through the real dialog path (picture copied into `vs_test/images/`, reopened without missing pictures).
 
+## Skin editor: paste a picture (2026-11-30, user request: no file picker)
+- **Ctrl+V in Skin mode** places the picture on the clipboard (a browser's "Copy image", a screenshot, a file copied in Explorer) as an image layer, like Image… does. Pictures that aren't PNG/JPEG/WebP are re-encoded as PNG. A clipboard picture is stored as `pasted.png` (`pasted_2.png`, ...); a copied file keeps its name. Text on the clipboard: the HUD says to copy a picture. Pasting into a text field (renaming, placement numbers) stays a text paste.
+- How it gets there: VS Code receives Ctrl+V and runs its paste command back in the webview (`execCommand('paste')`), but **only when the webview has keyboard focus**, so click the viewer first. The webview sends the bytes to the host (`skin/pasteImage`), which stores them like a picked file.
+- Image… (I) still picks a file, for when the picture is on disk.
+
 ## Next step
 Skin editor S4: patterns (the reflective yellow film), fades (gradients, the tick rows) and repeat. Still awaiting the user's check: E2, triangles, E3. E4 is deferred. Later ideas are in [ideas.md](ideas.md).

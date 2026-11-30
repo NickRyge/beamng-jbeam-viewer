@@ -180,6 +180,19 @@ export async function run(): Promise<void> {
         await waitFor(() => api.logLines.some((l) => l.startsWith('Opened skin project')), 10_000, 'skin project opened');
         const opened = api.logLines.find((l) => l.startsWith('Opened skin project'))!;
         if (opened.includes('not found')) throw new Error(`pictures missing on open: ${opened}`);
+        // Ctrl+V reaches the webview through VS Code's paste command (text on the clipboard: "no picture")
+        const clip = await vscode.env.clipboard.readText();
+        await vscode.env.clipboard.writeText('not a picture');
+        try {
+          // like a user who clicked into the viewer: the paste command only goes to a focused webview
+          api.focusViewer();
+          await new Promise((r) => setTimeout(r, 500));
+          await vscode.commands.executeCommand('editor.action.clipboardPasteAction');
+          await waitFor(() => api.logLines.some((l) => l.includes('skin paste: no picture on the clipboard')), 10_000, 'paste reaches the skin editor');
+        } finally {
+          await vscode.env.clipboard.writeText(clip);
+        }
+        step('paste command reaches the skin editor');
         // performance probe in the real window: drag a shape for 3 s
         api.skinProbe(2000);
         await waitFor(() => api.logLines.some((l) => l.includes('skin probe (')), 40_000, 'skin probe');

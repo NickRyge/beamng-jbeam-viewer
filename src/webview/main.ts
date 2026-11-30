@@ -1115,6 +1115,50 @@ async function loadSkinPictures(images: Array<{ file: string; bytes: Uint8Array 
   renderHud();
 }
 
+/**
+ * Ctrl+V in Skin mode: a picture on the clipboard becomes an image layer. In VS Code the key goes to the
+ * workbench, which runs the paste command back in the webview (execCommand), so this arrives as a paste event.
+ * Pictures in other formats (BMP, GIF, ...) are re-encoded as PNG; the host stores them like a picked file.
+ */
+document.addEventListener('paste', (e) => {
+  if (!skinMode || !skinDoc) return;
+  const t = e.target as HTMLElement | null;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return; // text into a field (renaming a layer)
+  e.preventDefault();
+  const file = [...(e.clipboardData?.items ?? [])].find((i) => i.kind === 'file' && i.type.startsWith('image/'))?.getAsFile();
+  if (!file) {
+    skinNote = 'Paste: the clipboard has no picture. Copy an image (e.g. right-click → Copy image in a browser, or a screenshot) and press Ctrl+V again.';
+    send({ type: 'log', level: 'info', message: 'skin paste: no picture on the clipboard' });
+    renderHud();
+    return;
+  }
+  void pasteSkinImage(file);
+});
+
+async function pasteSkinImage(file: Blob & { name?: string }): Promise<void> {
+  try {
+    let bytes = new Uint8Array(await file.arrayBuffer());
+    let ext = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' }[file.type];
+    if (!ext) {
+      const pic = await createImageBitmap(file);
+      const c = document.createElement('canvas');
+      c.width = pic.width;
+      c.height = pic.height;
+      c.getContext('2d')!.drawImage(pic, 0, 0);
+      const png = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/png'));
+      if (!png) throw new Error('could not convert it to PNG');
+      bytes = new Uint8Array(await png.arrayBuffer());
+      ext = 'png';
+    }
+    // clipboard pictures are usually called image.png; a real file name (pasted from Explorer) is kept
+    const own = file.name && !/^image\.\w+$/i.test(file.name) ? file.name.replace(/\.[^.]+$/, '') : 'pasted';
+    send({ type: 'skin/pasteImage', name: `${own}.${ext}`, bytes });
+  } catch (err) {
+    skinNote = `⚠ Paste failed: ${err instanceof Error ? err.message : String(err)}`;
+    renderHud();
+  }
+}
+
 /** The picked picture: decode it and place it as a new image layer. */
 async function placeSkinImage(im: { file: string; name: string; bytes: Uint8Array }): Promise<void> {
   try {
@@ -1265,7 +1309,7 @@ function skinHud(): string[] {
     }
   }
   lines.push('Flat view: wheel = zoom, right/middle drag (or Alt+drag) = pan. Ctrl+click the car or the flat skin: the same spot blinks in both.');
-  if (skinTools) lines.push('Images: I (or Image…) places a PNG/JPEG/WebP; corner handles keep its proportions (Shift frees them); "Tint" paints the fill colour through it.');
+  if (skinTools) lines.push('Images: Ctrl+V pastes a picture from the clipboard (or I / Image… picks a file); corner handles keep its proportions (Shift frees them); "Tint" paints the fill colour through it.');
   if (skinTools) lines.push('Groups: G groups the selection, Shift+G ungroups. A click selects the whole group; double-click selects inside it. Drag rows in the layers list to reorder or nest.');
   if (locateNote) lines.push(locateNote);
   if (liveNote) lines.push(liveNote);

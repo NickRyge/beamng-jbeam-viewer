@@ -10,7 +10,7 @@ import {
 import { makeNonce, viewerHtml } from './html';
 
 /** Skin editor file requests from the webview. */
-export type SkinRequest = Extract<WebviewToHost, { type: 'skin/save' | 'skin/open' | 'skin/new' | 'skin/export' | 'skin/image' }>;
+export type SkinRequest = Extract<WebviewToHost, { type: 'skin/save' | 'skin/open' | 'skin/new' | 'skin/export' | 'skin/image' | 'skin/pasteImage' }>;
 
 /** All open panels (read by the VS Code integration tests through the extension's exported API). */
 export const openPanels = new Set<ViewerPanel>();
@@ -54,6 +54,11 @@ export class ViewerPanel {
       this.disposed = true;
       openPanels.delete(this);
     });
+  }
+
+  /** Bring the viewer to the front with keyboard focus (tests: VS Code sends clipboard commands only to a focused webview). */
+  focus(): void {
+    this.panel.reveal(undefined, false);
   }
 
   show(vehicle: VehicleSummary): void {
@@ -121,6 +126,7 @@ export class ViewerPanel {
       case 'skin/new':
       case 'skin/export':
       case 'skin/image':
+      case 'skin/pasteImage':
         this.handlers.onSkin?.(m);
         break;
       case 'capabilities':

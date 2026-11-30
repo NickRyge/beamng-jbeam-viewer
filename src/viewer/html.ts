@@ -204,7 +204,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <button id="toolEllipse" type="button" data-tool="ellipse" title="Ellipse (E): drag corner to corner">Ellipse</button>
   <button id="toolPolygon" type="button" data-tool="polygon" title="Polygon (P): click points; click the first point, double-click or Enter to close; Backspace removes the last point">Polygon</button>
   <button id="toolLine" type="button" data-tool="line" title="Line (L): drag from start to end">Line</button>
-  <button id="toolImage" type="button" title="Place an image (I): pick a PNG, JPEG or WebP; it is copied into the project when you save">Image…</button>
+  <button id="toolImage" type="button" title="Paste a picture with Ctrl+V (copied image or screenshot), or click to pick a PNG, JPEG or WebP file (I). It is copied into the project when you save.">Image…</button>
   <button id="skinUndo" type="button" title="Undo (Ctrl+Z)">↶ Undo</button>
   <button id="skinRedo" type="button" title="Redo (Ctrl+Y / Ctrl+Shift+Z)">↷ Redo</button>
 </div>

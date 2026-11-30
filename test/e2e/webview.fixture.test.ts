@@ -1796,6 +1796,72 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
     expect(h.problems()).toEqual([]);
   }, 60_000);
+
+  it('Skin paste: Ctrl+V with a picture on the clipboard sends it to the host and places it; no picture says so; a text field keeps its paste', async () => {
+    type V = { __beamngViewer: { setMode(m: string): void } };
+    type Skin = { doc: { layers: Array<{ type: string; file: string }> }; note: string };
+    type Paste = { type: 'skin/pasteImage'; name: string; bytes: Uint8Array };
+    const skin = async () => ((await h.state()) as unknown as { skin: Skin }).skin;
+    /** fire a paste event like VS Code's paste command does: on the focused element, with the clipboard's files */
+    const paste = async (file: { name: string; type: string } | undefined, selector?: string) => {
+      await h.page.evaluate(
+        async ([f, sel]) => {
+          const dt = new DataTransfer();
+          if (f) {
+            const c = document.createElement('canvas');
+            c.width = 30;
+            c.height = 10;
+            c.getContext('2d')!.fillRect(0, 0, 30, 10);
+            const blob = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/png'));
+            dt.items.add(new File([blob!], f.name, { type: f.type }));
+          } else dt.setData('text/plain', 'hello');
+          const target = sel ? document.querySelector<HTMLElement>(sel)! : document.body;
+          target.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+        },
+        [file, selector] as const,
+      );
+      await h.nextFrames(2);
+    };
+    const pastes = (from: number) => h.fromWebview.slice(from).filter((m) => m.type === 'skin/pasteImage') as unknown as Paste[];
+
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    await h.send({ type: 'skin/result', action: 'new', ok: true, doc: null });
+    await h.nextFrames(1);
+
+    // text only: nothing is sent, the HUD says how to copy a picture
+    let from = h.fromWebview.length;
+    await paste(undefined);
+    expect(pastes(from)).toEqual([]);
+    expect((await skin()).note).toContain('no picture');
+
+    // a clipboard picture (browsers call it image.png) goes to the host as pasted.png
+    from = h.fromWebview.length;
+    await paste({ name: 'image.png', type: 'image/png' });
+    let sent = pastes(from);
+    expect(sent.map((m) => m.name)).toEqual(['pasted.png']);
+    expect(Object.values(sent[0]!.bytes).length).toBeGreaterThan(50);
+    // a file pasted from Explorer keeps its name
+    from = h.fromWebview.length;
+    await paste({ name: 'POLITI.png', type: 'image/png' });
+    expect(pastes(from).map((m) => m.name)).toEqual(['POLITI.png']);
+
+    // the host's answer places it like a picked file
+    await h.send({ type: 'skin/result', action: 'image', ok: true, image: { file: 'pasted.png', name: 'pasted', bytes: Uint8Array.from(Object.values(sent[0]!.bytes)) } });
+    await h.nextFrames(3);
+    expect((await skin()).doc.layers.map((l) => [l.type, l.file])).toEqual([['image', 'pasted.png']]);
+
+    // pasting into a text field is left to the field
+    from = h.fromWebview.length;
+    await paste({ name: 'image.png', type: 'image/png' }, '#propX');
+    expect(pastes(from)).toEqual([]);
+
+    // outside Skin mode a paste does nothing
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    from = h.fromWebview.length;
+    await paste({ name: 'image.png', type: 'image/png' });
+    expect(pastes(from)).toEqual([]);
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
 });
 
 /** Edit focus on part /car of the fixture: node a and beam b-c on the cursor line, wheel node c attached, d mesh-bound. */

@@ -486,7 +486,7 @@ const skinDialogs = {
 };
 
 function skinActionOf(m: SkinRequest): SkinAction {
-  if (m.type === 'skin/image') return 'image';
+  if (m.type === 'skin/image' || m.type === 'skin/pasteImage') return 'image';
   return m.type === 'skin/save' ? (m.saveAs ? 'saveAs' : 'save') : m.type === 'skin/open' ? 'open' : m.type === 'skin/new' ? 'new' : 'export';
 }
 
@@ -537,6 +537,13 @@ async function handleSkin(s: ViewSession, m: SkinRequest): Promise<void> {
       const notes = [other ? `made for ${r.doc.vehicle}, shown on ${s.model}` : '', missing.length ? `pictures not found in images/: ${missing.join(', ')}` : ''].filter(Boolean);
       log.appendLine(`Opened skin project ${uri.fsPath}${notes.length ? ` (${notes.join('; ')})` : ''}`);
       return reply({ action, ok: true, path: uri.fsPath, doc: r.doc, images, missing, message: notes.join('; ') || undefined });
+    }
+    case 'skin/pasteImage': {
+      const bytes = toBytes(m.bytes);
+      const r = s.skinImages.add(m.name, bytes);
+      if ('error' in r) return reply({ action, ok: false, message: r.error });
+      log.appendLine(`Skin image pasted -> images/${r.file} (${bytes.length} bytes; copied into the project on save)`);
+      return reply({ action, ok: true, image: { file: r.file, name: r.file.replace(/\.[^.]+$/, ''), bytes } });
     }
     case 'skin/image': {
       const uri = await skinDialogs.image(vscode.Uri.file(modRootFor(s.model) ?? os.homedir()));
@@ -677,6 +684,8 @@ export interface TestApi {
   moveNode(id: string, delta: [number, number, number]): Promise<void>;
   openViewer(model: string, config?: string): Promise<void>;
   closeViewers(): void;
+  /** Give the first open viewer keyboard focus. */
+  focusViewer(): void;
   /** Answer the skin editor's dialogs from now on (undefined = cancel); `discard`: answer to "discard unsaved changes?". */
   answerSkinDialogs(a: { save?: string; open?: string; discard?: boolean; image?: string }): void;
   /** What a skin bar button does, in every open viewer (enters Skin mode first). */
@@ -795,6 +804,7 @@ export function activate(context: vscode.ExtensionContext): { testApi: TestApi }
       closeViewers: () => {
         for (const p of [...openPanels]) p.dispose();
       },
+      focusViewer: () => [...openPanels][0]?.focus(),
       answerSkinDialogs: (a) => {
         skinDialogs.save = async () => (a.save ? vscode.Uri.file(a.save) : undefined);
         skinDialogs.open = async () => (a.open ? vscode.Uri.file(a.open) : undefined);
