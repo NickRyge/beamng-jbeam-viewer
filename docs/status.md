@@ -17,7 +17,7 @@ _Last updated: 2026-11-30_
 | E3 | Multi-select, rotate/scale a group, pivots, mirror X | ✅ done (awaiting user's check) |
 | E4 | Snapping to mesh vertices/edges/faces | deferred (user, 2026-11-28) |
 | E5–E6 | Creating nodes/beams, CLI/MCP for agents | planned |
-| TX | Skin editor ([texture-editor-spec.md](texture-editor-spec.md)) | S1 done (user checked); S2a done (shapes, select/move, layers list, undo); S2b done (handles, point edit, placement panel); S2c done (groups); S3 done (image layers); S4a done (patterns); S4b (fades) and S4c (repeat) next |
+| TX | Skin editor ([texture-editor-spec.md](texture-editor-spec.md)) | S1 done (user checked); S2a done (shapes, select/move, layers list, undo); S2b done (handles, point edit, placement panel); S2c done (groups); S3 done (image layers); S4a done (patterns); S4b done (fades); S4c (repeat) next |
 
 ## What works now
 **Viewer**
@@ -229,5 +229,11 @@ _Last updated: 2026-11-30_
 - **Acceptance check (numerical, against the real maps):** the tile cut from `metallic.png` at (3240, 110), stretched, fill `#FFFF06` / 137, pattern `#C0EF03` / 250 reproduces the yellow interior: metallic/roughness exact for 83.5 % of pixels, within ±3 for 89 %, within ±10 for 96 % (the rest: in-between values in the original vary slightly tile to tile); colour mean error 0.6.
 - A pattern in the background material and patterns on image layers are not offered (the background is a shader uniform in the views).
 
+## Skin editor S4b: fades (2026-11-30)
+- **Measured first** (the police skin's tick rows): 25 navy ticks, 35 px wide every 59.3 px, fading **continuously** across the row (opacity changes inside each tick) from 0.99 to 0.06: gentle for 21 ticks, then a steep linear tail. Six stops reproduce it within 0.017 (`0:99.5 21.4:96 41.6:88 61.8:75 82:57 100:0` over x 1354..2824); unit-tested.
+- **Fade** (panel, any selected layer or group): a linear opacity mask along a line with **stops** typed as `position %:opacity %` (unreadable text is marked red and changes nothing). Turning it on fades each layer across its own bounds (15 % in from the sides). Two **orange handles** on the skin (filled = start) drag the ends; **Flip** swaps them. The fade moves, turns and scales with its layer; on a group it masks all children once.
+- A faded layer (and a see-through group) is drawn on a canvas the size of its bounds, masked, then blended once; patterns stay anchored to the image corner.
+- Found on the way: after clicking a checkbox or button in the panel, the keyboard shortcuts were dead until you clicked the skin. Now only text, number and list fields keep the keys for themselves.
+
 ## Next step
-Skin editor S4b: fades (gradients, the fading tick rows), then S4c: repeat. Still awaiting the user's check: E2, triangles, E3. E4 is deferred. Later ideas are in [ideas.md](ideas.md).
+Skin editor S4c: repeat (one tick drawn once, repeated along a line). Still awaiting the user's check: E2, triangles, E3. E4 is deferred. Later ideas are in [ideas.md](ideas.md).

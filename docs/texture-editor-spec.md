@@ -1,6 +1,6 @@
 # Skin editor spec (draft)
 
-_Status: agreed 2026-11-29. S1 built. S2a built (shapes, select/move, layers list, undo); S2b built (resize/rotate/scale handles, point edit, placement panel); S2c built (groups: group/ungroup, nest, drag to reorder, fold, group opacity, click selects the group, double-click goes inside); S3 built (image layers: place, resize with proportions, rotate, own colours or tint, data maps from the fill, copied into `<name>/images/` on save); S4a built (patterns: built-in or picture tiles mixing fill and pattern material, anchored at the image corner; the police film reproduced numerically); S4b (fades) next._
+_Status: agreed 2026-11-29. S1 built. S2a built (shapes, select/move, layers list, undo); S2b built (resize/rotate/scale handles, point edit, placement panel); S2c built (groups: group/ungroup, nest, drag to reorder, fold, group opacity, click selects the group, double-click goes inside); S3 built (image layers: place, resize with proportions, rotate, own colours or tint, data maps from the fill, copied into `<name>/images/` on save); S4a built (patterns: built-in or picture tiles mixing fill and pattern material, anchored at the image corner; the police film reproduced numerically); S4b built (fades: opacity stops along a line on any layer or group, handles on the skin; the tick-row fade reproduced numerically); S4c (repeat) next._
 
 ## Goal
 Make full-body skins for BeamNG vehicles in a **simplified Photoshop**, inside the viewer:

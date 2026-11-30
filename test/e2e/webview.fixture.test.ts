@@ -2100,6 +2100,123 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
     expect(h.problems()).toEqual([]);
   }, 60_000);
+
+  it('Skin fades (S4b): Fade on a shape and a group masks it along a line with stops; handles move the ends; flip; undo', async () => {
+    type H = { kind: string; end?: number; at: [number, number] };
+    type V = {
+      __beamngViewer: {
+        setMode(m: string): void;
+        skinUvScreen(u: number, v: number): [number, number];
+        skinSample(u: number, v: number): { color: number[] };
+        skinHandles(): H[];
+      };
+    };
+    type Fade = { from: number[]; to: number[]; stops: number[][] };
+    type L = { id: string; type: string; fade?: Fade; box?: { x: number; y: number; w: number; h: number } };
+    type Skin = { doc: { layers: L[]; background: { color: string } }; undo: number };
+    const skin = async () => ((await h.state()) as unknown as { skin: Skin }).skin;
+    const at = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinUvScreen(a!, b!), [u, v]);
+    const sample = async (u: number, v: number) => (await h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinSample(a!, b!), [u, v])).color;
+    const handles = () => h.page.evaluate(() => (window as unknown as V).__beamngViewer.skinHandles());
+    const drag = async ([x0, y0]: [number, number], [x1, y1]: [number, number]) => {
+      await h.page.mouse.move(x0, y0);
+      await h.page.mouse.down();
+      await h.page.mouse.move(x1, y1, { steps: 4 });
+      await h.page.mouse.up();
+      await h.nextFrames(1);
+    };
+    const setStops = async (text: string) => {
+      await h.page.locator('#fadeStops').evaluate((el: HTMLInputElement, t) => {
+        el.value = t;
+        el.dispatchEvent(new Event('change'));
+      }, text);
+      await h.nextFrames(1);
+    };
+
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    await h.send({ type: 'skin/result', action: 'new', ok: true, doc: null });
+    await h.page.click('#skinFit');
+    await h.nextFrames(1);
+    await h.page.locator('#fillColor').evaluate((el: HTMLInputElement) => {
+      el.value = '#000000';
+      el.dispatchEvent(new Event('input'));
+      el.dispatchEvent(new Event('change'));
+    });
+    const bg = (await skin()).doc.background.color;
+    const bgR = parseInt(bg.slice(1, 3), 16);
+    // a black rectangle 0.2..0.6 x 0.3..0.5
+    await h.page.keyboard.press('r');
+    await drag(await at(0.2, 0.3), await at(0.6, 0.5));
+    expect(await h.page.locator('#skinFade').evaluate((el) => el.classList.contains('on'))).toBe(true);
+    expect(await h.page.isChecked('#fadeOn')).toBe(false);
+
+    // Fade on: opaque at 15 % across, gone at 85 %, linear between (default stops 0:100 100:0)
+    const undo0 = (await skin()).undo;
+    await h.page.click('#fadeOn');
+    await h.nextFrames(1);
+    let s = await skin();
+    let f = s.doc.layers[0]!.fade!;
+    expect(s.undo).toBe(undo0 + 1);
+    expect([f.from[0]!, f.to[0]!].map((x) => Math.round(x * 100))).toEqual([26, 54]);
+    expect(f.stops).toEqual([[0, 1], [1, 0]]);
+    const r = (u: number) => sample(u, 0.4).then((c) => c[0]!);
+    expect(await r(0.22)).toBe(0); // before the start: opaque black
+    expect(await r(0.58)).toBe(bgR); // past the end: gone
+    expect(Math.abs((await r(0.4)) - bgR / 2)).toBeLessThanOrEqual(4); // half way
+    // two orange handles, filled one at the start
+    const hs = (await handles()).filter((x) => x.kind === 'fade');
+    expect(hs.map((x) => x.end)).toEqual([0, 1]);
+
+    // stops: hold full opacity to 50 %, then down to 0
+    await setStops('0:100 50:100 100:0');
+    expect((await skin()).doc.layers[0]!.fade!.stops).toEqual([[0, 1], [0.5, 1], [1, 0]]);
+    expect(await r(0.37)).toBe(0); // 40 % along: still full
+    // unreadable stops are marked and change nothing
+    const undo1 = (await skin()).undo;
+    await setStops('nonsense');
+    expect(await h.page.locator('#fadeStops').evaluate((el) => el.classList.contains('bad'))).toBe(true);
+    expect((await skin()).undo).toBe(undo1);
+
+    // drag the end handle further right: the fade stretches
+    const end = (await handles()).find((x) => x.kind === 'fade' && x.end === 1)!;
+    await drag(end.at, await at(0.6, 0.4));
+    f = (await skin()).doc.layers[0]!.fade!;
+    expect(Math.abs(f.to[0]! - 0.6)).toBeLessThan(0.005);
+    // moving the shape moves its fade
+    await h.page.keyboard.press('ArrowRight');
+    expect((await skin()).doc.layers[0]!.fade!.to[0]).toBeGreaterThan(f.to[0]!);
+
+    // flip: transparent on the left, opaque on the right
+    await h.page.click('#fadeFlip');
+    await h.nextFrames(1);
+    expect(await r(0.22)).toBe(bgR);
+
+    // a group with a fade masks its children once (two touching rectangles fade as one)
+    await h.page.click('#fadeOn'); // off
+    expect((await skin()).doc.layers[0]!.fade).toBeUndefined();
+    await h.page.keyboard.press('r');
+    await drag(await at(0.6, 0.3), await at(0.8, 0.5));
+    await h.page.keyboard.press('Control+a');
+    await h.page.keyboard.press('g');
+    await h.nextFrames(1);
+    await h.page.click('#fadeOn');
+    await h.nextFrames(1);
+    s = await skin();
+    expect(s.doc.layers.length).toBe(1);
+    expect(s.doc.layers[0]!.type).toBe('group');
+    expect(s.doc.layers[0]!.fade).toBeDefined();
+    // group bounds 0.2..0.8: fade from 0.29 to 0.71; the right rectangle fades out across it, the left stays dark
+    expect(await r(0.25)).toBeLessThanOrEqual(2);
+    expect(await r(0.78)).toBe(bgR);
+
+    // undo takes the group fade off again
+    await h.page.keyboard.press('Control+z');
+    await h.nextFrames(1);
+    expect((await skin()).doc.layers[0]!.fade).toBeUndefined();
+
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
 });
 
 /** Edit focus on part /car of the fixture: node a and beam b-c on the cursor line, wheel node c attached, d mesh-bound. */

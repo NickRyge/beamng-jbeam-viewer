@@ -76,7 +76,8 @@ export type Handle =
   | { kind: 'resize'; hx: number; hy: number; at: Px; dir: Px }
   | { kind: 'point'; index: number; at: Px }
   | { kind: 'scale'; corner: number; at: Px; dir: Px }
-  | { kind: 'rotate'; at: Px; from: Px };
+  | { kind: 'rotate'; at: Px; from: Px }
+  | { kind: 'fade'; end: 0 | 1; at: Px };
 
 /** What the handles act on. */
 type Target = { kind: 'box'; shape: BoxLayer } | { kind: 'points'; shape: SkinShape } | { kind: 'bounds'; layers: SkinLayer[]; box: PxBox };
@@ -98,6 +99,10 @@ function probeCtx(): CanvasRenderingContext2D {
 
 /** Move a layer (shape or group) by (du, dv) in UV. */
 export function moveLayer(l: SkinLayer, du: number, dv: number): void {
+  if (l.fade) {
+    l.fade.from = [l.fade.from[0] + du, l.fade.from[1] + dv];
+    l.fade.to = [l.fade.to[0] + du, l.fade.to[1] + dv];
+  }
   if (l.type === 'group') {
     for (const c of l.children) moveLayer(c, du, dv);
     return;
@@ -410,6 +415,13 @@ export class SkinTools {
       up = [0, -1];
     }
     out.push({ kind: 'rotate', from: top, at: [top[0] + up[0] * ROT_GAP, top[1] + up[1] * ROT_GAP] });
+    // one faded layer: where its fade starts and ends (after the others, so a tie goes to resizing)
+    const ls = this.editable(doc);
+    const f = ls.length === 1 ? ls[0]!.fade : undefined;
+    if (f) {
+      out.push({ kind: 'fade', end: 0, at: scr([f.from[0] * W, f.from[1] * H]) });
+      out.push({ kind: 'fade', end: 1, at: scr([f.to[0] * W, f.to[1] * H]) });
+    }
     return out;
   }
 
@@ -433,7 +445,7 @@ export class SkinTools {
   private cursorFor(h: Handle | undefined): string {
     if (!h) return 'default';
     if (h.kind === 'rotate') return 'grab';
-    if (h.kind === 'point') return 'move';
+    if (h.kind === 'point' || h.kind === 'fade') return 'move';
     return resizeCursor(h.dir);
   }
 
@@ -480,6 +492,7 @@ export class SkinTools {
         // images keep their proportions on a corner unless Shift; shapes the other way round
         if (h.kind === 'resize' && l.type !== 'group') resizeBox(l, h.hx, h.hy, p, l.type === 'image' ? !shift : shift, W, H);
         else if (h.kind === 'point' && l.type === 'shape') setPoint(l, h.index, p, W, H);
+        else if (h.kind === 'fade' && l.fade) l.fade[h.end ? 'to' : 'from'] = [uv[0], uv[1]];
         else if (h.kind === 'rotate') {
           let a = Math.atan2(p[1] - d.pivot[1], p[0] - d.pivot[0]) - d.a0;
           // Shift: the resulting angle in 15° steps
@@ -771,7 +784,34 @@ export class SkinTools {
       ctx.stroke();
       ctx.setLineDash([]);
     }
+    const fades = hs.filter((h): h is Extract<Handle, { kind: 'fade' }> => h.kind === 'fade');
+    if (fades.length === 2) {
+      ctx.setLineDash([6, 4]);
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = '#ff9f1c';
+      ctx.beginPath();
+      ctx.moveTo(...fades[0]!.at);
+      ctx.lineTo(...fades[1]!.at);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
     for (const h of hs) {
+      if (h.kind === 'fade') {
+        // a diamond: filled at the start (opaque end), hollow at the end
+        const r = 5;
+        ctx.beginPath();
+        ctx.moveTo(h.at[0], h.at[1] - r);
+        ctx.lineTo(h.at[0] + r, h.at[1]);
+        ctx.lineTo(h.at[0], h.at[1] + r);
+        ctx.lineTo(h.at[0] - r, h.at[1]);
+        ctx.closePath();
+        ctx.fillStyle = h.end ? '#fff' : '#ff9f1c';
+        ctx.strokeStyle = '#ff9f1c';
+        ctx.lineWidth = 1.5;
+        ctx.fill();
+        ctx.stroke();
+        continue;
+      }
       ctx.lineWidth = 1.5;
       ctx.strokeStyle = '#3ea6ff';
       ctx.fillStyle = '#fff';

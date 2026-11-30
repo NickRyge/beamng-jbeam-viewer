@@ -388,41 +388,63 @@ export class SkinRaster {
   private drawLayers(layers: SkinLayer[], map: SkinMap, ctx: CanvasRenderingContext2D, w: number, h: number, data: DataMode, k: number): void {
     for (const l of layers) {
       if (!l.visible || l.opacity <= 0) continue;
-      if (l.type === 'group') {
-        if (l.opacity >= 1) {
-          this.drawLayers(l.children, map, ctx, w, h, data, k);
-          continue;
-        }
-        const off = document.createElement('canvas');
-        off.width = w;
-        off.height = h;
-        const octx = off.getContext('2d')!;
-        this.drawLayers(l.children, map, octx, w, h, data, k);
-        ctx.globalAlpha = l.opacity;
-        ctx.drawImage(off, 0, 0);
-        ctx.globalAlpha = 1;
-        off.width = off.height = 0;
-        continue;
-      }
-      if (l.type === 'image') {
-        this.drawImageLayer(l, map, ctx, w, h, data);
-        continue;
-      }
-      const path = shapePath(l, w, h);
-      const style = this.fillFor(ctx, l.material, map, data, k);
-      ctx.globalAlpha = l.opacity;
-      if (l.kind === 'line') {
-        ctx.strokeStyle = style;
-        ctx.lineWidth = Math.max(0.5, (l.width ?? 0.005) * h);
-        ctx.lineCap = 'butt';
-        ctx.lineJoin = 'miter';
-        ctx.stroke(path);
-      } else {
-        ctx.fillStyle = style;
-        ctx.fill(path);
-      }
-      ctx.globalAlpha = 1;
+      // a faded layer, or a see-through group, is drawn apart and blended once (like an image editor)
+      if (l.fade || (l.type === 'group' && l.opacity < 1)) this.drawIsolated(l, map, ctx, w, h, data, k);
+      else this.drawOne(l, map, ctx, w, h, data, k);
     }
+  }
+
+  /** One layer straight onto ctx (a group: its children; its own opacity is the caller's business). */
+  private drawOne(l: SkinLayer, map: SkinMap, ctx: CanvasRenderingContext2D, w: number, h: number, data: DataMode, k: number): void {
+    if (l.type === 'group') return this.drawLayers(l.children, map, ctx, w, h, data, k);
+    if (l.type === 'image') return this.drawImageLayer(l, map, ctx, w, h, data);
+    const path = shapePath(l, w, h);
+    const style = this.fillFor(ctx, l.material, map, data, k);
+    ctx.globalAlpha = l.opacity;
+    if (l.kind === 'line') {
+      ctx.strokeStyle = style;
+      ctx.lineWidth = Math.max(0.5, (l.width ?? 0.005) * h);
+      ctx.lineCap = 'butt';
+      ctx.lineJoin = 'miter';
+      ctx.stroke(path);
+    } else {
+      ctx.fillStyle = style;
+      ctx.fill(path);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /**
+   * A layer on its own canvas (just its bounds), masked by its fade, then blended onto ctx with the group's
+   * opacity. The offscreen keeps image coordinates (translated), so patterns stay anchored at the image corner.
+   */
+  private drawIsolated(l: SkinLayer, map: SkinMap, ctx: CanvasRenderingContext2D, w: number, h: number, data: DataMode, k: number): void {
+    const b = layerBounds(l, w, h);
+    if (!b) return;
+    const x0 = Math.max(0, Math.floor(b[0]));
+    const y0 = Math.max(0, Math.floor(b[1]));
+    const x1 = Math.min(w, Math.ceil(b[2]));
+    const y1 = Math.min(h, Math.ceil(b[3]));
+    if (x1 <= x0 || y1 <= y0) return;
+    const off = document.createElement('canvas');
+    off.width = x1 - x0;
+    off.height = y1 - y0;
+    const octx = off.getContext('2d')!;
+    octx.translate(-x0, -y0);
+    this.drawOne(l, map, octx, w, h, data, k);
+    if (l.fade) {
+      const f = l.fade;
+      const g = octx.createLinearGradient(f.from[0] * w, f.from[1] * h, f.to[0] * w, f.to[1] * h);
+      for (const [at, op] of f.stops) g.addColorStop(Math.min(1, Math.max(0, at)), `rgba(0,0,0,${Math.min(1, Math.max(0, op))})`);
+      octx.globalCompositeOperation = 'destination-in';
+      octx.fillStyle = g;
+      octx.fillRect(x0, y0, x1 - x0, y1 - y0);
+    }
+    ctx.save();
+    ctx.globalAlpha = l.type === 'group' ? l.opacity : 1;
+    ctx.drawImage(off, x0, y0);
+    ctx.restore();
+    off.width = off.height = 0;
   }
 
   /** Rasterize the document at its export size and encode each map as PNG (one canvas at a time, to bound memory). */

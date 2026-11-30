@@ -64,8 +64,16 @@ export function layersBox(ls: SkinLayer[], W: number, H: number): PxBox | undefi
 
 export const boxCentre = (b: PxBox): Px => [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
 
+/** Move a layer's fade line with it (pixel mapping). */
+function mapFade(l: SkinLayer, f: (p: Px) => Px, W: number, H: number): void {
+  if (!l.fade) return;
+  l.fade.from = toUV(f(toPx(l.fade.from, W, H)), W, H);
+  l.fade.to = toUV(f(toPx(l.fade.to, W, H)), W, H);
+}
+
 /** Move a layer by (dx, dy) pixels. */
 export function translateLayer(l: SkinLayer, dx: number, dy: number, W: number, H: number): void {
+  mapFade(l, ([x, y]) => [x + dx, y + dy], W, H);
   if (l.type === 'group') return l.children.forEach((c) => translateLayer(c, dx, dy, W, H));
   if (l.box) {
     l.box.x += dx / W;
@@ -76,6 +84,7 @@ export function translateLayer(l: SkinLayer, dx: number, dy: number, W: number, 
 
 /** Turn a layer by a radians about a pixel pivot (boxes keep their shape and gain rotation; points turn). */
 export function rotateLayer(l: SkinLayer, a: number, pivot: Px, W: number, H: number): void {
+  mapFade(l, (p) => rotatePx(p, a, pivot), W, H);
   if (l.type === 'group') return l.children.forEach((c) => rotateLayer(c, a, pivot, W, H));
   if (l.box) {
     const c = rotatePx([l.box.x * W, l.box.y * H], a, pivot);
@@ -92,6 +101,7 @@ export function rotateLayer(l: SkinLayer, a: number, pivot: Px, W: number, H: nu
  * follow a uniform scale only.
  */
 export function scaleLayer(l: SkinLayer, sx: number, sy: number, pivot: Px, W: number, H: number): void {
+  mapFade(l, ([x, y]) => [pivot[0] + (x - pivot[0]) * sx, pivot[1] + (y - pivot[1]) * sy], W, H);
   if (l.type === 'group') return l.children.forEach((c) => scaleLayer(c, sx, sy, pivot, W, H));
   const at = ([x, y]: Px): Px => [pivot[0] + (x - pivot[0]) * sx, pivot[1] + (y - pivot[1]) * sy];
   if (l.box) {

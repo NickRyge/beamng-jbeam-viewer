@@ -114,6 +114,10 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   #skinProps input[type=number] { width: 60px; }
   #skinPlace { display: none; }
   #skinPlace.on { display: block; }
+  #skinFade { display: none; }
+  #skinFade.on { display: block; }
+  #skinFade input.bad { outline: 1px solid var(--vscode-inputValidation-errorBorder, #be1100); }
+  #fadeStops { width: 150px; }
   #patternProps { display: none; }
   #patternProps.on { display: block; }
   #skinImage { display: none; }
@@ -230,6 +234,11 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
       <label title="Degrees, clockwise (rectangles and ellipses; use the rotate handle for the rest)">Rot <input type="number" id="propRot" step="1"></label>
     </div>
     <label>Opacity <input type="range" id="propOpacity" min="0" max="100" value="100"> <span id="propOpacityVal">100%</span></label>
+  </div>
+  <div id="skinFade" title="Fade the selected layers out along a line; drag the orange handles on the skin to set where it starts (filled) and ends">
+    <label><input type="checkbox" id="fadeOn"> Fade</label>
+    <label title="Opacity stops: position % along the line : opacity %, e.g. 0:100 80:60 100:0">Stops <input type="text" id="fadeStops" value="0:100 100:0"></label>
+    <button id="fadeFlip" type="button" title="Swap where the fade starts and ends">Flip</button>
   </div>
   <div id="skinImage">
     <b>Image</b> <span id="imgInfo" class="muted"></span>

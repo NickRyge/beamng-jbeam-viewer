@@ -45,6 +45,53 @@ interface LayerBase {
   locked: boolean;
   /** 0..1 */
   opacity: number;
+  /** Fades the layer (with all its children) out along a line, like the police skin's tick rows. */
+  fade?: SkinFade;
+}
+
+/**
+ * A linear fade: opacity stops along the line from `from` to `to` (UV), applied as a mask over the whole layer.
+ * Before `from` / after `to` the first / last stop holds.
+ */
+export interface SkinFade {
+  from: UV;
+  to: UV;
+  /** [position 0..1 along from -> to, opacity 0..1], by position */
+  stops: Array<[number, number]>;
+}
+
+/** "0:100 50:80 100:0" (position %, opacity %) -> stops, or undefined if it doesn't read. */
+export function parseStops(text: string): Array<[number, number]> | undefined {
+  const parts = text.trim().split(/[\s,;]+/).filter(Boolean);
+  const out: Array<[number, number]> = [];
+  for (const p of parts) {
+    const m = /^(-?[\d.]+)%?:(-?[\d.]+)%?$/.exec(p);
+    if (!m) return undefined;
+    const at = Number(m[1]) / 100;
+    const op = Number(m[2]) / 100;
+    if (!Number.isFinite(at) || !Number.isFinite(op)) return undefined;
+    out.push([Math.min(1, Math.max(0, at)), Math.min(1, Math.max(0, op))]);
+  }
+  if (out.length < 2) return undefined;
+  return out.sort((a, b) => a[0] - b[0]);
+}
+
+/** stops -> "0:100 50:80 100:0" */
+export function formatStops(stops: Array<[number, number]>): string {
+  const r = (v: number) => String(Math.round(v * 1000) / 10);
+  return stops.map(([a, o]) => `${r(a)}:${r(o)}`).join(' ');
+}
+
+/** The opacity a fade gives at position t (0..1 along it). */
+export function fadeAt(stops: Array<[number, number]>, t: number): number {
+  if (!stops.length) return 1;
+  if (t <= stops[0]![0]) return stops[0]![1];
+  for (let i = 1; i < stops.length; i++) {
+    const [a, oa] = stops[i - 1]!;
+    const [b, ob] = stops[i]!;
+    if (t <= b) return b > a ? oa + ((ob - oa) * (t - a)) / (b - a) : ob;
+  }
+  return stops[stops.length - 1]![1];
 }
 
 export type ShapeKind = 'rect' | 'ellipse' | 'polygon' | 'line';
@@ -437,13 +484,25 @@ function layer(v: unknown, where: string, ids: Set<string>): SkinLayer | string 
   if (typeof o.id !== 'string' || !o.id) return `${where}.id: missing`;
   if (ids.has(o.id)) return `${where}.id: "${o.id}" is used twice`;
   ids.add(o.id);
-  const base = {
+  const base: LayerBase = {
     id: o.id,
     name: typeof o.name === 'string' ? o.name : o.id,
     visible: o.visible !== false,
     locked: o.locked === true,
     opacity: unit(o.opacity) ? o.opacity : 1,
   };
+  if (o.fade !== undefined) {
+    const f = o.fade as Record<string, unknown>;
+    if (!f || typeof f !== 'object' || !isUV(f.from) || !isUV(f.to)) return `${where}.fade: expected {from: [u, v], to: [u, v], stops}`;
+    const stops = f.stops;
+    if (!Array.isArray(stops) || stops.length < 2 || !stops.every((s) => Array.isArray(s) && s.length === 2 && unit(s[0]) && unit(s[1])))
+      return `${where}.fade.stops: expected at least two [position, opacity] pairs (0..1)`;
+    base.fade = {
+      from: [f.from[0], f.from[1]],
+      to: [f.to[0], f.to[1]],
+      stops: (stops as Array<[number, number]>).map(([a, b]) => [a, b] as [number, number]).sort((a, b) => a[0] - b[0]),
+    };
+  }
   if (o.type === 'group') {
     if (!Array.isArray(o.children)) return `${where}.children: expected a list`;
     const children: SkinLayer[] = [];

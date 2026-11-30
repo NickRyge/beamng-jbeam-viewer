@@ -2,8 +2,8 @@
 // fold, rows drag to reorder or nest), the
 // selection's placement (exact position, size, rotation, opacity) and the fill of the selection, or of new
 // shapes when nothing is selected. Edits go through the tool host (undo).
-import { effectiveFlags, findLayer, moveLayers, outermost, type DropPlace, type SkinDoc, type SkinImage, type SkinLayer, type SkinLeaf, type SkinMaterial, type SkinPattern } from '../skin/project';
-import { boxCentre, layersBox, placement, setPlacement, translateLayer } from '../skin/transform';
+import { effectiveFlags, findLayer, formatStops, moveLayers, outermost, parseStops, type DropPlace, type SkinDoc, type SkinImage, type SkinLayer, type SkinLeaf, type SkinMaterial, type SkinPattern } from '../skin/project';
+import { boxCentre, layerBox, layersBox, placement, setPlacement, translateLayer } from '../skin/transform';
 import type { SkinTools, ToolHost } from './skinTools';
 
 const $ = <T extends HTMLElement>(root: HTMLElement, sel: string) => root.querySelector<T>(sel)!;
@@ -20,6 +20,7 @@ export class SkinPanel {
   /** The click after a drag is not a selection click. */
   private swallowClick = false;
   private readonly image: { box: HTMLElement; tint: HTMLInputElement; info: HTMLElement };
+  private readonly fade: { box: HTMLElement; on: HTMLInputElement; stops: HTMLInputElement };
   private readonly pat: { select: HTMLSelectElement; box: HTMLElement; size: HTMLInputElement; rot: HTMLInputElement; norm: HTMLInputElement; color: HTMLInputElement; metal: HTMLInputElement; rough: HTMLInputElement };
   /** "picture: paste / file" picked in the pattern list: main.ts gets the picture, then calls usePatternTile. */
   onPatternPicture: (via: 'paste' | 'file') => void = () => {};
@@ -52,6 +53,17 @@ export class SkinPanel {
       opacityVal: $(root, '#propOpacityVal'),
     };
     this.image = { box: $(root, '#skinImage'), tint: $(root, '#imgTint'), info: $(root, '#imgInfo') };
+    this.fade = { box: $(root, '#skinFade'), on: $(root, '#fadeOn'), stops: $(root, '#fadeStops') };
+    this.fade.on.addEventListener('change', () => this.toggleFade(this.fade.on.checked));
+    this.fade.stops.addEventListener('change', () => this.applyStops());
+    this.fade.stops.addEventListener('keydown', (e) => e.key === 'Enter' && this.applyStops());
+    $(root, '#fadeFlip').addEventListener('click', () =>
+      this.host.edit((d) =>
+        this.tools.editable(d).forEach((l) => {
+          if (l.fade) [l.fade.from, l.fade.to] = [l.fade.to, l.fade.from];
+        }),
+      ),
+    );
     this.pat = {
       select: $(root, '#fillPattern'),
       box: $(root, '#patternProps'),
@@ -224,6 +236,54 @@ export class SkinPanel {
     p.opacityVal.textContent = `${op}%`;
   }
 
+  // ---------------------------------------------------------------- fade
+
+  /** Fade on: each selected layer fades across its own bounds, left (opaque) to right, with the typed stops. */
+  private toggleFade(on: boolean): void {
+    const stops = parseStops(this.fade.stops.value) ?? [[0, 1], [1, 0]];
+    this.host.edit((d) => {
+      for (const l of this.tools.editable(d)) {
+        if (!on) {
+          delete l.fade;
+          continue;
+        }
+        if (l.fade) continue;
+        const b = layerBox(l, d.width, d.height);
+        if (!b) continue;
+        const y = (b[1] + b[3]) / 2 / d.height;
+        const span = b[2] - b[0];
+        // 15 % in from the sides, so the handles sit apart from the resize handles
+        l.fade = { from: [(b[0] + span * 0.15) / d.width, y], to: [(b[2] - span * 0.15) / d.width, y], stops: stops.map((s) => [...s] as [number, number]) };
+      }
+    });
+  }
+
+  /** Typed stops for the selected faded layers (marked red when they can not be read). */
+  private applyStops(): void {
+    const stops = parseStops(this.fade.stops.value);
+    this.fade.stops.classList.toggle('bad', !stops);
+    if (!stops) return;
+    const doc = this.host.doc();
+    if (!doc || !this.tools.editable(doc).some((l) => l.fade)) return;
+    if (this.tools.editable(doc).every((l) => !l.fade || formatStops(l.fade.stops) === formatStops(stops))) return;
+    this.host.edit((d) =>
+      this.tools.editable(d).forEach((l) => {
+        if (l.fade) l.fade.stops = stops.map((s) => [...s] as [number, number]);
+      }),
+    );
+  }
+
+  private renderFade(doc: SkinDoc): void {
+    const ls = this.tools.editable(doc);
+    this.fade.box.classList.toggle('on', ls.length > 0);
+    const f = ls.find((l) => l.fade)?.fade;
+    this.fade.on.checked = !!f;
+    if (f && document.activeElement !== this.fade.stops) {
+      this.fade.stops.value = formatStops(f.stops);
+      this.fade.stops.classList.remove('bad');
+    }
+  }
+
   // ---------------------------------------------------------------- image layers
 
   /** Selected image layers (editable). */
@@ -376,6 +436,7 @@ export class SkinPanel {
       keep(this.pat.rough, String(Math.round(p.to.roughness * 100)));
     }
     this.renderImage(doc);
+    this.renderFade(doc);
   }
 
   private row(doc: SkinDoc, l: SkinLayer, depth: number): HTMLElement {

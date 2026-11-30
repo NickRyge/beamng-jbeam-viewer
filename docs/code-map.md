@@ -58,7 +58,8 @@ src/
   skin/project.ts           Skin project document (pure, shared with the webview): SkinDoc with layers (shapes, groups),
                             blank skin, parse/validate, serialize, layer tree helpers (walk/find/ids/effective flags,
                             ancestors/outermost) and tree edits (group, ungroup, move above/below/into), image layers
-                            (safe image names, the files a document uses), layer clipboard (parse, clone with new ids,
+                            (safe image names, the files a document uses), fades (stops parse/format, opacity at a point),
+                            layer clipboard (parse, clone with new ids,
                             insert above the selection),
                             export file names (<name>.png, _metallic, _roughness)
   skin/pattern.ts           Pattern tiles (pure): built-in tiles (prism, dots, lines, noise), stretch to 0..1, the
