@@ -17,7 +17,7 @@ _Last updated: 2026-11-30_
 | E3 | Multi-select, rotate/scale a group, pivots, mirror X | ✅ done (awaiting user's check) |
 | E4 | Snapping to mesh vertices/edges/faces | deferred (user, 2026-11-28) |
 | E5–E6 | Creating nodes/beams, CLI/MCP for agents | planned |
-| TX | Skin editor ([texture-editor-spec.md](texture-editor-spec.md)) | S1 done (user checked); S2a done (shapes, select/move, layers list, undo); S2b done (handles, point edit, placement panel); S2c done (groups); S3 done (image layers); S4 done (patterns, fades, repeat); S5 (on-car selection, material presets) next |
+| TX | Skin editor ([texture-editor-spec.md](texture-editor-spec.md)) | S1 done (user checked); S2a done (shapes, select/move, layers list, undo); S2b done (handles, point edit, placement panel); S2c done (groups); S3 done (image layers); S4 done (patterns, fades, repeat); S5 done (on-car selection and drag, material presets); S6 (agent functions) next |
 
 ## What works now
 **Viewer**
@@ -241,5 +241,10 @@ _Last updated: 2026-11-30_
 - Clicking any copy selects the layer; selected copies show thin dashed outlines. Copies are moved geometry, so patterns stay anchored to the image corner.
 - The side panel covers the right edge of the skin: Repeat and Fade shrink to their checkbox row while off, and the panel scrolls instead of growing past its maximum height.
 
+## Skin editor S5: on the car, material presets (2026-11-30)
+- **On the car** (Skin mode, Select tool): a click on the car where a layer shows selects it (Shift adds / removes), like a click on the flat skin (groups first, see S2c). **Dragging** it moves the layer along the body: the skin UV under the pointer on the part you pressed decides where it goes (one raycast per frame against that part only); a jump bigger than 0.05 in UV (a seam in the skin layout) is ignored. The camera holds still during the drag; a drag starting off any layer turns it as before; a plain click off the layers clears the selection. Arrow keys nudge. One undo step per drag.
+- **Material presets** (Fill → Preset): picking one fills the selection (one undo step) and new shapes. Built-ins from the measured police skin: Police navy (`#000714`, 21 / 122), Police background (`#E8EEF0`, 21 / 21), Reflective yellow (prism film). **Save** keeps the fill (with its pattern) under a name in VS Code's global state, for every project and vehicle; a picture tile travels inside the preset and is stored in the project when used (renamed if the project has another picture of that name). Saved presets can be deleted; built-ins can't.
+- Found on the way: the metal / rough sliders snapped to whole percent, so 137/255 exported as 138. They now step by 0.1 %, which hits every byte level.
+
 ## Next step
-Skin editor S5: selecting and dragging on the car; material presets. Still awaiting the user's check: E2, triangles, E3, and copy/paste of layers in VS Code by hand. E4 is deferred. Later ideas are in [ideas.md](ideas.md).
+Skin editor S6: agent functions (CLI/MCP), named regions, render to PNG. Still awaiting the user's check: E2, triangles, E3, and copy/paste of layers in VS Code by hand. E4 is deferred. Later ideas are in [ideas.md](ideas.md).

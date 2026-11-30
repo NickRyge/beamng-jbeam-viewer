@@ -118,6 +118,8 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   #skinRepeat.on { display: block; }
   /* off: only the checkbox row, so the panel covers as little of the skin as possible */
   #skinRepeat.off .grid, #skinFade.off label:not(:first-child), #skinFade.off button { display: none; }
+  #skinProps .row { display: flex; gap: 3px; }
+  #presetName { flex: 1; min-width: 0; }
   #skinFade { display: none; }
   #skinFade.on { display: block; }
   #skinFade input.bad { outline: 1px solid var(--vscode-inputValidation-errorBorder, #be1100); }
@@ -198,8 +200,8 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <span title="Skin project file (.skin.json; default folder: <mod>/skins)"><button id="skinNew" type="button">New</button> <button id="skinOpen" type="button">Open…</button> <button id="skinSave" type="button">Save</button> <button id="skinSaveAs" type="button">Save as…</button></span>
   <span title="Write the colour, metallic and roughness PNGs into the project's folder (<project>/<name>/). Never over the current skin files.">Export <select id="skinSize"></select> <select id="skinData"><option value="red">data: red only</option><option value="grey">data: grey</option></select> <button id="skinExport" type="button" class="primary">Export PNG</button></span>
   <label title="Background material: colour">Background <input type="color" id="skinColor" value="#ffffff"></label>
-  <label title="Background metallic (0 = paint, 1 = metal)">Metal <input type="range" id="skinMetal" min="0" max="100" value="0"></label>
-  <label title="Background roughness (0 = glossy, 1 = matte)">Rough <input type="range" id="skinRough" min="0" max="100" value="50"></label>
+  <label title="Background metallic (0 = paint, 1 = metal)">Metal <input type="range" id="skinMetal" min="0" max="100" step="0.1" value="0"></label>
+  <label title="Background roughness (0 = glossy, 1 = matte)">Rough <input type="range" id="skinRough" min="0" max="100" step="0.1" value="50"></label>
   <label title="Which map the flat view shows">View <select id="skinChannel"><option value="0">colour</option><option value="1">metallic</option><option value="2">roughness</option></select></label>
   <label title="The skin UV layout of the meshes"><input type="checkbox" id="gLayout" checked> Layout</label>
   <label title="Darken where the game never shows a skin (the skin mask)"><input type="checkbox" id="gMask" checked> Mask</label>
@@ -259,9 +261,13 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   </div>
   <div id="skinProps">
     <b id="fillLabel">Fill for new shapes</b>
+    <label title="Saved materials (every project): picking one fills the selection and new shapes">Preset <select id="presetSelect"><option value="">choose…</option></select></label>
+    <div class="row" title="Save the fill below (with its pattern) as a preset under this name">
+      <input type="text" id="presetName" placeholder="preset name"> <button id="presetSave" type="button">Save</button> <button id="presetDel" type="button" title="Delete the chosen preset">🗑</button>
+    </div>
     <label>Colour <input type="color" id="fillColor" value="#000714"></label>
-    <label>Metal <input type="range" id="fillMetal" min="0" max="100" value="8"></label>
-    <label>Rough <input type="range" id="fillRough" min="0" max="100" value="48"></label>
+    <label>Metal <input type="range" id="fillMetal" min="0" max="100" step="0.1" value="8"></label>
+    <label>Rough <input type="range" id="fillRough" min="0" max="100" step="0.1" value="48"></label>
     <label title="Line width in pixels of the export height">Line width <input type="number" id="fillWidth" min="1" max="2000" value="16"></label>
     <label title="A tiled texture mixing the fill (where the tile is black) with the pattern material (where it is white), e.g. reflective film">Pattern <select id="fillPattern">
       <option value="">none</option>
@@ -277,8 +283,8 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
       <label title="Degrees, clockwise">Turn <input type="number" id="patRot" step="1" value="0"></label>
       <label title="Stretch the tile's darkest..brightest to the full fill..pattern range (on for a tile cut from a data map)"><input type="checkbox" id="patNorm" checked> Stretch to full range</label>
       <label title="Colour where the tile is white">Pattern colour <input type="color" id="patColor" value="#c0ef03"></label>
-      <label title="Metallic where the tile is white">P. metal <input type="range" id="patMetal" min="0" max="100" value="98"></label>
-      <label title="Roughness where the tile is white">P. rough <input type="range" id="patRough" min="0" max="100" value="98"></label>
+      <label title="Metallic where the tile is white">P. metal <input type="range" id="patMetal" min="0" max="100" step="0.1" value="98"></label>
+      <label title="Roughness where the tile is white">P. rough <input type="range" id="patRough" min="0" max="100" step="0.1" value="98"></label>
     </div>
   </div>
 </div>

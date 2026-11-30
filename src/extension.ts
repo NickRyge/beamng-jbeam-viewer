@@ -28,7 +28,7 @@ import type { DiagnosticMsg, MaterialMsg } from './protocol/messages';
 import { openPanels, ViewerPanel, type SkinRequest } from './viewer/ViewerPanel';
 import type { HostToWebview, SkinAction } from './protocol/messages';
 import { ImageStore, readProject, writeExport, writeProject } from './skin/files';
-import { IMAGE_EXTS, PROJECT_EXT, type DataMode } from './skin/project';
+import { BUILTIN_PRESETS, IMAGE_EXTS, parsePresets, PROJECT_EXT, type DataMode, type SkinPreset } from './skin/project';
 import type { LoadedVehicle } from './jbeam/loadVehicle';
 import { beamDetails, computeFocus, cursorForPart, partSrc, triangleDetails, type Cursor } from './scene/focus';
 
@@ -64,6 +64,18 @@ let tree: VehiclesTree;
 let skimCache: Promise<SkimCache>;
 /** Mounted lazily on first use; reset when settings, workspace folders or the file set change. */
 let mounted: Promise<Mounted> | undefined;
+/** Where the skin editor's material presets live (VS Code's global state: every project, every vehicle). */
+let presetStore: vscode.Memento | undefined;
+const PRESETS_KEY = 'beamngViewer.skinPresets';
+
+function loadPresets(): SkinPreset[] {
+  return parsePresets(presetStore?.get<unknown>(PRESETS_KEY, []));
+}
+
+async function savePresets(presets: SkinPreset[]): Promise<void> {
+  await presetStore?.update(PRESETS_KEY, presets);
+  for (const s of sessions) s.panel.post({ type: 'skin/presets', presets });
+}
 /** Text of edited .jbeam documents, above every other source (live updates before saving). */
 const overlay = new OverlaySource();
 
@@ -349,6 +361,7 @@ async function openViewer(context: vscode.ExtensionContext, model: string, confi
     },
   });
   sessions.add(session);
+  session.panel.post({ type: 'skin/presets', presets: loadPresets() });
   session.panel.onDidDispose(() => sessions.delete(session));
   await loadSession(session, m);
 }
@@ -488,6 +501,7 @@ const skinDialogs = {
 function skinActionOf(m: SkinRequest): SkinAction {
   if (m.type === 'skin/image' || m.type === 'skin/pasteImage') return 'image';
   if (m.type === 'skin/pasteImages') return 'pasteLayers';
+  if (m.type === 'skin/savePreset' || m.type === 'skin/deletePreset') return 'preset';
   return m.type === 'skin/save' ? (m.saveAs ? 'saveAs' : 'save') : m.type === 'skin/open' ? 'open' : m.type === 'skin/new' ? 'new' : 'export';
 }
 
@@ -538,6 +552,20 @@ async function handleSkin(s: ViewSession, m: SkinRequest): Promise<void> {
       const notes = [other ? `made for ${r.doc.vehicle}, shown on ${s.model}` : '', missing.length ? `pictures not found in images/: ${missing.join(', ')}` : ''].filter(Boolean);
       log.appendLine(`Opened skin project ${uri.fsPath}${notes.length ? ` (${notes.join('; ')})` : ''}`);
       return reply({ action, ok: true, path: uri.fsPath, doc: r.doc, images, missing, message: notes.join('; ') || undefined });
+    }
+    case 'skin/savePreset': {
+      const name = m.preset.name.trim();
+      if (!name || BUILTIN_PRESETS.some((b) => b.name === name)) return reply({ action, ok: false, message: `"${name}" is a built-in preset name; pick another` });
+      const checked = parsePresets([m.preset])[0];
+      if (!checked) return reply({ action, ok: false, message: 'that material can not be saved as a preset' });
+      await savePresets([...loadPresets().filter((p) => p.name !== name), checked].sort((a, b) => a.name.localeCompare(b.name)));
+      log.appendLine(`Skin preset saved: ${name}`);
+      return reply({ action, ok: true, message: `Saved preset "${name}"` });
+    }
+    case 'skin/deletePreset': {
+      await savePresets(loadPresets().filter((p) => p.name !== m.name));
+      log.appendLine(`Skin preset deleted: ${m.name}`);
+      return reply({ action, ok: true, message: `Deleted preset "${m.name}"` });
     }
     case 'skin/pasteImages': {
       const renamed: Record<string, string> = {};
@@ -709,6 +737,7 @@ export interface TestApi {
 }
 
 export function activate(context: vscode.ExtensionContext): { testApi: TestApi } {
+  presetStore = context.globalState;
   const channel = vscode.window.createOutputChannel('BeamNG Viewer');
   const logLines: string[] = [];
   // keep a copy of everything logged so tests can assert on it

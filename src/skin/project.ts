@@ -400,6 +400,58 @@ export function moveLayers(doc: SkinDoc, ids: readonly string[], targetId: strin
   return true;
 }
 
+// ---------------------------------------------------------------- material presets
+
+/**
+ * A saved material ("reflective yellow"), kept by VS Code for every project. A pattern with a picture tile
+ * carries the picture (base64), so the preset works in a project that doesn't have it yet.
+ */
+export interface SkinPreset {
+  name: string;
+  material: SkinMaterial;
+  tile?: { file: string; base64: string };
+  /** shipped with the editor (can't be deleted or overwritten) */
+  builtin?: boolean;
+}
+
+/** Built-in presets: the police skin's materials as measured (2026-11-30, docs/texture-editor-spec.md section 1). */
+export const BUILTIN_PRESETS: readonly SkinPreset[] = [
+  { name: 'Police navy', builtin: true, material: { color: '#000714', metallic: 21 / 255, roughness: 122 / 255 } },
+  { name: 'Police background', builtin: true, material: { color: '#e8eef0', metallic: 21 / 255, roughness: 21 / 255 } },
+  {
+    name: 'Reflective yellow (prism film)',
+    builtin: true,
+    material: {
+      color: '#ffff06',
+      metallic: 137 / 255,
+      roughness: 137 / 255,
+      pattern: { tile: 'builtin:prism', size: 10, rotation: 0, normalize: true, to: { color: '#c0ef03', metallic: 250 / 255, roughness: 250 / 255 } },
+    },
+  },
+];
+
+/** Check one material (from a preset store); undefined if it isn't one. */
+export function parseMaterial(v: unknown): SkinMaterial | undefined {
+  const m = material(v, 'material');
+  return typeof m === 'string' ? undefined : m;
+}
+
+/** Stored presets -> the valid ones (anything broken is dropped, never guessed). */
+export function parsePresets(raw: unknown): SkinPreset[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SkinPreset[] = [];
+  for (const p of raw) {
+    if (!p || typeof p !== 'object') continue;
+    const o = p as Record<string, unknown>;
+    const mat = parseMaterial(o.material);
+    if (typeof o.name !== 'string' || !o.name.trim() || !mat) continue;
+    const t = o.tile as Record<string, unknown> | undefined;
+    const tile = t && typeof t.file === 'string' && safeImageName(t.file) === t.file && typeof t.base64 === 'string' ? { file: t.file, base64: t.base64 } : undefined;
+    out.push({ name: o.name.trim(), material: mat, ...(tile ? { tile } : {}) });
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------- copy / paste of layers
 
 /** Marks clipboard text as layers copied from the skin editor. */

@@ -251,6 +251,72 @@ export class SkinTools {
     if (this.selection.length !== 1 || this.selection[0] !== next.id) this.select([next.id]);
   }
 
+  // ------------------------------------------------------------------ on the car (S5)
+
+  /** A move started on the car: the selection as it was, and the skin UV pressed. */
+  private carDrag: { start: UV; orig: Map<string, string>; moved: boolean } | undefined;
+
+  /**
+   * A press on the car at a skin UV (Select tool only). On a layer: selects it like a click on the flat skin
+   * (Shift adds / removes, no drag) and, without Shift, starts moving the selection. Returns whether the press
+   * was taken (the caller then holds the camera still).
+   */
+  carDown(uv: UV, shift: boolean): boolean {
+    const doc = this.host.doc();
+    if (!doc || this.tool !== 'select') return false;
+    const hit = this.pickLayer(uv);
+    if (!hit) return false;
+    if (shift) {
+      this.select(this.selection.includes(hit.id) ? this.selection.filter((id) => id !== hit.id) : [...this.selection, hit.id]);
+      return true;
+    }
+    if (!this.selection.includes(hit.id)) this.select([hit.id]);
+    this.carDrag = { start: uv, orig: this.snapshotSelection(doc), moved: false };
+    return true;
+  }
+
+  /** The pointer is over this skin UV on the car now: the selection follows. */
+  carMove(uv: UV): void {
+    const d = this.carDrag;
+    if (!d) return;
+    d.moved = true;
+    this.applyMove(d.orig, uv[0] - d.start[0], uv[1] - d.start[1]);
+  }
+
+  /** The press on the car is over: one undo step if anything moved. */
+  carUp(): void {
+    const d = this.carDrag;
+    this.carDrag = undefined;
+    if (d?.moved) this.host.endLive(true);
+  }
+
+  get carDragging(): boolean {
+    return !!this.carDrag;
+  }
+
+  /** The selected, unlocked layers as JSON (where a move starts from). */
+  private snapshotSelection(doc: SkinDoc): Map<string, string> {
+    const orig = new Map<string, string>();
+    for (const id of this.selection) {
+      const f = findLayer(doc, id);
+      if (f && !effectiveFlags(doc, id).locked) orig.set(id, JSON.stringify(f.layer));
+    }
+    return orig;
+  }
+
+  /** Put the layers back where a move started, moved by (du, dv) in UV (live: one undo step when it ends). */
+  private applyMove(orig: Map<string, string>, du: number, dv: number): void {
+    this.host.live((doc) => {
+      for (const [id, json] of orig) {
+        const f = findLayer(doc, id);
+        if (!f) continue;
+        const l = JSON.parse(json) as SkinLayer;
+        moveLayer(l, du, dv);
+        f.list[f.index] = l;
+      }
+    });
+  }
+
   private down(e: PointerEvent): void {
     // left button only; Ctrl = locate, Alt = pan (skinView)
     if (e.button !== 0 || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -274,12 +340,7 @@ export class SkinTools {
         return;
       }
       if (!this.selection.includes(hit.id)) this.select([hit.id]);
-      const orig = new Map<string, string>();
-      for (const id of this.selection) {
-        const f = findLayer(doc, id);
-        if (f && !effectiveFlags(doc, id).locked) orig.set(id, JSON.stringify(f.layer));
-      }
-      this.drag = { kind: 'move', start: uv, orig, moved: false, x: e.clientX, y: e.clientY };
+      this.drag = { kind: 'move', start: uv, orig: this.snapshotSelection(doc), moved: false, x: e.clientX, y: e.clientY };
       return;
     }
     if (this.tool === 'polygon') {
@@ -307,17 +368,7 @@ export class SkinTools {
     if (d.kind === 'move') {
       if (!d.moved && !far) return;
       d.moved = true;
-      const du = uv[0] - d.start[0];
-      const dv = uv[1] - d.start[1];
-      this.host.live((doc) => {
-        for (const [id, json] of d.orig) {
-          const f = findLayer(doc, id);
-          if (!f) continue;
-          const l = JSON.parse(json) as SkinLayer;
-          moveLayer(l, du, dv);
-          f.list[f.index] = l;
-        }
-      });
+      this.applyMove(d.orig, uv[0] - d.start[0], uv[1] - d.start[1]);
       return;
     }
     if (!d.id && !far) return;

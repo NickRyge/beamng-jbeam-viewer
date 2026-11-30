@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { builtinTile, mixBytes, normalizeTile } from '../src/skin/pattern';
-import { blankSkin, BUILTIN_TILES, imageFiles, parseSkinDoc, serializeSkinDoc, type SkinDoc, type SkinMaterial } from '../src/skin/project';
+import { blankSkin, BUILTIN_PRESETS, BUILTIN_TILES, imageFiles, parseMaterial, parsePresets, parseSkinDoc, serializeSkinDoc, type SkinDoc, type SkinMaterial } from '../src/skin/project';
 
 // the police skin's yellow film, measured 2026-11-30: metallic = roughness 137..250, colour #ffff06 .. #c0ef03
 const film: SkinMaterial = {
@@ -49,5 +49,25 @@ describe('skin patterns (S4a)', () => {
     }
     // deterministic (exports match between runs)
     expect(builtinTile('noise').v).toEqual(builtinTile('noise').v);
+  });
+});
+
+describe('skin material presets (S5)', () => {
+  it('built-ins are valid materials (the measured police values)', () => {
+    for (const p of BUILTIN_PRESETS) expect(parseMaterial(p.material)).toEqual(p.material);
+    const film = BUILTIN_PRESETS.find((p) => p.name.startsWith('Reflective'))!;
+    expect(Math.round(film.material.metallic * 255)).toBe(137);
+    expect(film.material.pattern!.tile).toBe('builtin:prism');
+  });
+
+  it('keeps valid stored presets and drops broken ones', () => {
+    const good = { name: ' Yellow ', material: { color: '#ffff06', metallic: 0.5, roughness: 0.5 } };
+    const withTile = { name: 'Film', material: { ...good.material, pattern: { tile: 'film.png', size: 10, rotation: 0, normalize: true, to: good.material } }, tile: { file: 'film.png', base64: 'AAAA' } };
+    expect(parsePresets([good, withTile, { name: '', material: good.material }, { name: 'x', material: { color: 'red' } }, null, 5])).toEqual([
+      { name: 'Yellow', material: good.material },
+      { name: 'Film', material: withTile.material, tile: withTile.tile },
+    ]);
+    expect(parsePresets({})).toEqual([]);
+    expect(parsePresets([{ ...withTile, tile: { file: '../x.png', base64: 'A' } }])[0]!.tile).toBeUndefined();
   });
 });

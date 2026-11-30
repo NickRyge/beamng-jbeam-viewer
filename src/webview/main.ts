@@ -17,7 +17,7 @@ import {
 import { EditWire, type EditSelection, type PickSet } from './editWire';
 import { TriangleLayer } from './triangles';
 import { blankSkin, SkinRaster, type SkinDoc } from './skinEdit';
-import { effectiveFlags, EXPORT_WIDTHS, findLayer, imageFiles, insertLayers, LAYER_CLIP_MARK, outermost, parseLayerClip, type LayerClip, type SkinLayer } from '../skin/project';
+import { effectiveFlags, EXPORT_WIDTHS, findLayer, imageFiles, insertLayers, LAYER_CLIP_MARK, outermost, parseLayerClip, type LayerClip, type SkinLayer, type SkinPreset } from '../skin/project';
 import { LocateMarkers } from './locate';
 import { SkinPanel } from './skinPanel';
 import { SkinTools, TOOL_KEYS, type SkinTool, type ToolHost } from './skinTools';
@@ -530,7 +530,7 @@ canvas.addEventListener(
 );
 canvas.addEventListener('pointerdown', (ev) => (downAt = { x: ev.clientX, y: ev.clientY }));
 canvas.addEventListener('pointerup', (ev) => {
-  // skin mode: Ctrl+click = "where is this on the flat skin?"; other car clicks come in S5
+  // skin mode: Ctrl+click = "where is this on the flat skin?"; plain clicks / drags on layers: see "skin layers on the car"
   if (skinMode && ev.button === 0 && (ev.ctrlKey || ev.metaKey) && downAt && Math.hypot(ev.clientX - downAt.x, ev.clientY - downAt.y) <= 4) {
     locateFromCar(ev);
     return;
@@ -875,6 +875,9 @@ function skinKey(e: KeyboardEvent): boolean {
   return false;
 }
 
+/** 0..1 -> a slider value in % with 0.1 steps (fine enough to hit every byte level of an exported map). */
+const pct = (v: number) => Math.round(v * 1000) / 10;
+
 /** Export clicked on a never-saved project: save first, then export. */
 let exportAfterSave = false;
 let skinBusy = false;
@@ -895,6 +898,28 @@ function enterSkin(): void {
     skinTools = new SkinTools(skinView, flatCanvas, flatOverlay, skinHost);
     skinPanel = new SkinPanel($('skinPanel'), skinTools, skinHost);
     skinPanel.pictureMissing = (file) => !skinRaster.hasPicture(file);
+    skinPanel.setPresets(savedPresets);
+    skinPanel.onSavePreset = (name, material) => {
+      const tileFile = material.pattern && !material.pattern.tile.startsWith('builtin:') ? material.pattern.tile : undefined;
+      const bytes = tileFile && skinPictureBytes.get(tileFile);
+      send({ type: 'skin/savePreset', preset: { name, material, ...(tileFile && bytes ? { tile: { file: tileFile, base64: toBase64(bytes) } } : {}) } });
+    };
+    skinPanel.onDeletePreset = (name) => send({ type: 'skin/deletePreset', name });
+    skinPanel.onUsePreset = (p) => {
+      // a picture tile the project doesn't have yet goes to the host first (like pasted layers' pictures)
+      if (!p.tile || skinRaster.hasPicture(p.tile.file)) return skinPanel?.useMaterial(p.material);
+      const tile = p.tile;
+      pendingPictureUse = (renamed) => {
+        const file = renamed[tile.file] ?? tile.file;
+        const bytes = fromBase64(tile.base64);
+        skinPictureBytes.set(file, bytes);
+        void decodePicture(bytes).then((pic) => {
+          skinRaster.setPicture(file, pic);
+          skinPanel?.useMaterial({ ...p.material, pattern: { ...p.material.pattern!, tile: file } });
+        });
+      };
+      send({ type: 'skin/pasteImages', images: [{ file: tile.file, bytes: fromBase64(tile.base64) }] });
+    };
     skinPanel.onPatternPicture = (via) => {
       if (via === 'file') send({ type: 'skin/image', purpose: 'pattern' });
       else {
@@ -972,8 +997,8 @@ function syncSkinInputs(): void {
   );
   skinIn.size.value = String(skinDoc.width);
   skinIn.color.value = skinDoc.background.color;
-  skinIn.metal.value = String(Math.round(skinDoc.background.metallic * 100));
-  skinIn.rough.value = String(Math.round(skinDoc.background.roughness * 100));
+  skinIn.metal.value = String(pct(skinDoc.background.metallic));
+  skinIn.rough.value = String(pct(skinDoc.background.roughness));
 }
 
 // background: one undo step per slider drag / colour pick
@@ -1016,6 +1041,68 @@ function locateFromCar(ev: MouseEvent): void {
   locateNote = `📍 Skin ${fmtUv(at.uv)} on ${at.mesh}${others.length ? ` · the same spot of the skin also shows in ${others.length} other place(s) on the car` : ''} · Esc clears`;
   renderHud();
 }
+
+// ---------------------------------------------------------------- skin layers on the car (S5)
+
+/** The skin UV under the pointer on the car (only `on` when given: the part a drag started on), or undefined. */
+function skinUvFromCar(ev: MouseEvent, on?: THREE.Object3D): { uv: [number, number]; mesh: string; obj: THREE.Object3D } | undefined {
+  const rect = canvas.getBoundingClientRect();
+  mouse.set(((ev.clientX - rect.left) / rect.width) * 2 - 1, -((ev.clientY - rect.top) / rect.height) * 2 + 1);
+  raycaster.setFromCamera(mouse, camera);
+  const hits = on ? raycaster.intersectObject(on, false) : raycaster.intersectObjects(meshes.pickables(true), false);
+  const hit = hits.find((h) => h.object.userData.inst);
+  const at = hit && meshes.skinUvAt(hit);
+  return at && hit ? { uv: at.uv, mesh: at.mesh, obj: hit.object } : undefined;
+}
+
+/** A layer being moved on the car: the part it started on and the last UV taken. */
+let carSkinDrag: { obj: THREE.Object3D; last: [number, number]; pending?: PointerEvent } | undefined;
+/** A UV jump bigger than this between two pointer events is a seam on the skin layout, not a move. */
+const CAR_SEAM_JUMP = 0.05;
+
+// before OrbitControls (capture runs first): a press on a layer moves the layer instead of turning the camera
+canvas.addEventListener(
+  'pointerdown',
+  (ev) => {
+    if (!skinMode || !skinTools || ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    const at = skinUvFromCar(ev);
+    if (!at || !skinTools.carDown(at.uv, ev.shiftKey)) return;
+    controls.enabled = false;
+    if (skinTools.carDragging) {
+      carSkinDrag = { obj: at.obj, last: at.uv };
+      canvas.setPointerCapture(ev.pointerId);
+    }
+  },
+  { capture: true },
+);
+canvas.addEventListener('pointermove', (ev) => {
+  const d = carSkinDrag;
+  if (!d) return;
+  // one raycast per frame, against the part the drag started on
+  const first = !d.pending;
+  d.pending = ev;
+  if (!first) return;
+  requestAnimationFrame(() => {
+    const e = d.pending;
+    d.pending = undefined;
+    if (!e || carSkinDrag !== d) return;
+    const at = skinUvFromCar(e, d.obj);
+    if (!at || Math.hypot(at.uv[0] - d.last[0], at.uv[1] - d.last[1]) > CAR_SEAM_JUMP) return;
+    d.last = at.uv;
+    skinTools?.carMove(at.uv);
+  });
+});
+canvas.addEventListener('pointerup', (ev) => {
+  if (!skinMode) return;
+  if (carSkinDrag || !controls.enabled) {
+    carSkinDrag = undefined;
+    skinTools?.carUp();
+    controls.enabled = true;
+    return;
+  }
+  // a plain click on the car away from any layer clears the selection (a drag turned the camera instead)
+  if (ev.button === 0 && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && !ev.altKey && downAt && Math.hypot(ev.clientX - downAt.x, ev.clientY - downAt.y) <= 4) skinTools?.select([]);
+});
 
 /** Ctrl+click on the flat skin: every spot on the car that shows this point of the skin. */
 function locateFromFlat(uv: [number, number]): void {
@@ -1198,6 +1285,11 @@ for (const kind of ['beforecopy', 'beforecut']) {
   });
 }
 
+/** The user's saved material presets (from the host). */
+let savedPresets: SkinPreset[] = [];
+/** A preset's picture tile waiting for the host to store it (pasteLayers result): what to do with the name it got. */
+let pendingPictureUse: ((renamed: Record<string, string>) => void) | undefined;
+
 /** Copied layers waiting for the host to store the pictures they brought (pasteLayers result). */
 let pendingLayerPaste: { layers: SkinLayer[]; images: Record<string, string> } | undefined;
 
@@ -1348,12 +1440,21 @@ function onSkinResult(r: Extract<HostToWebview, { type: 'skin/result' }>): void 
       else if (r.image) void placeSkinImage(r.image);
       break;
     case 'pasteLayers': {
+      const use = pendingPictureUse;
+      pendingPictureUse = undefined;
+      if (use) {
+        use(r.renamed ?? {});
+        break;
+      }
       const p = pendingLayerPaste;
       pendingLayerPaste = undefined;
       if (p) finishLayerPaste(p.layers, r.renamed ?? {}, p.images);
       if (r.message) skinNote += ` · ⚠ ${r.message}`;
       break;
     }
+    case 'preset':
+      skinNote = r.message ?? '';
+      break;
     case 'export':
       skinNote = `Exported ${r.files?.length ?? 0} PNGs to ${dirName(r.files?.[0] ?? '')}: ${(r.files ?? []).map(baseName).join(', ')}`;
       break;
@@ -1455,6 +1556,7 @@ function skinHud(): string[] {
     }
   }
   lines.push('Flat view: wheel = zoom, right/middle drag (or Alt+drag) = pan. Ctrl+click the car or the flat skin: the same spot blinks in both.');
+  lines.push('On the car: click a layer to select it (Shift adds), drag it along the body; drag elsewhere turns the camera; arrows nudge.');
   if (skinTools) lines.push('Images: Ctrl+V pastes a picture from the clipboard (or I / Image… picks a file); corner handles keep its proportions (Shift frees them); "Tint" paints the fill colour through it.');
   if (skinTools) lines.push('Ctrl+C / Ctrl+X / Ctrl+V copy, cut and paste layers (also into another project); Ctrl+A selects all; Ctrl+D duplicates.');
   if (skinTools) lines.push('Repeat: tick Repeat in the panel; set the count, drag the teal handle on the second copy for the spacing. A fade on it covers the whole row.');
@@ -2565,6 +2667,10 @@ function handleMessage(m: HostToWebview): void {
       break;
     case 'debug/skinProbe':
       void skinProbe(m.ms);
+      break;
+    case 'skin/presets':
+      savedPresets = m.presets;
+      skinPanel?.setPresets(m.presets);
       break;
     case 'debug/skinSelectAll':
       if (skinMode) skinTools?.selectAll();

@@ -2,9 +2,12 @@
 // fold, rows drag to reorder or nest), the
 // selection's placement (exact position, size, rotation, opacity) and the fill of the selection, or of new
 // shapes when nothing is selected. Edits go through the tool host (undo).
-import { effectiveFlags, findLayer, formatStops, moveLayers, outermost, parseStops, type DropPlace, type SkinDoc, type SkinImage, type SkinLayer, type SkinLeaf, type SkinMaterial, type SkinPattern } from '../skin/project';
+import { BUILTIN_PRESETS, effectiveFlags, findLayer, formatStops, moveLayers, outermost, parseStops, type DropPlace, type SkinDoc, type SkinImage, type SkinLayer, type SkinLeaf, type SkinMaterial, type SkinPattern, type SkinPreset } from '../skin/project';
 import { boxCentre, extentBox, layerBox, layersBox, placement, setPlacement, translateLayer } from '../skin/transform';
 import type { SkinTools, ToolHost } from './skinTools';
+
+/** 0..1 -> a slider value in % with 0.1 steps (fine enough to hit every byte level of an exported map). */
+const pct = (v: number) => Math.round(v * 1000) / 10;
 
 const $ = <T extends HTMLElement>(root: HTMLElement, sel: string) => root.querySelector<T>(sel)!;
 
@@ -23,6 +26,13 @@ export class SkinPanel {
   private readonly fade: { box: HTMLElement; on: HTMLInputElement; stops: HTMLInputElement };
   private readonly rep: { box: HTMLElement; on: HTMLInputElement; count: HTMLInputElement; x: HTMLInputElement; y: HTMLInputElement };
   private readonly pat: { select: HTMLSelectElement; box: HTMLElement; size: HTMLInputElement; rot: HTMLInputElement; norm: HTMLInputElement; color: HTMLInputElement; metal: HTMLInputElement; rough: HTMLInputElement };
+  private readonly preset: { select: HTMLSelectElement; name: HTMLInputElement; del: HTMLButtonElement };
+  /** Built-in + saved presets, as listed. */
+  private presets: SkinPreset[] = [...BUILTIN_PRESETS];
+  /** Save / delete / use a preset: main.ts talks to the host (and brings a preset's picture tile into the project). */
+  onSavePreset: (name: string, material: SkinMaterial) => void = () => {};
+  onDeletePreset: (name: string) => void = () => {};
+  onUsePreset: (preset: SkinPreset) => void = (p) => this.useMaterial(p.material);
   /** "picture: paste / file" picked in the pattern list: main.ts gets the picture, then calls usePatternTile. */
   onPatternPicture: (via: 'paste' | 'file') => void = () => {};
   /** Whether an image layer's picture is missing (not found when the project was opened). */
@@ -68,6 +78,23 @@ export class SkinPanel {
         }),
       ),
     );
+    this.preset = { select: $(root, '#presetSelect'), name: $(root, '#presetName'), del: $(root, '#presetDel') };
+    this.preset.select.addEventListener('change', () => {
+      const p = this.presets.find((x) => x.name === this.preset.select.value);
+      this.preset.del.disabled = !p || !!p.builtin;
+      if (!p) return;
+      if (!p.builtin) this.preset.name.value = p.name;
+      this.onUsePreset(p);
+    });
+    this.preset.name.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') this.savePreset();
+    });
+    $(root, '#presetSave').addEventListener('click', () => this.savePreset());
+    this.preset.del.addEventListener('click', () => {
+      const p = this.presets.find((x) => x.name === this.preset.select.value);
+      if (p && !p.builtin) this.onDeletePreset(p.name);
+    });
     this.pat = {
       select: $(root, '#fillPattern'),
       box: $(root, '#patternProps'),
@@ -136,6 +163,53 @@ export class SkinPanel {
       normalize: this.pat.norm.checked,
       to: { color: this.pat.color.value, metallic: Number(this.pat.metal.value) / 100, roughness: Number(this.pat.rough.value) / 100 },
     };
+  }
+
+  // ---------------------------------------------------------------- presets
+
+  /** The saved presets from the host (the built-ins stay first). */
+  setPresets(saved: SkinPreset[]): void {
+    const chosen = this.preset.select.value;
+    this.presets = [...BUILTIN_PRESETS, ...saved];
+    const opts = [new Option('choose…', '')];
+    for (const p of this.presets) opts.push(new Option(p.builtin ? `${p.name} (built-in)` : p.name, p.name));
+    this.preset.select.replaceChildren(...opts);
+    this.preset.select.value = this.presets.some((p) => p.name === chosen) ? chosen : '';
+    this.preset.del.disabled = !this.presets.some((p) => p.name === this.preset.select.value && !p.builtin);
+  }
+
+  /** The fill (with its pattern) as the fields show it. */
+  private fillMaterial(): SkinMaterial {
+    const mat: SkinMaterial = { color: this.fill.color.value, metallic: Number(this.fill.metal.value) / 100, roughness: Number(this.fill.rough.value) / 100 };
+    const pattern = this.patternFromFields();
+    if (pattern) mat.pattern = pattern;
+    return mat;
+  }
+
+  private savePreset(): void {
+    const name = this.preset.name.value.trim();
+    if (!name) return this.preset.name.focus();
+    this.onSavePreset(name, this.fillMaterial());
+  }
+
+  /** Put a material into the fill fields and onto the selection (one undo step) and new shapes. */
+  useMaterial(m: SkinMaterial): void {
+    this.fill.color.value = m.color;
+    this.fill.metal.value = String(pct(m.metallic));
+    this.fill.rough.value = String(pct(m.roughness));
+    const p = m.pattern;
+    if (p) {
+      if (!p.tile.startsWith('builtin:')) this.listPatternTile(p.tile);
+      this.pat.select.value = p.tile;
+      this.pat.size.value = String(p.size);
+      this.pat.rot.value = String(Math.round(((p.rotation * 180) / Math.PI) * 10) / 10);
+      this.pat.norm.checked = p.normalize;
+      this.pat.color.value = p.to.color;
+      this.pat.metal.value = String(pct(p.to.metallic));
+      this.pat.rough.value = String(pct(p.to.roughness));
+    } else this.pat.select.value = '';
+    this.applyFill(true, true);
+    this.render();
   }
 
   /** A picture arrived for the pattern tile: use it for the selection's fill (and new shapes), one undo step. */
@@ -470,8 +544,8 @@ export class SkinPanel {
     const m = first ? first.material : this.defaults;
     this.fill.label.textContent = first ? `Fill (${this.tools.selection.length} selected)` : 'Fill for new shapes';
     this.fill.color.value = m.color;
-    this.fill.metal.value = String(Math.round(m.metallic * 100));
-    this.fill.rough.value = String(Math.round(m.roughness * 100));
+    this.fill.metal.value = String(pct(m.metallic));
+    this.fill.rough.value = String(pct(m.roughness));
     const line = first?.type === 'shape' && first.kind === 'line' ? first : undefined;
     this.fill.width.value = String(line ? Math.round((line.width ?? 0) * doc.height) : this.lineWidthPx);
     const p = m.pattern;
@@ -484,8 +558,8 @@ export class SkinPanel {
       keep(this.pat.rot, String(Math.round((p.rotation * 180) / Math.PI * 10) / 10));
       this.pat.norm.checked = p.normalize;
       this.pat.color.value = p.to.color;
-      keep(this.pat.metal, String(Math.round(p.to.metallic * 100)));
-      keep(this.pat.rough, String(Math.round(p.to.roughness * 100)));
+      keep(this.pat.metal, String(pct(p.to.metallic)));
+      keep(this.pat.rough, String(pct(p.to.roughness)));
     }
     this.renderImage(doc);
     this.renderFade(doc);

@@ -2314,6 +2314,192 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
     expect(h.problems()).toEqual([]);
   }, 60_000);
+
+  it('Skin on the car (S5): a click on a layer selects it, a drag moves it along the body without turning the camera; elsewhere the camera turns', async () => {
+    type V = {
+      __beamngViewer: {
+        setMode(m: string): void;
+        skinUvScreen(u: number, v: number): [number, number];
+        worldScreen(p: [number, number, number]): [number, number];
+        focus(p: number[], from: number[], dist: number): void;
+      };
+    };
+    type L = { id: string; box: { x: number; y: number; w: number; h: number } };
+    type Skin = { doc: { layers: L[] }; selection: string[]; undo: number; locate: { uv?: [number, number] } };
+    type St = { skin: Skin; camera: number[] };
+    const state = async () => (await h.state()) as unknown as St;
+    const at = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinUvScreen(a!, b!), [u, v]);
+    const world = (p: [number, number, number]) => h.page.evaluate((q) => (window as unknown as V).__beamngViewer.worldScreen(q), p);
+    const dragPx = async ([x0, y0]: [number, number], [x1, y1]: [number, number]) => {
+      await h.page.mouse.move(x0, y0);
+      await h.page.mouse.down();
+      await h.page.mouse.move(x1, y1, { steps: 8 });
+      await h.nextFrames(2);
+      await h.page.mouse.up();
+      await h.nextFrames(2);
+    };
+    /** the skin UV on the car at a screen point (Ctrl+click = locate) */
+    const uvAt = async (x: number, y: number) => {
+      await h.page.keyboard.down('Control');
+      await h.page.mouse.click(x, y);
+      await h.page.keyboard.up('Control');
+      await h.nextFrames(1);
+      return (await state()).skin.locate.uv!;
+    };
+
+    for (const m of MESSAGES) await h.send(m);
+    await h.nextFrames(2);
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    await h.send({ type: 'skin/result', action: 'new', ok: true, doc: null });
+    await h.page.click('#skinFit');
+    // look at the skinned cube (1, 1, 0) from outside the fixture
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.focus([1, 1, 0], [1, 1, 0.6], 2));
+    await h.nextFrames(2);
+    const centre = await world([1, 1, 0]);
+    const uv0 = await uvAt(...centre);
+    await h.page.keyboard.press('Escape'); // clear the locate marker
+    // a rectangle around that spot on the flat skin
+    await h.page.keyboard.press('r');
+    await dragPx(await at(uv0[0] - 0.06, uv0[1] - 0.06), await at(uv0[0] + 0.06, uv0[1] + 0.06));
+    let s = (await state()).skin;
+    const id = s.doc.layers[0]!.id;
+    const box0 = s.doc.layers[0]!.box;
+    await h.page.keyboard.press('Escape');
+    expect((await state()).skin.selection).toEqual([]);
+
+    // a click on the car where the rectangle shows selects it
+    await h.page.mouse.click(...centre);
+    await h.nextFrames(1);
+    expect((await state()).skin.selection).toEqual([id]);
+
+    // drag it on the car: it moves by the skin UV difference under the pointer; the camera stays
+    const cam0 = (await state()).camera;
+    const undo0 = (await state()).skin.undo;
+    const target: [number, number] = [centre[0] + 25, centre[1] + 10];
+    const uvT = await (async () => {
+      const u = await uvAt(...target);
+      await h.page.keyboard.press('Escape');
+      await h.page.mouse.click(...centre); // select it again (Esc cleared the marker only)
+      await h.nextFrames(1);
+      return u;
+    })();
+    expect((await state()).skin.selection).toEqual([id]);
+    await dragPx(centre, target);
+    s = (await state()).skin;
+    const box1 = s.doc.layers[0]!.box;
+    expect(Math.abs(box1.x - box0.x - (uvT[0] - uv0[0]))).toBeLessThan(0.01);
+    expect(Math.abs(box1.y - box0.y - (uvT[1] - uv0[1]))).toBeLessThan(0.01);
+    expect(Math.hypot(box1.x - box0.x, box1.y - box0.y)).toBeGreaterThan(0.005);
+    expect((await state()).camera).toEqual(cam0);
+    expect(s.undo).toBe(undo0 + 1);
+    await h.page.keyboard.press('Control+z');
+    await h.nextFrames(1);
+    expect((await state()).skin.doc.layers[0]!.box).toEqual(box0);
+
+    // a click on the car away from the layer (the plain cube has no skin) clears the selection
+    const plain = await world([0, 0, 0]);
+    await h.page.mouse.click(...plain);
+    await h.nextFrames(1);
+    expect((await state()).skin.selection).toEqual([]);
+    // a drag starting off the layer turns the camera, the layer stays
+    await dragPx([plain[0] + 40, plain[1] + 40], [plain[0] + 120, plain[1] + 60]);
+    s = (await state()).skin;
+    expect((await state()).camera).not.toEqual(cam0);
+    expect(s.doc.layers[0]!.box).toEqual(box0);
+
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
+
+  it('Skin presets (S5): built-ins and saved presets fill the selection and new shapes; save / delete go to the host; a picture tile comes along', async () => {
+    type V = { __beamngViewer: { setMode(m: string): void; skinUvScreen(u: number, v: number): [number, number] } };
+    type M = { color: string; metallic: number; pattern?: { tile: string; size: number } };
+    type Skin = { doc: { layers: Array<{ material: M }> }; undo: number; note: string };
+    const skin = async () => ((await h.state()) as unknown as { skin: Skin }).skin;
+    const at = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinUvScreen(a!, b!), [u, v]);
+    const drag = async (a: [number, number], b: [number, number]) => {
+      const [x0, y0] = await at(...a);
+      const [x1, y1] = await at(...b);
+      await h.page.mouse.move(x0, y0);
+      await h.page.mouse.down();
+      await h.page.mouse.move(x1, y1, { steps: 4 });
+      await h.page.mouse.up();
+      await h.nextFrames(1);
+    };
+    const options = () => h.page.locator('#presetSelect option').allInnerTexts();
+
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    await h.send({ type: 'skin/result', action: 'new', ok: true, doc: null });
+    await h.page.click('#skinFit');
+    await h.nextFrames(1);
+    expect(await options()).toEqual(['choose…', 'Police navy (built-in)', 'Police background (built-in)', 'Reflective yellow (prism film) (built-in)']);
+
+    // a rectangle, then the built-in film: one undo step, colour + prism pattern
+    await h.page.keyboard.press('r');
+    await drag([0.3, 0.3], [0.4, 0.4]);
+    const undo0 = (await skin()).undo;
+    await h.page.selectOption('#presetSelect', 'Reflective yellow (prism film)');
+    await h.nextFrames(1);
+    let s = await skin();
+    let m = s.doc.layers[0]!.material;
+    expect([m.color, Math.round(m.metallic * 255), m.pattern?.tile, m.pattern?.size]).toEqual(['#ffff06', 137, 'builtin:prism', 10]);
+    expect(s.undo).toBe(undo0 + 1);
+    expect(await h.page.isDisabled('#presetDel')).toBe(true); // built-ins can't be deleted
+    // new shapes get it too
+    await h.page.keyboard.press('Escape');
+    await h.page.keyboard.press('r');
+    await drag([0.5, 0.3], [0.6, 0.4]);
+    expect((await skin()).doc.layers[1]!.material.pattern?.tile).toBe('builtin:prism');
+
+    // save under a name: the fill goes to the host
+    let from = h.fromWebview.length;
+    await h.page.fill('#presetName', 'My yellow');
+    await h.page.click('#presetSave');
+    const save = h.fromWebview.slice(from).find((x) => x.type === 'skin/savePreset') as unknown as { preset: { name: string; material: M } };
+    expect([save.preset.name, save.preset.material.color, save.preset.material.pattern?.tile]).toEqual(['My yellow', '#ffff06', 'builtin:prism']);
+    // the host answers with the list; it shows after the built-ins
+    await h.send({ type: 'skin/presets', presets: [{ name: 'My yellow', material: save.preset.material as never }] });
+    await h.send({ type: 'skin/result', action: 'preset', ok: true, message: 'Saved preset "My yellow"' });
+    await h.nextFrames(1);
+    expect((await options()).slice(-1)).toEqual(['My yellow']);
+    expect((await skin()).note).toBe('Saved preset "My yellow"');
+
+    // a saved preset can be deleted
+    await h.page.selectOption('#presetSelect', 'My yellow');
+    expect(await h.page.isDisabled('#presetDel')).toBe(false);
+    from = h.fromWebview.length;
+    await h.page.click('#presetDel');
+    expect(h.fromWebview.slice(from).find((x) => x.type === 'skin/deletePreset')).toEqual({ type: 'skin/deletePreset', name: 'My yellow' });
+
+    // a preset with a picture tile this project lacks: the picture goes to the host first, then the fill uses its name
+    const tilePng = Uint8Array.from(
+      await h.page.evaluate(async () => {
+        const c = document.createElement('canvas');
+        c.width = 2;
+        c.height = 2;
+        c.getContext('2d')!.fillRect(0, 0, 1, 1);
+        const blob = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/png'));
+        return Array.from(new Uint8Array(await blob!.arrayBuffer()));
+      }),
+    );
+    const b64 = Buffer.from(tilePng).toString('base64');
+    const tiled = { color: '#112233', metallic: 0.2, roughness: 0.3, pattern: { tile: 'film.png', size: 10, rotation: 0, normalize: true, to: { color: '#ffffff', metallic: 1, roughness: 1 } } };
+    await h.send({ type: 'skin/presets', presets: [{ name: 'Tiled', material: tiled, tile: { file: 'film.png', base64: b64 } }] });
+    await h.nextFrames(1);
+    await h.page.click(`.lrow[data-id="${(await h.state() as unknown as { skin: { doc: { layers: Array<{ id: string }> } } }).skin.doc.layers[0]!.id}"]`);
+    from = h.fromWebview.length;
+    await h.page.selectOption('#presetSelect', 'Tiled');
+    await h.nextFrames(1);
+    const req = h.fromWebview.slice(from).find((x) => x.type === 'skin/pasteImages') as unknown as { images: Array<{ file: string }> };
+    expect(req.images.map((i) => i.file)).toEqual(['film.png']);
+    await h.send({ type: 'skin/result', action: 'pasteLayers', ok: true, renamed: { 'film.png': 'film_2.png' } });
+    await h.nextFrames(3);
+    m = (await skin()).doc.layers[0]!.material;
+    expect([m.color, m.pattern?.tile]).toEqual(['#112233', 'film_2.png']);
+
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
 });
 
 /** Edit focus on part /car of the fixture: node a and beam b-c on the cursor line, wheel node c attached, d mesh-bound. */
