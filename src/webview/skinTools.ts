@@ -582,11 +582,17 @@ export class SkinTools {
       .filter((l) => !effectiveFlags(doc, l.id).locked);
   }
 
+  /** Whether G would do something: not on nothing, and not on a single group (that would only wrap it again). */
+  canGroup(doc: SkinDoc): boolean {
+    const ls = this.editable(doc);
+    return ls.length > 1 || (ls.length === 1 && ls[0]!.type !== 'group');
+  }
+
   /** G: the selected layers into a new group (where the topmost of them was); the group becomes the selection. */
   groupSelection(): void {
     const doc = this.host.doc();
-    const ids = doc ? this.editable(doc).map((l) => l.id) : [];
-    if (!ids.length) return;
+    if (!doc || !this.canGroup(doc)) return;
+    const ids = this.editable(doc).map((l) => l.id);
     let id: string | undefined;
     this.host.edit((d) => (id = groupLayers(d, ids, newLayerId(d))));
     if (id) this.select([id]);

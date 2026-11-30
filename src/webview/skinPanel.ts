@@ -260,7 +260,7 @@ export class SkinPanel {
     this.list.replaceChildren(...rows);
     this.renderPlacement(doc);
     const editable = this.tools.editable(doc);
-    $<HTMLButtonElement>(this.root, '#layerGroup').disabled = !editable.length;
+    $<HTMLButtonElement>(this.root, '#layerGroup').disabled = !this.tools.canGroup(doc);
     $<HTMLButtonElement>(this.root, '#layerUngroup').disabled = !editable.some((l) => l.type === 'group');
     // the fill shows the first selected shape, else the defaults for new shapes
     const first = this.filled(doc).find((l) => l.type === 'shape');

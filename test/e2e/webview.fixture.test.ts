@@ -1570,6 +1570,14 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     const g = s.doc.layers[0]!.id;
     expect(s.selection).toEqual([g]);
     expect(await h.page.locator(`.lrow[data-id="${g}"] .lname`).innerText()).toContain('(2)');
+    // G again on the lone group does nothing (no group in a group, no undo step); the button is off
+    const undoG = s.undo;
+    await h.page.keyboard.press('g');
+    await h.page.keyboard.press('g');
+    await h.nextFrames(1);
+    s = await skin();
+    expect([tree(s.doc.layers), s.undo, s.selection]).toEqual([[{ g: [a, b] }, c], undoG, [g]]);
+    expect(await h.page.locator('#layerGroup').isDisabled()).toBe(true);
 
     // a click on a member selects the group; double-click selects the member; then a click picks a sibling
     await click(0.9, 0.9);
