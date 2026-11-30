@@ -114,6 +114,8 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   #skinProps input[type=number] { width: 60px; }
   #skinPlace { display: none; }
   #skinPlace.on { display: block; }
+  #patternProps { display: none; }
+  #patternProps.on { display: block; }
   #skinImage { display: none; }
   #skinImage.on { display: block; }
   #skinPlace .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 8px; margin: 2px 0; }
@@ -240,6 +242,23 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
     <label>Metal <input type="range" id="fillMetal" min="0" max="100" value="8"></label>
     <label>Rough <input type="range" id="fillRough" min="0" max="100" value="48"></label>
     <label title="Line width in pixels of the export height">Line width <input type="number" id="fillWidth" min="1" max="2000" value="16"></label>
+    <label title="A tiled texture mixing the fill (where the tile is black) with the pattern material (where it is white), e.g. reflective film">Pattern <select id="fillPattern">
+      <option value="">none</option>
+      <option value="builtin:prism">prism film</option>
+      <option value="builtin:dots">dots</option>
+      <option value="builtin:lines">lines</option>
+      <option value="builtin:noise">noise</option>
+      <option value="paste">picture: paste (Ctrl+V)…</option>
+      <option value="file">picture: file…</option>
+    </select></label>
+    <div id="patternProps">
+      <label title="Tile width in pixels of the export size">Tile size <input type="number" id="patSize" min="0.5" step="0.5" value="10"></label>
+      <label title="Degrees, clockwise">Turn <input type="number" id="patRot" step="1" value="0"></label>
+      <label title="Stretch the tile's darkest..brightest to the full fill..pattern range (on for a tile cut from a data map)"><input type="checkbox" id="patNorm" checked> Stretch to full range</label>
+      <label title="Colour where the tile is white">Pattern colour <input type="color" id="patColor" value="#c0ef03"></label>
+      <label title="Metallic where the tile is white">P. metal <input type="range" id="patMetal" min="0" max="100" value="98"></label>
+      <label title="Roughness where the tile is white">P. rough <input type="range" id="patRough" min="0" max="100" value="98"></label>
+    </div>
   </div>
 </div>
 <div id="labels"></div>

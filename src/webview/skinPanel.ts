@@ -2,7 +2,7 @@
 // fold, rows drag to reorder or nest), the
 // selection's placement (exact position, size, rotation, opacity) and the fill of the selection, or of new
 // shapes when nothing is selected. Edits go through the tool host (undo).
-import { effectiveFlags, findLayer, moveLayers, outermost, type DropPlace, type SkinDoc, type SkinImage, type SkinLayer, type SkinLeaf, type SkinMaterial } from '../skin/project';
+import { effectiveFlags, findLayer, moveLayers, outermost, type DropPlace, type SkinDoc, type SkinImage, type SkinLayer, type SkinLeaf, type SkinMaterial, type SkinPattern } from '../skin/project';
 import { boxCentre, layersBox, placement, setPlacement, translateLayer } from '../skin/transform';
 import type { SkinTools, ToolHost } from './skinTools';
 
@@ -20,6 +20,9 @@ export class SkinPanel {
   /** The click after a drag is not a selection click. */
   private swallowClick = false;
   private readonly image: { box: HTMLElement; tint: HTMLInputElement; info: HTMLElement };
+  private readonly pat: { select: HTMLSelectElement; box: HTMLElement; size: HTMLInputElement; rot: HTMLInputElement; norm: HTMLInputElement; color: HTMLInputElement; metal: HTMLInputElement; rough: HTMLInputElement };
+  /** "picture: paste / file" picked in the pattern list: main.ts gets the picture, then calls usePatternTile. */
+  onPatternPicture: (via: 'paste' | 'file') => void = () => {};
   /** Whether an image layer's picture is missing (not found when the project was opened). */
   pictureMissing: (file: string) => boolean = () => false;
   private readonly place: { box: HTMLElement; label: HTMLElement; x: HTMLInputElement; y: HTMLInputElement; w: HTMLInputElement; h: HTMLInputElement; rot: HTMLInputElement; opacity: HTMLInputElement; opacityVal: HTMLElement };
@@ -49,6 +52,29 @@ export class SkinPanel {
       opacityVal: $(root, '#propOpacityVal'),
     };
     this.image = { box: $(root, '#skinImage'), tint: $(root, '#imgTint'), info: $(root, '#imgInfo') };
+    this.pat = {
+      select: $(root, '#fillPattern'),
+      box: $(root, '#patternProps'),
+      size: $(root, '#patSize'),
+      rot: $(root, '#patRot'),
+      norm: $(root, '#patNorm'),
+      color: $(root, '#patColor'),
+      metal: $(root, '#patMetal'),
+      rough: $(root, '#patRough'),
+    };
+    this.pat.select.addEventListener('change', () => {
+      const v = this.pat.select.value;
+      if (v === 'paste' || v === 'file') {
+        this.render(); // back to the current tile until the picture arrives
+        this.onPatternPicture(v);
+        return;
+      }
+      this.applyFill(true, true);
+    });
+    for (const el of [this.pat.size, this.pat.rot, this.pat.norm, this.pat.color, this.pat.metal, this.pat.rough]) {
+      el.addEventListener('input', () => this.applyFill(false));
+      el.addEventListener('change', () => this.applyFill(true));
+    }
     this.image.tint.addEventListener('change', () => {
       const tint = this.image.tint.checked;
       this.host.edit((d) => this.images(d).forEach((l) => (l.tint = tint)));
@@ -83,22 +109,59 @@ export class SkinPanel {
     return out;
   }
 
-  private applyFill(done: boolean): void {
+  /** The pattern the fields describe (undefined: none). */
+  private patternFromFields(): SkinPattern | undefined {
+    const tile = this.pat.select.value;
+    if (!tile || tile === 'paste' || tile === 'file') return undefined;
+    return {
+      tile,
+      size: Math.max(0.5, Number(this.pat.size.value) || 10),
+      rotation: ((Number(this.pat.rot.value) || 0) * Math.PI) / 180,
+      normalize: this.pat.norm.checked,
+      to: { color: this.pat.color.value, metallic: Number(this.pat.metal.value) / 100, roughness: Number(this.pat.rough.value) / 100 },
+    };
+  }
+
+  /** A picture arrived for the pattern tile: use it for the selection's fill (and new shapes), one undo step. */
+  usePatternTile(file: string): void {
+    this.listPatternTile(file);
+    this.pat.select.value = file;
+    this.applyFill(true, true);
+  }
+
+  /** Make sure the pattern list has an entry for a picture tile. */
+  private listPatternTile(file: string): void {
+    if ([...this.pat.select.options].some((o) => o.value === file)) return;
+    const o = document.createElement('option');
+    o.value = file;
+    o.textContent = `picture: ${file}`;
+    this.pat.select.insertBefore(o, this.pat.select.querySelector('option[value="paste"]'));
+  }
+
+  private applyFill(done: boolean, once = false): void {
     const mat: SkinMaterial = { color: this.fill.color.value, metallic: Number(this.fill.metal.value) / 100, roughness: Number(this.fill.rough.value) / 100 };
+    const pattern = this.patternFromFields();
+    if (pattern) mat.pattern = pattern;
     const widthPx = Math.max(1, Number(this.fill.width.value) || 1);
     // the last fill used is also the fill for the next new shape
     this.defaults = mat;
     this.lineWidthPx = widthPx;
     const doc = this.host.doc();
+    this.pat.box.classList.toggle('on', !!pattern);
     if (!doc || !this.filled(doc).length) return;
-    if (!done) {
-      this.host.live((d) => {
-        for (const l of this.filled(d)) {
-          l.material = { ...mat };
-          if (l.type === 'shape' && l.kind === 'line') l.width = widthPx / d.height;
-        }
-      });
-    } else this.host.endLive(true);
+    if (once) {
+      // a single change (pattern picked): one undo step
+      this.host.edit((d) => this.filled(d).forEach((l) => (l.material = structuredClone(mat))));
+      return;
+    }
+    // live while dragging; the final value is applied too (a checkbox or a typed number sends only "change")
+    this.host.live((d) => {
+      for (const l of this.filled(d)) {
+        l.material = structuredClone(mat);
+        if (l.type === 'shape' && l.kind === 'line') l.width = widthPx / d.height;
+      }
+    });
+    if (done) this.host.endLive(true);
   }
 
   /**
@@ -299,6 +362,19 @@ export class SkinPanel {
     this.fill.rough.value = String(Math.round(m.roughness * 100));
     const line = first?.type === 'shape' && first.kind === 'line' ? first : undefined;
     this.fill.width.value = String(line ? Math.round((line.width ?? 0) * doc.height) : this.lineWidthPx);
+    const p = m.pattern;
+    if (p && !p.tile.startsWith('builtin:')) this.listPatternTile(p.tile);
+    this.pat.select.value = p?.tile ?? '';
+    this.pat.box.classList.toggle('on', !!p);
+    if (p) {
+      const keep = (el: HTMLInputElement, v: string) => document.activeElement !== el && (el.value = v);
+      keep(this.pat.size, String(p.size));
+      keep(this.pat.rot, String(Math.round((p.rotation * 180) / Math.PI * 10) / 10));
+      this.pat.norm.checked = p.normalize;
+      this.pat.color.value = p.to.color;
+      keep(this.pat.metal, String(Math.round(p.to.metallic * 100)));
+      keep(this.pat.rough, String(Math.round(p.to.roughness * 100)));
+    }
     this.renderImage(doc);
   }
 

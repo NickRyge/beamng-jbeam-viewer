@@ -555,7 +555,7 @@ async function handleSkin(s: ViewSession, m: SkinRequest): Promise<void> {
       const r = s.skinImages.add(m.name, bytes);
       if ('error' in r) return reply({ action, ok: false, message: r.error });
       log.appendLine(`Skin image pasted -> images/${r.file} (${bytes.length} bytes; copied into the project on save)`);
-      return reply({ action, ok: true, image: { file: r.file, name: r.file.replace(/\.[^.]+$/, ''), bytes } });
+      return reply({ action, ok: true, purpose: m.purpose, image: { file: r.file, name: r.file.replace(/\.[^.]+$/, ''), bytes } });
     }
     case 'skin/image': {
       const uri = await skinDialogs.image(vscode.Uri.file(modRootFor(s.model) ?? os.homedir()));
@@ -564,7 +564,7 @@ async function handleSkin(s: ViewSession, m: SkinRequest): Promise<void> {
       const r = s.skinImages.add(path.basename(uri.fsPath), bytes);
       if ('error' in r) return reply({ action, ok: false, message: r.error });
       log.appendLine(`Skin image ${uri.fsPath} -> images/${r.file} (${bytes.length} bytes; copied into the project on save)`);
-      return reply({ action, ok: true, image: { file: r.file, name: path.basename(uri.fsPath).replace(/\.[^.]+$/, ''), bytes } });
+      return reply({ action, ok: true, purpose: m.purpose, image: { file: r.file, name: path.basename(uri.fsPath).replace(/\.[^.]+$/, ''), bytes } });
     }
     case 'skin/save': {
       let file = m.saveAs ? undefined : m.path;

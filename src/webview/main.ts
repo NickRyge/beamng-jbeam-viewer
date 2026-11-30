@@ -787,7 +787,7 @@ const skinHost: ToolHost = {
       skinChanged();
     }
   },
-  newMaterial: () => skinPanel?.defaults ?? { color: '#000714', metallic: 0.08, roughness: 0.48 },
+  newMaterial: () => structuredClone(skinPanel?.defaults ?? { color: '#000714', metallic: 0.08, roughness: 0.48 }),
   lineWidth: () => (skinPanel?.lineWidthPx ?? 16) / (skinDoc?.height ?? 4096),
   changed: () => {
     skinPanel?.render();
@@ -824,6 +824,12 @@ function skinKey(e: KeyboardEvent): boolean {
   if (ctrl || e.altKey) return false;
   if (e.key === 'Escape') {
     if (t.cancelDrawing()) return true;
+    if (patternPasteArmed) {
+      patternPasteArmed = false;
+      skinNote = '';
+      renderHud();
+      return true;
+    }
     if (locateNote) {
       clearLocate();
       renderHud();
@@ -889,6 +895,14 @@ function enterSkin(): void {
     skinTools = new SkinTools(skinView, flatCanvas, flatOverlay, skinHost);
     skinPanel = new SkinPanel($('skinPanel'), skinTools, skinHost);
     skinPanel.pictureMissing = (file) => !skinRaster.hasPicture(file);
+    skinPanel.onPatternPicture = (via) => {
+      if (via === 'file') send({ type: 'skin/image', purpose: 'pattern' });
+      else {
+        patternPasteArmed = true;
+        skinNote = 'Pattern: press Ctrl+V to paste the tile picture (e.g. a few pixels cut from a data map); Esc cancels.';
+        renderHud();
+      }
+    };
   }
   skinDoc ??= newSkinDoc();
   syncSkinInputs();
@@ -1120,6 +1134,9 @@ async function loadSkinPictures(images: Array<{ file: string; bytes: Uint8Array 
   renderHud();
 }
 
+/** "picture: paste" picked for a pattern: the next pasted picture becomes the tile, not an image layer. */
+let patternPasteArmed = false;
+
 /** The bytes of every picture the editor has decoded (by project file name), so a copy can carry them along. */
 const skinPictureBytes = new Map<string, Uint8Array>();
 
@@ -1246,11 +1263,28 @@ async function pasteSkinImage(file: Blob & { name?: string }): Promise<void> {
     }
     // clipboard pictures are usually called image.png; a real file name (pasted from Explorer) is kept
     const own = file.name && !/^image\.\w+$/i.test(file.name) ? file.name.replace(/\.[^.]+$/, '') : 'pasted';
-    send({ type: 'skin/pasteImage', name: `${own}.${ext}`, bytes });
+    const purpose = patternPasteArmed ? 'pattern' : 'layer';
+    patternPasteArmed = false;
+    send({ type: 'skin/pasteImage', name: `${own}.${ext}`, bytes, purpose });
   } catch (err) {
     skinNote = `⚠ Paste failed: ${err instanceof Error ? err.message : String(err)}`;
     renderHud();
   }
+}
+
+/** A picture for the pattern tile: decode it, then the panel puts it in the selection's fill. */
+async function useSkinPatternPicture(im: { file: string; bytes: Uint8Array }): Promise<void> {
+  try {
+    const pic = await decodePicture(im.bytes);
+    skinRaster.setPicture(im.file, pic);
+    skinPictureBytes.set(im.file, asBytes(im.bytes));
+    skinPanel?.usePatternTile(im.file);
+    skinNote = `Pattern tile ${im.file} (${pic.width}×${pic.height})`;
+    send({ type: 'log', level: 'info', message: `skin pattern tile: ${im.file} ${pic.width}×${pic.height}` });
+  } catch (e) {
+    skinNote = `⚠ Could not decode ${im.file}: ${e instanceof Error ? e.message : String(e)}`;
+  }
+  renderHud();
 }
 
 /** The picked picture: decode it and place it as a new image layer. */
@@ -1302,7 +1336,8 @@ function onSkinResult(r: Extract<HostToWebview, { type: 'skin/result' }>): void 
       }
       break;
     case 'image':
-      if (r.image) void placeSkinImage(r.image);
+      if (r.image && r.purpose === 'pattern') void useSkinPatternPicture(r.image);
+      else if (r.image) void placeSkinImage(r.image);
       break;
     case 'pasteLayers': {
       const p = pendingLayerPaste;

@@ -61,6 +61,8 @@ src/
                             (safe image names, the files a document uses), layer clipboard (parse, clone with new ids,
                             insert above the selection),
                             export file names (<name>.png, _metallic, _roughness)
+  skin/pattern.ts           Pattern tiles (pure): built-in tiles (prism, dots, lines, noise), stretch to 0..1, the
+                            value a pattern paints per map (fill..pattern material)
   skin/transform.ts         Skin geometry in document pixels (pure): resize a box by a handle, rotate/scale layers about a
                             pivot, polygon point move/insert/remove, placement (centre/size/rotation) get/set
   skin/files.ts             Skin project files on disk (no vscode): save/open the .skin.json, write an export into
@@ -81,7 +83,8 @@ src/
     groupEdit.ts            E3 math (pure): group transform about a pivot, mirror partners (l/r name, else -x), centre
     skinEdit.ts             shapePath (shape -> Path2D in image pixels); SkinRaster: draws a skin document per map (colour/metallic/roughness) into live CanvasTextures
                             (flipY off: row 0 = v 0, like the skin PNGs), and at export size into PNGs (data maps red-only or grey);
-                            image layers from decoded pictures (own colours, or the alpha filled with the material, cached)
+                            image layers from decoded pictures (own colours, or the alpha filled with the material, cached);
+                            patterns (tile coloured per map, CanvasPattern anchored at the image corner)
     skinView.ts             Skin editor flat view: own WebGL context, pan/zoom, channel view, layout/mask/reference guides,
                             screenMap (UV -> canvas pixels)
     skinTools.ts            Skin editor tools on the flat view: select/move, rect/ellipse/polygon/line, picking (Path2D),

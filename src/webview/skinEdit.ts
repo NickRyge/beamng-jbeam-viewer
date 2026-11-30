@@ -2,7 +2,8 @@
 // the rasterizer draws it into three canvases (colour, metallic, roughness) that the car and the flat view
 // use as live textures. Rendering only: saving/exporting goes through the host.
 import * as THREE from 'three';
-import { SKIN_MAPS, type DataMode, type SkinDoc, type SkinImage, type SkinLayer, type SkinMap, type SkinShape } from '../skin/project';
+import { builtinTile, mixBytes, normalizeTile, type Tile } from '../skin/pattern';
+import { SKIN_MAPS, type BuiltinTile, type DataMode, type SkinDoc, type SkinImage, type SkinLayer, type SkinMap, type SkinMaterial, type SkinPattern, type SkinShape } from '../skin/project';
 
 export type { SkinDoc, SkinMaterial } from '../skin/project';
 export { blankSkin } from '../skin/project';
@@ -83,6 +84,25 @@ function styleFor(m: { color: string; metallic: number; roughness: number }, map
   if (map === 'color') return m.color;
   const x = byte(map === 'metallic' ? m.metallic : m.roughness);
   return data === 'red' ? `rgb(${x},0,0)` : `rgb(${x},${x},${x})`;
+}
+
+/** One map's tile as an opaque canvas (data maps red-only or grey). */
+function colouredTile(t: Tile, base: SkinMaterial, to: { color: string; metallic: number; roughness: number }, map: SkinMap, data: DataMode): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = t.w;
+  c.height = t.h;
+  const ctx = c.getContext('2d')!;
+  const img = ctx.createImageData(t.w, t.h);
+  for (let i = 0; i < t.v.length; i++) {
+    const [r, g, b] = mixBytes(base, to, map, t.v[i]!);
+    const grey = map === 'color' || data === 'grey';
+    img.data[i * 4] = r;
+    img.data[i * 4 + 1] = grey ? g : 0;
+    img.data[i * 4 + 2] = grey ? b : 0;
+    img.data[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  return c;
 }
 
 /** The skin editor's live maps as the views use them: layers only (premultiplied), the background in uniforms. */
@@ -225,10 +245,69 @@ export class SkinRaster {
   }
 
 
+  // ---------------------------------------------------------------- patterns
+
+  /** Tile values 0..1 by `tile|normalize` (built-in, or a picture's brightness). */
+  private readonly tiles = new Map<string, Tile>();
+  /** A tile coloured for one map, by `tile|normalize|base|to|map|data`. */
+  private readonly tileCanvases = new Map<string, HTMLCanvasElement>();
+
+  /** The tile's values, or undefined while its picture is missing. */
+  tileOf(p: SkinPattern): Tile | undefined {
+    const key = `${p.tile}|${p.normalize}`;
+    let t = this.tiles.get(key);
+    if (t) return t;
+    if (p.tile.startsWith('builtin:')) t = builtinTile(p.tile.slice(8) as BuiltinTile);
+    else {
+      const pic = this.pictures.get(p.tile);
+      if (!pic || !pic.width || !pic.height) return undefined;
+      const c = document.createElement('canvas');
+      c.width = pic.width;
+      c.height = pic.height;
+      const ctx = c.getContext('2d', { willReadFrequently: true })!;
+      ctx.drawImage(pic, 0, 0);
+      const d = ctx.getImageData(0, 0, c.width, c.height).data;
+      const v = new Float32Array(c.width * c.height);
+      // brightness (Rec. 709 luma on the sRGB bytes): a tile cut from a red-only data map reads its red channel
+      const redOnly = Array.from({ length: v.length }, (_, i) => d[i * 4 + 1] === 0 && d[i * 4 + 2] === 0).every(Boolean);
+      for (let i = 0; i < v.length; i++) v[i] = (redOnly ? d[i * 4]! : 0.2126 * d[i * 4]! + 0.7152 * d[i * 4 + 1]! + 0.0722 * d[i * 4 + 2]!) / 255;
+      t = { w: c.width, h: c.height, v };
+    }
+    if (p.normalize) t = normalizeTile(t);
+    this.tiles.set(key, t);
+    return t;
+  }
+
+  /**
+   * The fill for a material in one map: a flat style, or its pattern (the tile coloured base..to, repeated from the
+   * image's top-left corner at `size` export pixels, turned by `rotation`). `k` = canvas pixels per export pixel.
+   */
+  private fillFor(ctx: CanvasRenderingContext2D, m: SkinMaterial, map: SkinMap, data: DataMode, k: number): string | CanvasPattern {
+    const p = m.pattern;
+    const t = p && this.tileOf(p);
+    if (!p || !t) {
+      ctx.imageSmoothingEnabled = true;
+      return styleFor(m, map, data);
+    }
+    const key = `${p.tile}|${p.normalize}|${m.color},${m.metallic},${m.roughness}|${p.to.color},${p.to.metallic},${p.to.roughness}|${map}|${data}`;
+    let c = this.tileCanvases.get(key);
+    if (!c) {
+      c = colouredTile(t, m, p.to, map, data);
+      this.tileCanvases.set(key, c);
+    }
+    const pat = ctx.createPattern(c, 'repeat')!;
+    const s = (p.size * k) / t.w;
+    // crisp tile pixels when enlarged (a 10 px film tile at export size), smoothed when shrunk (the working preview)
+    ctx.imageSmoothingEnabled = s < 1;
+    pat.setTransform(new DOMMatrix().rotate((p.rotation * 180) / Math.PI).scale(s, s));
+    return pat;
+  }
+
   /** Add or replace an image layer's picture; the next render redraws everything (layers using it may be anywhere). */
   setPicture(file: string, pic: SkinPicture): void {
     this.pictures.set(file, pic);
     for (const k of [...this.masks.keys()]) if (k.startsWith(`${file}|`)) this.masks.delete(k);
+    for (const m of [this.tiles, this.tileCanvases]) for (const k of [...m.keys()]) if (k.startsWith(`${file}|`)) m.delete(k);
     this.shown = undefined;
   }
 
@@ -236,6 +315,8 @@ export class SkinRaster {
   clearPictures(): void {
     this.pictures.clear();
     this.masks.clear();
+    for (const k of [...this.tiles.keys()]) if (!k.startsWith('builtin:')) this.tiles.delete(k);
+    for (const k of [...this.tileCanvases.keys()]) if (!k.startsWith('builtin:')) this.tileCanvases.delete(k);
     this.shown = undefined;
   }
 
@@ -300,23 +381,23 @@ export class SkinRaster {
       ctx.fillStyle = styleFor(doc.background, map, data);
       ctx.fillRect(0, 0, w, h);
     } else ctx.clearRect(0, 0, w, h);
-    this.drawLayers(doc.layers, map, ctx, w, h, data);
+    this.drawLayers(doc.layers, map, ctx, w, h, data, w / doc.width);
   }
 
   /** Layers in order (the last on top). A see-through group is drawn apart and blended once, like an image editor. */
-  private drawLayers(layers: SkinLayer[], map: SkinMap, ctx: CanvasRenderingContext2D, w: number, h: number, data: DataMode): void {
+  private drawLayers(layers: SkinLayer[], map: SkinMap, ctx: CanvasRenderingContext2D, w: number, h: number, data: DataMode, k: number): void {
     for (const l of layers) {
       if (!l.visible || l.opacity <= 0) continue;
       if (l.type === 'group') {
         if (l.opacity >= 1) {
-          this.drawLayers(l.children, map, ctx, w, h, data);
+          this.drawLayers(l.children, map, ctx, w, h, data, k);
           continue;
         }
         const off = document.createElement('canvas');
         off.width = w;
         off.height = h;
         const octx = off.getContext('2d')!;
-        this.drawLayers(l.children, map, octx, w, h, data);
+        this.drawLayers(l.children, map, octx, w, h, data, k);
         ctx.globalAlpha = l.opacity;
         ctx.drawImage(off, 0, 0);
         ctx.globalAlpha = 1;
@@ -328,7 +409,7 @@ export class SkinRaster {
         continue;
       }
       const path = shapePath(l, w, h);
-      const style = styleFor(l.material, map, data);
+      const style = this.fillFor(ctx, l.material, map, data, k);
       ctx.globalAlpha = l.opacity;
       if (l.kind === 'line') {
         ctx.strokeStyle = style;

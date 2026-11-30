@@ -1987,6 +1987,119 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
     expect(h.problems()).toEqual([]);
   }, 60_000);
+
+  it('Skin patterns (S4a): a built-in tile anchored at the image corner mixes fill and pattern material in all maps; a pasted picture tile, stretched or not', async () => {
+    type V = { __beamngViewer: { setMode(m: string): void; skinUvScreen(u: number, v: number): [number, number]; skinSample(u: number, v: number): { color: number[]; metallic: number[]; roughness: number[] } } };
+    type Pat = { tile: string; size: number; normalize: boolean; to: { color: string; metallic: number } };
+    type Skin = { doc: { width: number; height: number; layers: Array<{ material: { color: string; pattern?: Pat } }> }; undo: number; note: string };
+    const skin = async () => ((await h.state()) as unknown as { skin: Skin }).skin;
+    const at = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinUvScreen(a!, b!), [u, v]);
+    const sample = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinSample(a!, b!), [u, v]);
+    const set = async (id: string, value: string | boolean, events = ['input', 'change']) => {
+      await h.page.locator(`#${id}`).evaluate(
+        (el: HTMLInputElement, [v, ev]) => {
+          if (typeof v === 'boolean') el.checked = v;
+          else el.value = v as string;
+          for (const e of ev as string[]) el.dispatchEvent(new Event(e));
+        },
+        [value, events] as const,
+      );
+      await h.nextFrames(1);
+    };
+
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    await h.send({ type: 'skin/result', action: 'new', ok: true, doc: null });
+    await h.page.click('#skinFit');
+    await h.nextFrames(1);
+    // fill for new shapes: navy, then a big rectangle over the top-left corner
+    await set('fillColor', '#000714');
+    await set('fillMetal', '8');
+    await set('fillRough', '48');
+    expect(await h.page.locator('#patternProps').evaluate((el) => el.classList.contains('on'))).toBe(false);
+    await h.page.keyboard.press('r');
+    // start inside the image (its corner is under the tool strip) and end past the corner (pointer capture)
+    const [x0, y0] = await at(0.3, 0.5);
+    const [x1, y1] = await at(-0.01, -0.02);
+    await h.page.mouse.move(x0, y0);
+    await h.page.mouse.down();
+    await h.page.mouse.move(x1, y1, { steps: 4 });
+    await h.page.mouse.up();
+    await h.nextFrames(1);
+    const { width: W, height: H } = (await skin()).doc;
+
+    // pattern "lines" (8 px tile: value 1 where (x + y) % 8 < 3), 400 export px wide, pattern material red / metal 100
+    const undo0 = (await skin()).undo;
+    await set('fillPattern', 'builtin:lines', ['change']);
+    expect((await skin()).undo).toBe(undo0 + 1);
+    expect(await h.page.locator('#patternProps').evaluate((el) => el.classList.contains('on'))).toBe(true);
+    await set('patSize', '400');
+    await set('patColor', '#ff0000');
+    await set('patMetal', '100');
+    await set('patRough', '0');
+    let pat = (await skin()).doc.layers[0]!.material.pattern!;
+    expect([pat.tile, pat.size, pat.to.color, pat.to.metallic]).toEqual(['builtin:lines', 400, '#ff0000', 1]);
+    // tile pixel (tx, ty) covers export pixels [tx, tx + 1) * 50: sample in the middle of it
+    const tileUv = (tx: number, ty: number) => [((tx + 0.5) * 50) / W, ((ty + 0.5) * 50) / H] as const;
+    let p = await sample(...tileUv(1, 0)); // (1 + 0) % 8 = 1 < 3: pattern material
+    expect([p.color.slice(0, 3), p.metallic[0], p.roughness[0]]).toEqual([[255, 0, 0], 255, 0]);
+    p = await sample(...tileUv(5, 1)); // (5 + 1) % 8 = 6: the fill
+    expect([p.color.slice(0, 3), p.metallic[0], p.roughness[0]]).toEqual([[0, 7, 20], 20, 122]);
+    p = await sample(...tileUv(9, 0)); // the next tile repeats: (9 % 8 + 0) = 1
+    expect(p.color.slice(0, 3)).toEqual([255, 0, 0]);
+
+    // a picture tile through paste: 2x1, black | grey 128
+    const tilePng = Uint8Array.from(
+      await h.page.evaluate(async () => {
+        const c = document.createElement('canvas');
+        c.width = 2;
+        c.height = 1;
+        const ctx = c.getContext('2d')!;
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, 0, 1, 1);
+        ctx.fillStyle = '#808080';
+        ctx.fillRect(1, 0, 1, 1);
+        const blob = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/png'));
+        return Array.from(new Uint8Array(await blob!.arrayBuffer()));
+      }),
+    );
+    await set('fillPattern', 'paste', ['change']);
+    expect((await skin()).note).toContain('Ctrl+V');
+    expect((await skin()).doc.layers[0]!.material.pattern!.tile).toBe('builtin:lines'); // unchanged until the picture arrives
+    const from = h.fromWebview.length;
+    await h.page.evaluate(async (bytes) => {
+      const dt = new DataTransfer();
+      dt.items.add(new File([Uint8Array.from(bytes)], 'image.png', { type: 'image/png' }));
+      document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    }, Array.from(tilePng));
+    await h.nextFrames(2);
+    const req = h.fromWebview.slice(from).find((m) => m.type === 'skin/pasteImage') as unknown as { purpose: string; name: string };
+    expect([req.purpose, req.name]).toEqual(['pattern', 'pasted.png']);
+    await h.send({ type: 'skin/result', action: 'image', ok: true, purpose: 'pattern', image: { file: 'tile.png', name: 'tile', bytes: tilePng } });
+    await h.nextFrames(3);
+    let s = await skin();
+    expect(s.doc.layers.length).toBe(1); // no image layer: it became the tile
+    pat = s.doc.layers[0]!.material.pattern!;
+    expect([pat.tile, pat.normalize]).toEqual(['tile.png', true]);
+    expect(await h.page.locator('#fillPattern').inputValue()).toBe('tile.png');
+    // 400 px wide tile of 2 pixels: [0, 200) = black, [200, 400) = grey; stretched: grey -> full pattern material
+    await set('patMetal', '100');
+    p = await sample(100 / W, 100 / H);
+    expect(p.metallic[0]).toBe(20);
+    p = await sample(300 / W, 100 / H);
+    expect(p.metallic[0]).toBe(255);
+    // not stretched: grey 128 is about half way between 20 and 255
+    await set('patNorm', false, ['change']);
+    p = await sample(300 / W, 100 / H);
+    expect(Math.abs(p.metallic[0]! - Math.round(20 + (255 - 20) * (128 / 255)))).toBeLessThanOrEqual(2);
+    // "none" removes the pattern
+    await set('fillPattern', '', ['change']);
+    s = await skin();
+    expect(s.doc.layers[0]!.material.pattern).toBeUndefined();
+    expect((await sample(300 / W, 100 / H)).metallic[0]).toBe(20);
+
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
 });
 
 /** Edit focus on part /car of the fixture: node a and beam b-c on the cursor line, wheel node c attached, d mesh-bound. */

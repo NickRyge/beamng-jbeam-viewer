@@ -4,7 +4,7 @@
  */
 import type { DataMode, SkinDoc, SkinMap } from '../skin/project';
 
-export const PROTOCOL_VERSION = 9;
+export const PROTOCOL_VERSION = 10;
 
 export interface SrcRef {
   vpath: string;
@@ -253,6 +253,9 @@ export interface TriangleDetailsMsg {
 }
 
 /** Skin editor file actions (docs/texture-editor-spec.md section 4). */
+/** What a picked / pasted picture is for: a new image layer (default) or the selection's pattern tile. */
+export type SkinImagePurpose = 'layer' | 'pattern';
+
 export type SkinAction = 'new' | 'open' | 'save' | 'saveAs' | 'export' | 'image' | 'pasteLayers';
 
 export type HostToWebview =
@@ -306,6 +309,8 @@ export type HostToWebview =
       images?: Array<{ file: string; bytes: Uint8Array }>;
       missing?: string[];
       image?: { file: string; name: string; bytes: Uint8Array };
+      /** image: what the picture is for (echoed from the request; default a new image layer) */
+      purpose?: SkinImagePurpose;
       /** pasteLayers: the project file name each pasted picture got (old -> new) */
       renamed?: Record<string, string>;
     };
@@ -335,9 +340,9 @@ export type WebviewToHost =
   | { type: 'skin/open'; dirty: boolean }
   | { type: 'skin/new'; dirty: boolean }
   /** Pick a picture for a new image layer (the host shows the dialog and keeps the bytes for the project). */
-  | { type: 'skin/image' }
+  | { type: 'skin/image'; purpose?: SkinImagePurpose }
   /** A picture pasted from the clipboard: store it in the project like a picked file (answered as action 'image'). */
-  | { type: 'skin/pasteImage'; name: string; bytes: Uint8Array }
+  | { type: 'skin/pasteImage'; name: string; bytes: Uint8Array; purpose?: SkinImagePurpose }
   /** Pictures that came with pasted layers: store them in the project (answered as action 'pasteLayers' with the names they got). */
   | { type: 'skin/pasteImages'; images: Array<{ file: string; bytes: Uint8Array }> }
   /** Write the rasterized maps (PNG bytes) into the saved project's export folder. */

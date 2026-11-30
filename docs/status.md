@@ -17,7 +17,7 @@ _Last updated: 2026-11-30_
 | E3 | Multi-select, rotate/scale a group, pivots, mirror X | ✅ done (awaiting user's check) |
 | E4 | Snapping to mesh vertices/edges/faces | deferred (user, 2026-11-28) |
 | E5–E6 | Creating nodes/beams, CLI/MCP for agents | planned |
-| TX | Skin editor ([texture-editor-spec.md](texture-editor-spec.md)) | S1 done (user checked); S2a done (shapes, select/move, layers list, undo); S2b done (handles, point edit, placement panel); S2c done (groups); S3 done (image layers); S4 (patterns, fades, repeat) next |
+| TX | Skin editor ([texture-editor-spec.md](texture-editor-spec.md)) | S1 done (user checked); S2a done (shapes, select/move, layers list, undo); S2b done (handles, point edit, placement panel); S2c done (groups); S3 done (image layers); S4a done (patterns); S4b (fades) and S4c (repeat) next |
 
 ## What works now
 **Viewer**
@@ -221,5 +221,13 @@ _Last updated: 2026-11-30_
 - Text fields keep their own copy/paste. A picture on the clipboard still becomes an image layer.
 - In VS Code the clipboard keys run VS Code's clipboard commands back in the focused webview. Copy also needs Chromium's user activation (a real key press) and a cancelled `beforecopy`, so the VS Code test covers paste through the real clipboard, and copy/cut are covered in the browser test. **Not yet checked by hand in VS Code** (user, 2026-11-30: "assume it works", check later).
 
+## Skin editor S4a: patterns (2026-11-30)
+- **Measured first** (the police skin's yellow areas, 8192×4096): the reflective film is a **10×10 px tile** anchored at the image corner; metallic = roughness exactly, swinging 137..250 with the tile; the colour moves with it from `#FFFF06` to about `#C0EF03` (R and G fall linearly as metallic rises).
+- **Fill → Pattern:** a greyscale tile mixes the fill (where the tile is black) with a **pattern material** (colour, metal, rough where it is white) in all three maps. Tile size in export pixels, rotation, **Stretch to full range** (darkest..brightest of the tile -> 0..1). Patterns anchor at the image's top-left corner, so they run on seamlessly across shapes. Shown on the car live.
+- **Tiles:** built-in prism film, dots, lines, noise (generated, deterministic), or a **picture**: "picture: paste (Ctrl+V)…" then Ctrl+V (Esc cancels), or "picture: file…". Picture tiles are stored with the project like image layers (`images/`), travel with copied layers, and read the red channel of a red-only data map (else brightness).
+- **Crisp at export:** an enlarged tile keeps hard pixels; the shrunken working preview is smoothed.
+- **Acceptance check (numerical, against the real maps):** the tile cut from `metallic.png` at (3240, 110), stretched, fill `#FFFF06` / 137, pattern `#C0EF03` / 250 reproduces the yellow interior: metallic/roughness exact for 83.5 % of pixels, within ±3 for 89 %, within ±10 for 96 % (the rest: in-between values in the original vary slightly tile to tile); colour mean error 0.6.
+- A pattern in the background material and patterns on image layers are not offered (the background is a shader uniform in the views).
+
 ## Next step
-Skin editor S4: patterns (the reflective yellow film), fades (gradients, the tick rows) and repeat. Still awaiting the user's check: E2, triangles, E3. E4 is deferred. Later ideas are in [ideas.md](ideas.md).
+Skin editor S4b: fades (gradients, the fading tick rows), then S4c: repeat. Still awaiting the user's check: E2, triangles, E3. E4 is deferred. Later ideas are in [ideas.md](ideas.md).

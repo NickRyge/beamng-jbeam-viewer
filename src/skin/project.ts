@@ -7,6 +7,30 @@ export interface SkinMaterial {
   color: string;
   metallic: number;
   roughness: number;
+  /** A tiled texture mixing this material (where the tile is black) with `pattern.to` (where it is white). */
+  pattern?: SkinPattern;
+}
+
+/** Built-in pattern tiles (generated, no files). */
+export const BUILTIN_TILES = ['prism', 'dots', 'lines', 'noise'] as const;
+export type BuiltinTile = (typeof BUILTIN_TILES)[number];
+
+/**
+ * A greyscale tile repeated over the image, anchored at the image's top-left corner so it runs on seamlessly
+ * across shapes (like the reflective film of the police skin: a 10 px tile varying colour, metallic and
+ * roughness together). Each map gets base + (to - base) * tile value.
+ */
+export interface SkinPattern {
+  /** `builtin:<name>` or a picture in the project's images folder (its brightness is the tile value) */
+  tile: string;
+  /** tile width in export pixels (the height follows the tile's proportions) */
+  size: number;
+  /** radians, clockwise on screen */
+  rotation: number;
+  /** stretch the tile's darkest..brightest values to 0..1 (a tile cut from a data map keeps its full swing) */
+  normalize: boolean;
+  /** the material where the tile is white */
+  to: { color: string; metallic: number; roughness: number };
 }
 
 /** UV point: u right, v down (like the skin PNGs), 0..1 across the image. */
@@ -88,7 +112,17 @@ export function safeImageName(name: string): string | undefined {
 
 /** The image files a document uses (each once). */
 export function imageFiles(doc: SkinDoc): string[] {
-  return [...new Set([...walkLayers(doc.layers)].flatMap((w) => (w.layer.type === 'image' ? [w.layer.file] : [])))];
+  const files: string[] = [];
+  const tile = (m: SkinMaterial | undefined) => {
+    const t = m?.pattern?.tile;
+    if (t && !t.startsWith('builtin:')) files.push(t);
+  };
+  tile(doc.background);
+  for (const { layer: l } of walkLayers(doc.layers)) {
+    if (l.type === 'image') files.push(l.file);
+    if (l.type !== 'group') tile(l.material);
+  }
+  return [...new Set(files)];
 }
 
 export interface SkinDoc {
@@ -382,7 +416,19 @@ function material(v: unknown, where: string): SkinMaterial | string {
   if (typeof m.color !== 'string' || !HEX.test(m.color)) return `${where}.color: expected #rrggbb`;
   if (!unit(m.metallic)) return `${where}.metallic: expected a number 0..1`;
   if (!unit(m.roughness)) return `${where}.roughness: expected a number 0..1`;
-  return { color: m.color.toLowerCase(), metallic: m.metallic, roughness: m.roughness };
+  const out: SkinMaterial = { color: m.color.toLowerCase(), metallic: m.metallic, roughness: m.roughness };
+  if (m.pattern !== undefined) {
+    const p = m.pattern as Record<string, unknown>;
+    if (!p || typeof p !== 'object') return `${where}.pattern: expected an object`;
+    const t = p.tile;
+    const builtin = typeof t === 'string' && t.startsWith('builtin:') && (BUILTIN_TILES as readonly string[]).includes(t.slice(8));
+    if (typeof t !== 'string' || (!builtin && safeImageName(t) !== t)) return `${where}.pattern.tile: expected builtin:${BUILTIN_TILES.join('|')} or a picture file name`;
+    if (!num(p.size) || p.size <= 0) return `${where}.pattern.size: expected a positive number of pixels`;
+    const to = material(p.to, `${where}.pattern.to`);
+    if (typeof to === 'string') return to;
+    out.pattern = { tile: t, size: p.size, rotation: num(p.rotation) ? p.rotation : 0, normalize: p.normalize !== false, to: { color: to.color, metallic: to.metallic, roughness: to.roughness } };
+  }
+  return out;
 }
 
 function layer(v: unknown, where: string, ids: Set<string>): SkinLayer | string {
