@@ -10,7 +10,7 @@ import {
 import { makeNonce, viewerHtml } from './html';
 
 /** Skin editor file requests from the webview. */
-export type SkinRequest = Extract<WebviewToHost, { type: 'skin/save' | 'skin/open' | 'skin/new' | 'skin/export' }>;
+export type SkinRequest = Extract<WebviewToHost, { type: 'skin/save' | 'skin/open' | 'skin/new' | 'skin/export' | 'skin/image' }>;
 
 /** All open panels (read by the VS Code integration tests through the extension's exported API). */
 export const openPanels = new Set<ViewerPanel>();
@@ -120,6 +120,7 @@ export class ViewerPanel {
       case 'skin/open':
       case 'skin/new':
       case 'skin/export':
+      case 'skin/image':
         this.handlers.onSkin?.(m);
         break;
       case 'capabilities':

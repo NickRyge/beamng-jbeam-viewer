@@ -2,7 +2,7 @@
 // the rasterizer draws it into three canvases (colour, metallic, roughness) that the car and the flat view
 // use as live textures. Rendering only: saving/exporting goes through the host.
 import * as THREE from 'three';
-import { SKIN_MAPS, type DataMode, type SkinDoc, type SkinLayer, type SkinMap, type SkinShape } from '../skin/project';
+import { SKIN_MAPS, type DataMode, type SkinDoc, type SkinImage, type SkinLayer, type SkinMap, type SkinShape } from '../skin/project';
 
 export type { SkinDoc, SkinMaterial } from '../skin/project';
 export { blankSkin } from '../skin/project';
@@ -50,8 +50,8 @@ export function layerBounds(l: SkinLayer, w: number, h: number): PixelRect | und
     const ey = hw * s + hh * c + pad;
     return [l.box.x * w - ex, l.box.y * h - ey, l.box.x * w + ex, l.box.y * h + ey];
   }
-  const pts = l.points ?? [];
-  if (!pts.length) return undefined;
+  const pts = (l.type === 'shape' && l.points) || [];
+  if (!pts.length || l.type !== 'shape') return undefined;
   const half = l.kind === 'line' ? Math.max(0.5, (l.width ?? 0.005) * h) / 2 : 0;
   const xs = pts.map((p) => p[0] * w);
   const ys = pts.map((p) => p[1] * h);
@@ -63,6 +63,20 @@ function unionRect(a: PixelRect | undefined, b: PixelRect | undefined): PixelRec
   if (!b) return a;
   return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])];
 }
+
+/** A box layer's outline (rectangle) in pixels of a w×h image, turned about its centre: images pick by their box. */
+export function boxPath(l: { box?: { x: number; y: number; w: number; h: number }; rotation: number }, w: number, h: number): Path2D {
+  const p = new Path2D();
+  const b = l.box;
+  if (!b) return p;
+  const local = new Path2D();
+  local.rect((-b.w * w) / 2, (-b.h * h) / 2, b.w * w, b.h * h);
+  p.addPath(local, new DOMMatrix().translate(b.x * w, b.y * h).rotate((l.rotation * 180) / Math.PI));
+  return p;
+}
+
+/** A decoded picture the rasterizer can draw (an <img> or a canvas). */
+export type SkinPicture = HTMLImageElement | HTMLCanvasElement | ImageBitmap;
 
 /** The style a material paints into one map. */
 function styleFor(m: { color: string; metallic: number; roughness: number }, map: SkinMap, data: DataMode): string {
@@ -102,6 +116,10 @@ export class SkinRaster {
   lastUpload: { kind: 'none' | 'partial' | 'full'; rect?: PixelRect } = { kind: 'none' };
   /** How many uploads of each kind so far (for tests: a background change must not upload). */
   readonly uploads = { full: 0, partial: 0 };
+  /** Decoded pictures of image layers, by file name; layers whose picture is missing are skipped. */
+  private readonly pictures = new Map<string, SkinPicture>();
+  /** A picture's alpha filled with one style (data maps, tinted colour), by `file|style`. */
+  private readonly masks = new Map<string, HTMLCanvasElement>();
 
   constructor(private readonly workWidth = 2048) {
     const tex = (c: HTMLCanvasElement) => {
@@ -207,6 +225,58 @@ export class SkinRaster {
   }
 
 
+  /** Add or replace an image layer's picture; the next render redraws everything (layers using it may be anywhere). */
+  setPicture(file: string, pic: SkinPicture): void {
+    this.pictures.set(file, pic);
+    for (const k of [...this.masks.keys()]) if (k.startsWith(`${file}|`)) this.masks.delete(k);
+    this.shown = undefined;
+  }
+
+  /** Drop every picture (a new or opened project). */
+  clearPictures(): void {
+    this.pictures.clear();
+    this.masks.clear();
+    this.shown = undefined;
+  }
+
+  hasPicture(file: string): boolean {
+    return this.pictures.has(file);
+  }
+
+  /** The picture's alpha filled with a flat style (cached per file and style). */
+  private masked(file: string, pic: SkinPicture, style: string): HTMLCanvasElement {
+    const key = `${file}|${style}`;
+    let c = this.masks.get(key);
+    if (c) return c;
+    c = document.createElement('canvas');
+    c.width = pic.width;
+    c.height = pic.height;
+    const ctx = c.getContext('2d')!;
+    ctx.drawImage(pic, 0, 0);
+    ctx.globalCompositeOperation = 'source-in';
+    ctx.fillStyle = style;
+    ctx.fillRect(0, 0, c.width, c.height);
+    this.masks.set(key, c);
+    return c;
+  }
+
+  /** One image layer into one map: its own colours (colour map, untinted) or its alpha filled with the material. */
+  private drawImageLayer(l: SkinImage, map: SkinMap, ctx: CanvasRenderingContext2D, w: number, h: number, data: DataMode): void {
+    const pic = this.pictures.get(l.file);
+    if (!pic || !pic.width || !pic.height) return;
+    const src = map === 'color' && !l.tint ? pic : this.masked(l.file, pic, styleFor(l.material, map, data));
+    const bw = l.box.w * w;
+    const bh = l.box.h * h;
+    ctx.save();
+    ctx.globalAlpha = l.opacity;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.translate(l.box.x * w, l.box.y * h);
+    ctx.rotate(l.rotation);
+    ctx.drawImage(src, -bw / 2, -bh / 2, bw, bh);
+    ctx.restore();
+  }
+
   private maps(): THREE.Texture[] {
     return [this.textures.color, this.textures.metallic, this.textures.roughness];
   }
@@ -251,6 +321,10 @@ export class SkinRaster {
         ctx.drawImage(off, 0, 0);
         ctx.globalAlpha = 1;
         off.width = off.height = 0;
+        continue;
+      }
+      if (l.type === 'image') {
+        this.drawImageLayer(l, map, ctx, w, h, data);
         continue;
       }
       const path = shapePath(l, w, h);

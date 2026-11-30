@@ -2,7 +2,7 @@
 // Exports go into a folder next to the project, named after it, and never over a file the vehicle uses.
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { exportFileNames, nameFromFile, parseSkinDoc, serializeSkinDoc, SKIN_MAPS, type SkinDoc, type SkinMap } from './project';
+import { exportFileNames, imageFiles, IMAGES_DIR, nameFromFile, parseSkinDoc, safeImageName, serializeSkinDoc, SKIN_MAPS, type SkinDoc, type SkinMap } from './project';
 
 /** Write the project file; the project takes the file's name. Returns the document as written. */
 export async function writeProject(file: string, doc: SkinDoc): Promise<SkinDoc> {
@@ -24,6 +24,100 @@ export function exportDir(projectFile: string): string {
 }
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+/** The picture format from its first bytes (what the webview can decode), or undefined. */
+export function imageKind(bytes: Uint8Array): 'png' | 'jpeg' | 'webp' | undefined {
+  if (bytes.length >= 8 && PNG_SIGNATURE.every((b, i) => bytes[i] === b)) return 'png';
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'jpeg';
+  const tag = (o: number) => String.fromCharCode(...bytes.subarray(o, o + 4));
+  if (bytes.length >= 12 && tag(0) === 'RIFF' && tag(8) === 'WEBP') return 'webp';
+  return undefined;
+}
+
+/** Biggest picture file the editor takes in. */
+export const MAX_IMAGE_BYTES = 64 * 1024 * 1024;
+
+const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+/**
+ * The project's image store (host side): picture bytes by file name, for the images placed or opened in the
+ * current project. A picture keeps its file name unless another picture already has it (then `name_2.png`, ...);
+ * the same picture placed twice is stored once.
+ */
+export class ImageStore {
+  private readonly files = new Map<string, Uint8Array>();
+
+  clear(): void {
+    this.files.clear();
+  }
+
+  get(file: string): Uint8Array | undefined {
+    return this.files.get(file);
+  }
+
+  /** Take in a picture picked by the user; returns its file name in the project, or why it can't be used. */
+  add(fileName: string, bytes: Uint8Array): { file: string } | { error: string } {
+    if (bytes.length > MAX_IMAGE_BYTES) return { error: `${fileName} is larger than ${MAX_IMAGE_BYTES / 1024 / 1024} MB` };
+    const kind = imageKind(bytes);
+    if (!kind) return { error: `${fileName} is not a PNG, JPEG or WebP picture` };
+    const safe = safeImageName(fileName) ?? `image.${kind === 'jpeg' ? 'jpg' : kind}`;
+    const dot = safe.lastIndexOf('.');
+    for (let n = 1; ; n++) {
+      const file = n === 1 ? safe : `${safe.slice(0, dot)}_${n}${safe.slice(dot)}`;
+      const had = this.files.get(file);
+      if (had && !sameBytes(had, bytes)) continue;
+      this.files.set(file, bytes);
+      return { file };
+    }
+  }
+
+  /**
+   * Write the pictures a document uses into `<project dir>/<name>/images/`. A picture not in the store but
+   * already in that folder is left as it is. Returns the files written and the ones it has no picture for.
+   */
+  async writeFor(projectFile: string, doc: SkinDoc): Promise<{ written: string[]; missing: string[] }> {
+    const dir = path.join(exportDir(projectFile), IMAGES_DIR);
+    const written: string[] = [];
+    const missing: string[] = [];
+    for (const f of imageFiles(doc)) {
+      const bytes = this.files.get(f);
+      const target = path.join(dir, f);
+      if (bytes) {
+        await fs.mkdir(dir, { recursive: true });
+        await fs.writeFile(target, bytes);
+        written.push(target);
+      } else if (!(await exists(target))) missing.push(f);
+    }
+    return { written, missing };
+  }
+
+  /** Load the pictures an opened document uses from its images folder (replacing the store). */
+  async readFor(projectFile: string, doc: SkinDoc): Promise<{ images: Array<{ file: string; bytes: Uint8Array }>; missing: string[] }> {
+    this.clear();
+    const dir = path.join(exportDir(projectFile), IMAGES_DIR);
+    const images: Array<{ file: string; bytes: Uint8Array }> = [];
+    const missing: string[] = [];
+    for (const f of imageFiles(doc)) {
+      try {
+        const bytes = new Uint8Array(await fs.readFile(path.join(dir, f)));
+        this.files.set(f, bytes);
+        images.push({ file: f, bytes });
+      } catch {
+        missing.push(f);
+      }
+    }
+    return { images, missing };
+  }
+}
+
+async function exists(file: string): Promise<boolean> {
+  try {
+    await fs.access(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** Width and height from a PNG's IHDR, or undefined if the bytes are not a PNG. */
 export function pngSize(bytes: Uint8Array): { width: number; height: number } | undefined {

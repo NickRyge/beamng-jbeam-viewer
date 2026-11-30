@@ -1657,6 +1657,145 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
     expect(h.problems()).toEqual([]);
   }, 60_000);
+
+  it('Skin images (S3): I asks the host for a picture, placed in view with its proportions; own colours or tint; data maps from the fill; resize keeps proportions; open loads pictures', async () => {
+    type H = { kind: string; hx?: number; hy?: number; at: [number, number] };
+    type V = {
+      __beamngViewer: {
+        setMode(m: string): void;
+        skinUvScreen(u: number, v: number): [number, number];
+        skinSample(u: number, v: number): { color: number[]; metallic: number[]; roughness: number[] };
+        skinHandles(): H[];
+      };
+    };
+    type Img = { id: string; type: string; file: string; size: number[]; tint: boolean; rotation: number; box: { x: number; y: number; w: number; h: number }; material: { color: string; metallic: number; roughness: number } };
+    type Skin = { doc: { layers: Img[]; width: number; height: number; background: { color: string; metallic: number; roughness: number } }; selection: string[]; undo: number; note: string };
+    const skin = async () => ((await h.state()) as unknown as { skin: Skin }).skin;
+    const at = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinUvScreen(a!, b!), [u, v]);
+    const sample = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinSample(a!, b!), [u, v]);
+    const handles = () => h.page.evaluate(() => (window as unknown as V).__beamngViewer.skinHandles());
+    const near = (a: number, b: number, eps: number) => Math.abs(a - b) <= eps;
+    const rgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+    // a 40x20 PNG: left half opaque white, right half transparent
+    const png = Uint8Array.from(
+      await h.page.evaluate(async () => {
+        const c = document.createElement('canvas');
+        c.width = 40;
+        c.height = 20;
+        const ctx = c.getContext('2d')!;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, 20, 20);
+        const blob = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/png'));
+        return Array.from(new Uint8Array(await blob!.arrayBuffer()));
+      }),
+    );
+
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    await h.send({ type: 'skin/result', action: 'new', ok: true, doc: null });
+    await h.page.click('#skinFit');
+    await h.nextFrames(1);
+
+    // I (and the Image… button) ask the host for a picture
+    let from = h.fromWebview.length;
+    await h.page.keyboard.press('i');
+    await h.nextFrames(1);
+    expect(h.fromWebview.slice(from).map((m) => m.type)).toContain('skin/image');
+    from = h.fromWebview.length;
+    await h.page.click('#toolImage');
+    await h.nextFrames(1);
+    expect(h.fromWebview.slice(from).map((m) => m.type)).toContain('skin/image');
+    // the host refuses a file: the HUD says why, nothing is added
+    await h.send({ type: 'skin/result', action: 'image', ok: false, message: 'notes.txt is not a PNG, JPEG or WebP picture' });
+    await h.nextFrames(1);
+    expect((await skin()).note).toContain('not a PNG');
+    expect((await skin()).doc.layers).toEqual([]);
+
+    // the picture arrives: an image layer in the middle of the view, a fifth of the height, 2:1 like the picture
+    await h.send({ type: 'skin/result', action: 'image', ok: true, image: { file: 'logo.png', name: 'logo', bytes: png } });
+    await h.nextFrames(3);
+    let s = await skin();
+    const { width: W, height: H } = s.doc;
+    expect(s.doc.layers.length).toBe(1);
+    let im = s.doc.layers[0]!;
+    expect([im.type, im.file, im.size, im.tint, s.selection]).toEqual(['image', 'logo.png', [40, 20], false, [im.id]]);
+    expect(near(im.box.h * H, H / 5, 1) && near(im.box.w * W, (2 * H) / 5, 1)).toBe(true);
+    expect(near(im.box.x, 0.5, 0.02) && near(im.box.y, 0.5, 0.02)).toBe(true);
+    expect(await h.page.locator('#skinImage').evaluate((el) => el.classList.contains('on'))).toBe(true);
+    expect(await h.page.locator('#imgInfo').innerText()).toContain('logo.png · 40×20');
+
+    // the opaque half paints its own white plus the fill's metallic / roughness; the clear half shows the background
+    const left = [im.box.x - im.box.w / 4, im.box.y] as const;
+    const right = [im.box.x + im.box.w / 4, im.box.y] as const;
+    let p = await sample(...left);
+    expect(p.color.slice(0, 3)).toEqual([255, 255, 255]);
+    expect(near(p.metallic[0]!, Math.round(im.material.metallic * 255), 1) && near(p.roughness[0]!, Math.round(im.material.roughness * 255), 1)).toBe(true);
+    p = await sample(...right);
+    expect(p.color.slice(0, 3)).toEqual(rgb(s.doc.background.color));
+
+    // tint: the fill colour through the picture's alpha (one undo step)
+    const undo0 = s.undo;
+    await h.page.locator('#fillColor').evaluate((el: HTMLInputElement) => {
+      el.value = '#000714';
+      el.dispatchEvent(new Event('input'));
+      el.dispatchEvent(new Event('change'));
+    });
+    await h.page.click('#imgTint');
+    await h.nextFrames(1);
+    s = await skin();
+    expect([s.doc.layers[0]!.tint, s.undo]).toEqual([true, undo0 + 2]);
+    expect((await sample(...left)).color.slice(0, 3)).toEqual([0, 7, 20]);
+    expect((await sample(...right)).color.slice(0, 3)).toEqual(rgb(s.doc.background.color));
+
+    // a click on the picture's box selects it; a corner handle keeps its proportions (Shift frees them)
+    await h.page.keyboard.press('Escape');
+    const [lx, ly] = await at(...right);
+    await h.page.mouse.click(lx, ly);
+    await h.nextFrames(1);
+    expect((await skin()).selection).toEqual([im.id]);
+    const hs = await handles();
+    expect(hs.map((x) => x.kind).sort()).toEqual([...Array(8).fill('resize'), 'rotate']);
+    const br = hs.find((x) => x.hx === 1 && x.hy === 1)!;
+    await h.page.mouse.move(...br.at);
+    await h.page.mouse.down();
+    await h.page.mouse.move(br.at[0] + 60, br.at[1] + 5, { steps: 4 });
+    await h.page.mouse.up();
+    await h.nextFrames(1);
+    im = (await skin()).doc.layers[0]!;
+    expect(near((im.box.w * W) / (im.box.h * H), 2, 0.01)).toBe(true);
+    // stretch with the placement panel, then Reset proportions puts 2:1 back (height kept)
+    await h.page.locator('#propW').evaluate((el: HTMLInputElement) => {
+      el.value = '100';
+      el.dispatchEvent(new Event('change'));
+    });
+    expect(near((await skin()).doc.layers[0]!.box.w * W, 100, 0.01)).toBe(true);
+    expect(await h.page.locator('#propRot').isDisabled()).toBe(false);
+    await h.page.click('#imgAspect');
+    im = (await skin()).doc.layers[0]!;
+    expect(near((im.box.w * W) / (im.box.h * H), 2, 1e-6)).toBe(true);
+
+    // save sends the layer; the host stores the picture next to the project
+    from = h.fromWebview.length;
+    await h.page.click('#skinSave');
+    await h.nextFrames(1);
+    const save = h.fromWebview.slice(from).find((m) => m.type === 'skin/save') as { doc: { layers: Img[] } } | undefined;
+    expect(save?.doc.layers[0]).toMatchObject({ type: 'image', file: 'logo.png', tint: true });
+    await h.send({ type: 'skin/result', action: 'save', ok: true, path: 'C:/mods/x/skins/logo_test.skin.json', doc: { ...(save!.doc as object), name: 'logo_test' } as never });
+
+    // open: without its picture the layer draws nothing and says so; with it, it draws again
+    const doc = { ...(await skin()).doc, name: 'logo_test' };
+    await h.send({ type: 'skin/result', action: 'open', ok: true, path: 'C:/mods/x/skins/logo_test.skin.json', doc: doc as never, images: [], missing: ['logo.png'], message: 'pictures not found in images/: logo.png' });
+    await h.nextFrames(2);
+    expect((await sample(...left)).color.slice(0, 3)).toEqual(rgb(doc.background.color));
+    await h.page.click(`.lrow[data-id="${im.id}"]`);
+    expect(await h.page.locator('#imgInfo').innerText()).toContain('picture missing');
+    await h.send({ type: 'skin/result', action: 'open', ok: true, path: 'C:/mods/x/skins/logo_test.skin.json', doc: doc as never, images: [{ file: 'logo.png', bytes: png }] });
+    await h.nextFrames(3);
+    const l2 = [im.box.x - im.box.w / 4, im.box.y] as const;
+    expect((await sample(...l2)).color.slice(0, 3)).toEqual([0, 7, 20]);
+
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
 });
 
 /** Edit focus on part /car of the fixture: node a and beam b-c on the cursor line, wheel node c attached, d mesh-bound. */

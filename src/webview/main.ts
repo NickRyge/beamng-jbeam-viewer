@@ -847,6 +847,10 @@ function skinKey(e: KeyboardEvent): boolean {
     t.nudge((a[0] * n) / skinDoc.width, (a[1] * n) / skinDoc.height);
     return true;
   }
+  if (key === 'i') {
+    skinFileAction('image');
+    return true;
+  }
   if (key === 'g') {
     // not Ctrl+G: VS Code gets every key a webview sees, and Ctrl+G opens "Go to line"
     if (e.shiftKey) t.ungroupSelection();
@@ -880,6 +884,7 @@ function enterSkin(): void {
     skinView.onLocate = locateFromFlat;
     skinTools = new SkinTools(skinView, flatCanvas, flatOverlay, skinHost);
     skinPanel = new SkinPanel($('skinPanel'), skinTools, skinHost);
+    skinPanel.pictureMissing = (file) => !skinRaster.hasPicture(file);
   }
   skinDoc ??= newSkinDoc();
   syncSkinInputs();
@@ -966,6 +971,7 @@ skinIn.open.addEventListener('click', () => skinFileAction('open'));
 skinIn.save.addEventListener('click', () => skinFileAction('save'));
 skinIn.saveAs.addEventListener('click', () => skinFileAction('saveAs'));
 skinIn.exportBtn.addEventListener('click', () => skinFileAction('export'));
+$<HTMLButtonElement>('toolImage').addEventListener('click', () => skinFileAction('image'));
 
 const fmtUv = ([u, v]: [number, number]) => `u ${u.toFixed(3)}, v ${v.toFixed(3)}`;
 
@@ -1044,6 +1050,10 @@ function skinFileAction(action: SkinAction): void {
     case 'saveAs':
       send({ type: 'skin/save', doc: skinDoc, path: skinPath, saveAs: action === 'saveAs' });
       break;
+    case 'image':
+      skinTools?.cancelDrawing();
+      send({ type: 'skin/image' });
+      break;
     case 'export':
       if (!skinPath) {
         // exports live next to the project file, so a new project is saved first
@@ -1075,6 +1085,50 @@ async function exportSkin(): Promise<void> {
   renderHud();
 }
 
+/** postMessage may hand typed arrays over as plain objects depending on the VS Code version. */
+function asBytes(x: unknown): Uint8Array {
+  if (x instanceof Uint8Array) return x;
+  if (x instanceof ArrayBuffer) return new Uint8Array(x);
+  return Uint8Array.from(Object.values(x as Record<string, number>));
+}
+
+/** Decode a picture for an image layer (PNG, JPEG, WebP). */
+function decodePicture(bytes: unknown): Promise<ImageBitmap> {
+  return createImageBitmap(new Blob([asBytes(bytes) as BlobPart]));
+}
+
+/** Pictures of an opened project's image layers into the rasterizer, then redraw. */
+async function loadSkinPictures(images: Array<{ file: string; bytes: Uint8Array }>): Promise<void> {
+  const bad: string[] = [];
+  await Promise.all(
+    images.map(async (im) => {
+      try {
+        skinRaster.setPicture(im.file, await decodePicture(im.bytes));
+      } catch {
+        bad.push(im.file);
+      }
+    }),
+  );
+  if (bad.length) skinNote += ` · ⚠ could not decode ${bad.join(', ')}`;
+  skinRenderPending = true;
+  skinPanel?.render();
+  renderHud();
+}
+
+/** The picked picture: decode it and place it as a new image layer. */
+async function placeSkinImage(im: { file: string; name: string; bytes: Uint8Array }): Promise<void> {
+  try {
+    const pic = await decodePicture(im.bytes);
+    skinRaster.setPicture(im.file, pic);
+    skinTools?.placeImage(im.file, [pic.width, pic.height], im.name);
+    skinNote = `Placed ${im.file} (${pic.width}×${pic.height}); it is copied into the project's images/ folder when you save`;
+    send({ type: 'log', level: 'info', message: `skin image placed: ${im.file} ${pic.width}×${pic.height}` });
+  } catch (e) {
+    skinNote = `⚠ Could not decode ${im.file}: ${e instanceof Error ? e.message : String(e)}`;
+  }
+  renderHud();
+}
+
 function onSkinResult(r: Extract<HostToWebview, { type: 'skin/result' }>): void {
   if (r.action === 'export') skinBusy = false;
   if (!r.ok) {
@@ -1088,6 +1142,8 @@ function onSkinResult(r: Extract<HostToWebview, { type: 'skin/result' }>): void 
     case 'open':
       skinDoc = r.doc ?? newSkinDoc();
       skinPath = r.path;
+      skinRaster.clearPictures();
+      if (r.images?.length) void loadSkinPictures(r.images);
       skinNote = r.action === 'open' ? `Opened ${baseName(r.path ?? '')}${r.message ? ` (${r.message})` : ''}` : 'New blank skin';
       resetSkinHistory();
       skinChanged();
@@ -1099,11 +1155,14 @@ function onSkinResult(r: Extract<HostToWebview, { type: 'skin/result' }>): void 
       skinPath = r.path;
       if (skinDoc && r.doc) skinDoc.name = r.doc.name;
       skinDirty = false;
-      skinNote = `Saved ${baseName(r.path ?? '')}`;
+      skinNote = `Saved ${baseName(r.path ?? '')}${r.missing?.length ? ` · ⚠ no picture for ${r.missing.join(', ')}` : ''}`;
       if (exportAfterSave) {
         exportAfterSave = false;
         void exportSkin();
       }
+      break;
+    case 'image':
+      if (r.image) void placeSkinImage(r.image);
       break;
     case 'export':
       skinNote = `Exported ${r.files?.length ?? 0} PNGs to ${dirName(r.files?.[0] ?? '')}: ${(r.files ?? []).map(baseName).join(', ')}`;
@@ -1148,7 +1207,7 @@ async function skinProbe(ms: number): Promise<void> {
   };
   const box = (d: SkinDoc) => {
     const l = d.layers.find((x) => x.id === id);
-    return l?.type === 'shape' ? l.box : undefined;
+    return l && l.type !== 'group' ? l.box : undefined;
   };
   const out = [
     await phase('idle'),
@@ -1206,6 +1265,7 @@ function skinHud(): string[] {
     }
   }
   lines.push('Flat view: wheel = zoom, right/middle drag (or Alt+drag) = pan. Ctrl+click the car or the flat skin: the same spot blinks in both.');
+  if (skinTools) lines.push('Images: I (or Image…) places a PNG/JPEG/WebP; corner handles keep its proportions (Shift frees them); "Tint" paints the fill colour through it.');
   if (skinTools) lines.push('Groups: G groups the selection, Shift+G ungroups. A click selects the whole group; double-click selects inside it. Drag rows in the layers list to reorder or nest.');
   if (locateNote) lines.push(locateNote);
   if (liveNote) lines.push(liveNote);

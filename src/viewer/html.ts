@@ -114,6 +114,8 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   #skinProps input[type=number] { width: 60px; }
   #skinPlace { display: none; }
   #skinPlace.on { display: block; }
+  #skinImage { display: none; }
+  #skinImage.on { display: block; }
   #skinPlace .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 8px; margin: 2px 0; }
   #skinPlace label { display: flex; justify-content: space-between; gap: 4px; align-items: center; }
   #skinPlace input[type=number] { width: 70px; }
@@ -202,6 +204,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <button id="toolEllipse" type="button" data-tool="ellipse" title="Ellipse (E): drag corner to corner">Ellipse</button>
   <button id="toolPolygon" type="button" data-tool="polygon" title="Polygon (P): click points; click the first point, double-click or Enter to close; Backspace removes the last point">Polygon</button>
   <button id="toolLine" type="button" data-tool="line" title="Line (L): drag from start to end">Line</button>
+  <button id="toolImage" type="button" title="Place an image (I): pick a PNG, JPEG or WebP; it is copied into the project when you save">Image…</button>
   <button id="skinUndo" type="button" title="Undo (Ctrl+Z)">↶ Undo</button>
   <button id="skinRedo" type="button" title="Redo (Ctrl+Y / Ctrl+Shift+Z)">↷ Redo</button>
 </div>
@@ -225,6 +228,11 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
       <label title="Degrees, clockwise (rectangles and ellipses; use the rotate handle for the rest)">Rot <input type="number" id="propRot" step="1"></label>
     </div>
     <label>Opacity <input type="range" id="propOpacity" min="0" max="100" value="100"> <span id="propOpacityVal">100%</span></label>
+  </div>
+  <div id="skinImage">
+    <b>Image</b> <span id="imgInfo" class="muted"></span>
+    <label title="Off: the picture's own colours. On: the fill colour through the picture's alpha (e.g. a white logo painted navy). Metal and Rough always come from the fill."><input type="checkbox" id="imgTint"> Tint with the fill colour</label>
+    <button id="imgAspect" type="button" title="Back to the picture's own proportions (keeps the height)">Reset proportions</button>
   </div>
   <div id="skinProps">
     <b id="fillLabel">Fill for new shapes</b>

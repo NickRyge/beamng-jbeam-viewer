@@ -13,7 +13,9 @@ import {
   ungroupLayers,
   walkLayers,
   type SkinDoc,
+  type SkinImage,
   type SkinLayer,
+  type SkinLeaf,
   type SkinMaterial,
   type SkinShape,
   type UV,
@@ -30,10 +32,11 @@ import {
   scaleLayer,
   segmentNear,
   setPoint,
+  type BoxLayer,
   type Px,
   type PxBox,
 } from '../skin/transform';
-import { shapePath } from './skinEdit';
+import { boxPath, shapePath } from './skinEdit';
 import type { SkinView } from './skinView';
 
 export type SkinTool = 'select' | 'rect' | 'ellipse' | 'polygon' | 'line';
@@ -75,7 +78,7 @@ export type Handle =
   | { kind: 'rotate'; at: Px; from: Px };
 
 /** What the handles act on. */
-type Target = { kind: 'box'; shape: SkinShape } | { kind: 'points'; shape: SkinShape } | { kind: 'bounds'; layers: SkinLayer[]; box: PxBox };
+type Target = { kind: 'box'; shape: BoxLayer } | { kind: 'points'; shape: SkinShape } | { kind: 'bounds'; layers: SkinLayer[]; box: PxBox };
 
 /** Resize cursor for a handle direction on screen. */
 function resizeCursor([dx, dy]: Px): string {
@@ -102,7 +105,12 @@ export function moveLayer(l: SkinLayer, du: number, dv: number): void {
     l.box.x += du;
     l.box.y += dv;
   }
-  if (l.points) l.points = l.points.map(([u, v]) => [u + du, v + dv]);
+  if (l.type === 'shape' && l.points) l.points = l.points.map(([u, v]) => [u + du, v + dv]);
+}
+
+/** A layer's outline in pixels of a w×h image: the shape, or an image's box. */
+export function leafPath(l: SkinLeaf, w: number, h: number): Path2D {
+  return l.type === 'image' ? boxPath(l, w, h) : shapePath(l, w, h);
 }
 
 export class SkinTools {
@@ -165,8 +173,8 @@ export class SkinTools {
     return this.view.toUV(e.clientX, e.clientY);
   }
 
-  /** The topmost visible, unlocked shape under a UV point. */
-  pick(uv: UV): SkinShape | undefined {
+  /** The topmost visible, unlocked shape or image (by its box) under a UV point. */
+  pick(uv: UV): SkinLeaf | undefined {
     const doc = this.host.doc();
     if (!doc) return undefined;
     const W = doc.width;
@@ -174,15 +182,15 @@ export class SkinTools {
     const { k } = this.view.screenMap();
     const tol = (NEAR * H) / k; // screen pixels -> image pixels
     const ctx = probeCtx();
-    const shapes = [...walkLayers(doc.layers)].map((w) => w.layer).filter((l): l is SkinShape => l.type === 'shape');
+    const shapes = [...walkLayers(doc.layers)].map((w) => w.layer).filter((l): l is SkinLeaf => l.type !== 'group');
     for (let i = shapes.length - 1; i >= 0; i--) {
       const s = shapes[i]!;
       const f = effectiveFlags(doc, s.id);
       if (!f.visible || f.locked) continue;
-      const path = shapePath(s, W, H);
+      const path = leafPath(s, W, H);
       const x = uv[0] * W;
       const y = uv[1] * H;
-      if (s.kind === 'line') {
+      if (s.type === 'shape' && s.kind === 'line') {
         ctx.lineWidth = Math.max((s.width ?? 0.005) * H, tol);
         if (ctx.isPointInStroke(path, x, y)) return s;
       } else if (ctx.isPointInPath(path, x, y)) return s;
@@ -351,6 +359,7 @@ export class SkinTools {
   private target(doc: SkinDoc): Target | undefined {
     const ls = this.editable(doc);
     const one = ls.length === 1 ? ls[0] : undefined;
+    if (one?.type === 'image') return { kind: 'box', shape: one };
     if (one?.type === 'shape') return one.box ? { kind: 'box', shape: one } : { kind: 'points', shape: one };
     const box = layersBox(ls, doc.width, doc.height);
     return box ? { kind: 'bounds', layers: ls, box } : undefined;
@@ -467,7 +476,8 @@ export class SkinTools {
         const f = findLayer(doc, id);
         if (!f) continue;
         const l = JSON.parse(json) as SkinLayer;
-        if (h.kind === 'resize' && l.type === 'shape') resizeBox(l, h.hx, h.hy, p, shift, W, H);
+        // images keep their proportions on a corner unless Shift; shapes the other way round
+        if (h.kind === 'resize' && l.type !== 'group') resizeBox(l, h.hx, h.hy, p, l.type === 'image' ? !shift : shift, W, H);
         else if (h.kind === 'point' && l.type === 'shape') setPoint(l, h.index, p, W, H);
         else if (h.kind === 'rotate') {
           let a = Math.atan2(p[1] - d.pivot[1], p[0] - d.pivot[0]) - d.a0;
@@ -551,6 +561,48 @@ export class SkinTools {
       });
     });
     this.selection = [id];
+    this.setTool('select');
+  }
+
+  /**
+   * Add an image layer (its picture already loaded) in the middle of what the flat view shows: a fifth of the
+   * image height tall, in its own proportions, on top (inside the selected group if the selection is one group).
+   * It becomes the selection. Metallic/roughness (and the tint colour) come from the fill for new shapes.
+   */
+  placeImage(file: string, size: [number, number], name: string): void {
+    const doc = this.host.doc();
+    if (!doc) return;
+    const r = this.canvas.getBoundingClientRect();
+    const [cu, cv] = r.width > 0 ? this.view.toUV(r.left + r.width / 2, r.top + r.height / 2) : [0.5, 0.5];
+    const clamp = (x: number) => Math.min(1, Math.max(0, x));
+    let hPx = doc.height / 5;
+    let wPx = (hPx * size[0]) / size[1];
+    if (wPx > doc.width / 2) {
+      hPx *= doc.width / 2 / wPx;
+      wPx = doc.width / 2;
+    }
+    let id = '';
+    this.host.edit((d) => {
+      id = newLayerId(d);
+      const layer: SkinImage = {
+        id,
+        name,
+        visible: true,
+        locked: false,
+        opacity: 1,
+        type: 'image',
+        file,
+        size,
+        box: { x: clamp(cu), y: clamp(cv), w: wPx / d.width, h: hPx / d.height },
+        rotation: 0,
+        tint: false,
+        material: { ...this.host.newMaterial() },
+      };
+      const only = this.selection.length === 1 ? findLayer(d, this.selection[0]!) : undefined;
+      if (only?.layer.type === 'group' && !effectiveFlags(d, only.layer.id).locked) only.layer.children.push(layer);
+      else d.layers.push(layer);
+    });
+    this.select([id]);
     this.setTool('select');
   }
 
@@ -686,7 +738,7 @@ export class SkinTools {
     for (const id of this.selection) {
       const f = findLayer(doc, id);
       if (!f) continue;
-      for (const { layer } of walkLayers([f.layer])) if (layer.type === 'shape') outline(shapePath(layer, W, H));
+      for (const { layer } of walkLayers([f.layer])) if (layer.type !== 'group') outline(leafPath(layer, W, H));
     }
     this.drawHandles(ctx, dpr);
     if (this.poly) {

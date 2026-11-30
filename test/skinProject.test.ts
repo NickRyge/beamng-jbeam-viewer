@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { exportDir, pngSize, readProject, writeExport, writeProject } from '../src/skin/files';
+import { exportDir, ImageStore, imageKind, pngSize, readProject, writeExport, writeProject } from '../src/skin/files';
 import {
   ancestors,
   blankSkin,
@@ -10,10 +10,12 @@ import {
   exportFileNames,
   groupLayers,
   idMaker,
+  imageFiles,
   moveLayers,
   nameFromFile,
   outermost,
   parseSkinDoc,
+  safeImageName,
   safeName,
   serializeSkinDoc,
   ungroupLayers,
@@ -86,7 +88,7 @@ describe('skin layers', () => {
     expect(bad({ ...rect, kind: 'star' })).toMatchObject({ error: 'layers[0].kind: expected rect, ellipse, polygon or line' });
     expect(bad({ ...rect, box: { x: 0, y: 0, w: -1, h: 1 } })).toMatchObject({ error: expect.stringContaining('layers[0].box') });
     expect(bad({ ...rect, kind: 'polygon', box: undefined, points: [[0, 0], [1, 1]] })).toMatchObject({ error: 'layers[0].points: expected at least 3 [u, v] points' });
-    expect(bad({ ...rect, type: 'thing' })).toMatchObject({ error: 'layers[0].type: expected "shape" or "group"' });
+    expect(bad({ ...rect, type: 'thing' })).toMatchObject({ error: 'layers[0].type: expected "shape", "image" or "group"' });
     expect(parseSkinDoc(JSON.stringify({ ...doc, layers: [rect, { ...rect }] }))).toMatchObject({ error: 'layers[1].id: "l1" is used twice' });
     // older files without layers open with none
     const { layers: _l, ...noLayers } = doc;
@@ -169,6 +171,56 @@ describe('skin layer tree edits (S2c)', () => {
     expect(moveLayers(doc, ['a'], 'd', 'into')).toBe(false);
     expect(moveLayers(doc, ['a', 'd'], 'd', 'below')).toBe(false);
     expect(JSON.stringify(doc.layers)).toBe(before);
+  });
+});
+
+describe('skin image layers (S3)', () => {
+  const mat = { color: '#000714', metallic: 0.08, roughness: 0.48 };
+  const img = (id: string, file: string) => ({ id, name: id, visible: true, locked: false, opacity: 1, type: 'image' as const, file, size: [400, 100] as [number, number], box: { x: 0.5, y: 0.5, w: 0.2, h: 0.1 }, rotation: 0.2, tint: true, material: mat });
+  const doc: SkinDoc = { ...blankSkin('etk800'), layers: [img('l1', 'politi.png'), { id: 'g', name: 'g', visible: true, locked: false, opacity: 1, type: 'group', open: true, children: [img('l2', 'politi.png'), img('l3', 'crest.jpg')] }] };
+
+  it('round-trips image layers and lists their files once; reports bad ones', () => {
+    expect(parseSkinDoc(serializeSkinDoc(doc))).toEqual({ doc });
+    expect(imageFiles(doc)).toEqual(['politi.png', 'crest.jpg']);
+    const bad = (layer: unknown) => parseSkinDoc(JSON.stringify({ ...doc, layers: [layer] }));
+    expect(bad({ ...img('x', 'a.png'), file: '../a.png' })).toMatchObject({ error: 'layers[0].file: expected a file name like logo.png' });
+    expect(bad({ ...img('x', 'a.gif') })).toMatchObject({ error: expect.stringContaining('.file') });
+    expect(bad({ ...img('x', 'a.png'), size: [0, 5] })).toMatchObject({ error: expect.stringContaining('.size') });
+    expect(bad({ ...img('x', 'a.png'), box: undefined })).toMatchObject({ error: expect.stringContaining('.box') });
+  });
+
+  it('makes safe image names and tells formats by their bytes', () => {
+    expect(safeImageName(String.raw`C:\logos\POLITI logo (1).PNG`)).toBe('POLITI_logo_1.png');
+    expect(safeImageName('/home/x/crest.JPG')).toBe('crest.jpg');
+    expect(safeImageName('x.gif')).toBeUndefined();
+    expect(imageKind(fakePng(4, 4))).toBe('png');
+    expect(imageKind(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]))).toBe('jpeg');
+    expect(imageKind(new TextEncoder().encode('RIFF____WEBPVP8 '))).toBe('webp');
+    expect(imageKind(new TextEncoder().encode('GIF89a'))).toBeUndefined();
+  });
+
+  it('stores pictures under unique names, writes them next to the project and reads them back', async () => {
+    const store = new ImageStore();
+    const a = fakePng(4, 4);
+    const b = fakePng(8, 8);
+    expect(store.add('politi.png', a)).toEqual({ file: 'politi.png' });
+    expect(store.add('politi.png', a)).toEqual({ file: 'politi.png' }); // the same picture again
+    expect(store.add('politi.png', b)).toEqual({ file: 'politi_2.png' }); // another picture, same name
+    expect(store.add('notes.png', new TextEncoder().encode('hello'))).toEqual({ error: 'notes.png is not a PNG, JPEG or WebP picture' });
+    const file = path.join(tmp, 'imgs', 'police.skin.json');
+    const d: SkinDoc = { ...blankSkin('etk800'), layers: [img('l1', 'politi.png'), img('l2', 'politi_2.png'), img('l3', 'gone.png')] };
+    await writeProject(file, d);
+    const w = await store.writeFor(file, d);
+    expect(w.written.map((f) => path.relative(tmp, f))).toEqual([path.join('imgs', 'police', 'images', 'politi.png'), path.join('imgs', 'police', 'images', 'politi_2.png')]);
+    expect(w.missing).toEqual(['gone.png']);
+    // a fresh store (another session) reads them from the images folder
+    const fresh = new ImageStore();
+    const r = await fresh.readFor(file, d);
+    expect(r.images.map((i) => [i.file, i.bytes.length])).toEqual([['politi.png', a.length], ['politi_2.png', b.length]]);
+    expect(r.missing).toEqual(['gone.png']);
+    expect(fresh.get('politi_2.png')).toEqual(b);
+    // saving again without the pictures in memory keeps the files already there
+    expect((await new ImageStore().writeFor(file, d)).missing).toEqual(['gone.png']);
   });
 });
 

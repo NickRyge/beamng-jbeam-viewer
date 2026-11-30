@@ -27,8 +27,8 @@ import { affectsView, Debouncer, planReload, type ChangeType, type FileChange } 
 import type { DiagnosticMsg, MaterialMsg } from './protocol/messages';
 import { openPanels, ViewerPanel, type SkinRequest } from './viewer/ViewerPanel';
 import type { HostToWebview, SkinAction } from './protocol/messages';
-import { readProject, writeExport, writeProject } from './skin/files';
-import { PROJECT_EXT, type DataMode } from './skin/project';
+import { ImageStore, readProject, writeExport, writeProject } from './skin/files';
+import { IMAGE_EXTS, PROJECT_EXT, type DataMode } from './skin/project';
 import type { LoadedVehicle } from './jbeam/loadVehicle';
 import { beamDetails, computeFocus, cursorForPart, partSrc, triangleDetails, type Cursor } from './scene/focus';
 
@@ -182,6 +182,8 @@ interface ViewSession {
   queue: Promise<void>;
   /** Texture files the vehicle's materials use (lower-case VPaths without extension); skin exports never overwrite them. */
   textures?: Set<string>;
+  /** Pictures of the skin project's image layers (written next to the project on save). */
+  skinImages: ImageStore;
 }
 const sessions = new Set<ViewSession>();
 
@@ -301,7 +303,7 @@ async function openViewer(context: vscode.ExtensionContext, model: string, confi
     return;
   }
   log.appendLine(`Open ${v.model} ${config ?? '(slot defaults)'}`);
-  const session: ViewSession = { model: v.model, config, queue: Promise.resolve(), edit: { on: false, pinned: false } } as ViewSession;
+  const session: ViewSession = { model: v.model, config, queue: Promise.resolve(), edit: { on: false, pinned: false }, skinImages: new ImageStore() } as ViewSession;
   session.panel = new ViewerPanel(context.extensionUri, log, v.model, {
     onReveal: (src, preserveFocus) => {
       void getMount().then((mm) => revealSrc(mm.vfs, src, preserveFocus).catch((e) => log.appendLine(`ERROR reveal: ${String(e)}`)));
@@ -477,9 +479,14 @@ const skinDialogs = {
       .showOpenDialog({ defaultUri, canSelectMany: false, filters: { 'Skin project': ['json'] }, openLabel: 'Open skin project', title: 'Open skin project' })
       .then((r) => r?.[0]),
   discard: () => vscode.window.showWarningMessage('The skin has unsaved changes. Discard them?', { modal: true }, 'Discard').then((r) => r === 'Discard'),
+  image: (defaultUri: vscode.Uri) =>
+    vscode.window
+      .showOpenDialog({ defaultUri, canSelectMany: false, filters: { Pictures: [...IMAGE_EXTS] }, openLabel: 'Place image', title: 'Place an image on the skin' })
+      .then((r) => r?.[0]),
 };
 
 function skinActionOf(m: SkinRequest): SkinAction {
+  if (m.type === 'skin/image') return 'image';
   return m.type === 'skin/save' ? (m.saveAs ? 'saveAs' : 'save') : m.type === 'skin/open' ? 'open' : m.type === 'skin/new' ? 'new' : 'export';
 }
 
@@ -517,14 +524,28 @@ async function handleSkin(s: ViewSession, m: SkinRequest): Promise<void> {
     case 'skin/new':
     case 'skin/open': {
       if (m.dirty && !(await skinDialogs.discard())) return reply({ action, ok: false, cancelled: true });
-      if (m.type === 'skin/new') return reply({ action, ok: true, doc: null });
+      if (m.type === 'skin/new') {
+        s.skinImages.clear();
+        return reply({ action, ok: true, doc: null });
+      }
       const uri = await skinDialogs.open(vscode.Uri.file(skinsDir(s)));
       if (!uri) return reply({ action, ok: false, cancelled: true });
       const r = await readProject(uri.fsPath);
       if ('error' in r) return reply({ action, ok: false, message: `${path.basename(uri.fsPath)}: ${r.error}` });
       const other = r.doc.vehicle.toLowerCase() !== s.model.toLowerCase();
-      log.appendLine(`Opened skin project ${uri.fsPath}${other ? ` (made for ${r.doc.vehicle})` : ''}`);
-      return reply({ action, ok: true, path: uri.fsPath, doc: r.doc, message: other ? `made for ${r.doc.vehicle}, shown on ${s.model}` : undefined });
+      const { images, missing } = await s.skinImages.readFor(uri.fsPath, r.doc);
+      const notes = [other ? `made for ${r.doc.vehicle}, shown on ${s.model}` : '', missing.length ? `pictures not found in images/: ${missing.join(', ')}` : ''].filter(Boolean);
+      log.appendLine(`Opened skin project ${uri.fsPath}${notes.length ? ` (${notes.join('; ')})` : ''}`);
+      return reply({ action, ok: true, path: uri.fsPath, doc: r.doc, images, missing, message: notes.join('; ') || undefined });
+    }
+    case 'skin/image': {
+      const uri = await skinDialogs.image(vscode.Uri.file(modRootFor(s.model) ?? os.homedir()));
+      if (!uri) return reply({ action, ok: false, cancelled: true });
+      const bytes = new Uint8Array(await fs.promises.readFile(uri.fsPath));
+      const r = s.skinImages.add(path.basename(uri.fsPath), bytes);
+      if ('error' in r) return reply({ action, ok: false, message: r.error });
+      log.appendLine(`Skin image ${uri.fsPath} -> images/${r.file} (${bytes.length} bytes; copied into the project on save)`);
+      return reply({ action, ok: true, image: { file: r.file, name: path.basename(uri.fsPath).replace(/\.[^.]+$/, ''), bytes } });
     }
     case 'skin/save': {
       let file = m.saveAs ? undefined : m.path;
@@ -534,8 +555,9 @@ async function handleSkin(s: ViewSession, m: SkinRequest): Promise<void> {
         file = uri.fsPath;
       }
       const doc = await writeProject(file, m.doc);
-      log.appendLine(`Saved skin project ${file}`);
-      return reply({ action, ok: true, path: file, doc });
+      const { written, missing } = await s.skinImages.writeFor(file, doc);
+      log.appendLine(`Saved skin project ${file}${written.length ? ` + ${written.length} picture(s)` : ''}${missing.length ? ` (no picture for ${missing.join(', ')})` : ''}`);
+      return reply({ action, ok: true, path: file, doc, missing, message: missing.length ? `no picture for ${missing.join(', ')}` : undefined });
     }
     case 'skin/export': {
       const t0 = Date.now();
@@ -656,7 +678,7 @@ export interface TestApi {
   openViewer(model: string, config?: string): Promise<void>;
   closeViewers(): void;
   /** Answer the skin editor's dialogs from now on (undefined = cancel); `discard`: answer to "discard unsaved changes?". */
-  answerSkinDialogs(a: { save?: string; open?: string; discard?: boolean }): void;
+  answerSkinDialogs(a: { save?: string; open?: string; discard?: boolean; image?: string }): void;
   /** What a skin bar button does, in every open viewer (enters Skin mode first). */
   skinCommand(action: SkinAction, opts?: { width?: number; data?: DataMode }): void;
   /** Performance probe in every open viewer: drag a shape for `ms` and log the frame timings. */
@@ -777,6 +799,7 @@ export function activate(context: vscode.ExtensionContext): { testApi: TestApi }
         skinDialogs.save = async () => (a.save ? vscode.Uri.file(a.save) : undefined);
         skinDialogs.open = async () => (a.open ? vscode.Uri.file(a.open) : undefined);
         skinDialogs.discard = async () => !!a.discard;
+        skinDialogs.image = async () => (a.image ? vscode.Uri.file(a.image) : undefined);
       },
       skinCommand: (action, opts) => {
         for (const s of sessions) s.panel.post({ type: 'skin/command', action, ...opts });

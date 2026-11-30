@@ -3,10 +3,41 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as zlib from 'node:zlib';
 import * as vscode from 'vscode';
 import type { TestApi } from '../../src/extension';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** A valid w×h PNG, opaque white (for placing a real picture through the host). */
+function solidPng(w: number, h: number): Buffer {
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = (b: Buffer) => {
+    let c = 0xffffffff;
+    for (const x of b) c = crcTable[(c ^ x) & 0xff]! ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type: string, data: Buffer) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const td = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+    const c = Buffer.alloc(4);
+    c.writeUInt32BE(crc(td));
+    return Buffer.concat([len, td, c]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  const raw = Buffer.alloc((w * 4 + 1) * h, 0xff);
+  for (let y = 0; y < h; y++) raw[y * (w * 4 + 1)] = 0; // filter: none
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
 
 async function waitFor(pred: () => boolean, timeout: number, what: string): Promise<void> {
   const t0 = Date.now();
@@ -126,7 +157,12 @@ export async function run(): Promise<void> {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beamng-skin-'));
       try {
         const project = path.join(dir, 'vs_test.skin.json');
-        api.answerSkinDialogs({ save: project, open: project });
+        // S3: place a picture through the real dialog path; saving copies it into vs_test/images/
+        const logo = path.join(dir, 'POLITI logo.png');
+        fs.writeFileSync(logo, solidPng(64, 32));
+        api.answerSkinDialogs({ save: project, open: project, image: logo });
+        api.skinCommand('image');
+        await waitFor(() => api.logLines.some((l) => l.includes('skin image placed: POLITI_logo.png 64×32')), 20_000, 'skin image placed');
         api.skinCommand('export', { width: 1024, data: 'red' });
         await waitFor(() => api.logLines.some((l) => l.startsWith('Exported skin 1024×')), 60_000, 'skin export');
         const saved = JSON.parse(fs.readFileSync(project, 'utf8')) as { name: string; vehicle: string; width: number; height: number };
@@ -137,8 +173,13 @@ export async function run(): Promise<void> {
           const h = b.readUInt32BE(20);
           if (b.readUInt32BE(0) !== 0x89504e47 || w !== 1024 || h !== saved.height) throw new Error(`${f}: not a ${1024}×${saved.height} PNG (${w}×${h})`);
         }
+        const layers = (JSON.parse(fs.readFileSync(project, 'utf8')) as { layers: Array<{ type: string; file?: string }> }).layers;
+        if (!layers.some((l) => l.type === 'image' && l.file === 'POLITI_logo.png')) throw new Error(`no image layer saved: ${JSON.stringify(layers)}`);
+        if (!fs.readFileSync(path.join(dir, 'vs_test', 'images', 'POLITI_logo.png')).equals(fs.readFileSync(logo))) throw new Error('the picture was not copied into vs_test/images/');
         api.skinCommand('open');
         await waitFor(() => api.logLines.some((l) => l.startsWith('Opened skin project')), 10_000, 'skin project opened');
+        const opened = api.logLines.find((l) => l.startsWith('Opened skin project'))!;
+        if (opened.includes('not found')) throw new Error(`pictures missing on open: ${opened}`);
         // performance probe in the real window: drag a shape for 3 s
         api.skinProbe(2000);
         await waitFor(() => api.logLines.some((l) => l.includes('skin probe (')), 40_000, 'skin probe');

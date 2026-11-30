@@ -43,6 +43,24 @@ export interface SkinShape extends LayerBase {
   material: SkinMaterial;
 }
 
+/**
+ * A picture (e.g. a logo PNG) placed in a box like a rectangle. Its alpha is where it paints; the colour map
+ * takes the picture's own colours, or the material colour through its alpha (`tint`); metallic and roughness
+ * always come from the material. The file is copied into the project (`<project dir>/<name>/images/<file>`).
+ */
+export interface SkinImage extends LayerBase {
+  type: 'image';
+  /** file name in the project's images folder */
+  file: string;
+  /** the picture's own size in pixels (for its proportions) */
+  size: [number, number];
+  box: { x: number; y: number; w: number; h: number };
+  /** radians, clockwise on screen */
+  rotation: number;
+  tint: boolean;
+  material: SkinMaterial;
+}
+
 export interface SkinGroup extends LayerBase {
   type: 'group';
   /** drawn in order: the last child is on top */
@@ -51,7 +69,27 @@ export interface SkinGroup extends LayerBase {
   open: boolean;
 }
 
-export type SkinLayer = SkinShape | SkinGroup;
+export type SkinLayer = SkinShape | SkinImage | SkinGroup;
+/** Anything that paints by itself (not a group). */
+export type SkinLeaf = SkinShape | SkinImage;
+
+/** Image file types the editor places (decoded by the webview). */
+export const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'webp'] as const;
+/** The project's image folder relative to its export folder. */
+export const IMAGES_DIR = 'images';
+
+/** A safe file name for an image in the project folder (no folders, a known extension), never empty. */
+export function safeImageName(name: string): string | undefined {
+  const base = name.replace(/^.*[\\/]/, '');
+  const m = /^(.*)\.([A-Za-z0-9]+)$/.exec(base);
+  if (!m || !(IMAGE_EXTS as readonly string[]).includes(m[2]!.toLowerCase())) return undefined;
+  return `${safeName(m[1]!)}.${m[2]!.toLowerCase()}`;
+}
+
+/** The image files a document uses (each once). */
+export function imageFiles(doc: SkinDoc): string[] {
+  return [...new Set([...walkLayers(doc.layers)].flatMap((w) => (w.layer.type === 'image' ? [w.layer.file] : [])))];
+}
 
 export interface SkinDoc {
   version: 1;
@@ -312,7 +350,26 @@ function layer(v: unknown, where: string, ids: Set<string>): SkinLayer | string 
     }
     return { ...base, type: 'group', children, open: o.open !== false };
   }
-  if (o.type !== 'shape') return `${where}.type: expected "shape" or "group"`;
+  if (o.type === 'image') {
+    if (typeof o.file !== 'string' || safeImageName(o.file) !== o.file) return `${where}.file: expected a file name like logo.png`;
+    const sz = o.size;
+    if (!Array.isArray(sz) || sz.length !== 2 || !size(sz[0]) || !size(sz[1])) return `${where}.size: expected [width, height] in pixels`;
+    const b = o.box as Record<string, unknown> | undefined;
+    if (!b || !num(b.x) || !num(b.y) || !num(b.w) || !num(b.h) || b.w < 0 || b.h < 0) return `${where}.box: expected {x, y, w, h} (w, h >= 0)`;
+    const mat = material(o.material, `${where}.material`);
+    if (typeof mat === 'string') return mat;
+    return {
+      ...base,
+      type: 'image',
+      file: o.file,
+      size: [sz[0], sz[1]],
+      box: { x: b.x, y: b.y, w: b.w, h: b.h },
+      rotation: num(o.rotation) ? o.rotation : 0,
+      tint: o.tint === true,
+      material: mat,
+    };
+  }
+  if (o.type !== 'shape') return `${where}.type: expected "shape", "image" or "group"`;
   const kind = o.kind;
   if (kind !== 'rect' && kind !== 'ellipse' && kind !== 'polygon' && kind !== 'line') return `${where}.kind: expected rect, ellipse, polygon or line`;
   const mat = material(o.material, `${where}.material`);

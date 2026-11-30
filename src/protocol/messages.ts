@@ -4,7 +4,7 @@
  */
 import type { DataMode, SkinDoc, SkinMap } from '../skin/project';
 
-export const PROTOCOL_VERSION = 6;
+export const PROTOCOL_VERSION = 7;
 
 export interface SrcRef {
   vpath: string;
@@ -253,7 +253,7 @@ export interface TriangleDetailsMsg {
 }
 
 /** Skin editor file actions (docs/texture-editor-spec.md section 4). */
-export type SkinAction = 'new' | 'open' | 'save' | 'saveAs' | 'export';
+export type SkinAction = 'new' | 'open' | 'save' | 'saveAs' | 'export' | 'image';
 
 export type HostToWebview =
   | { type: 'vehicle/show'; version: number; vehicle: VehicleSummary }
@@ -289,6 +289,8 @@ export type HostToWebview =
   /**
    * Answer to a skin file action. ok false + cancelled: the user closed a dialog. open/new: `doc` is the
    * document to edit (new: null = a blank skin). save/export: `path` is the project file; export: `files` written.
+   * open: `images` are the pictures of its image layers (`missing`: not found). image: the picked picture, stored
+   * in the project as `image.file`. save: `missing` = image files it had no picture for.
    */
   | {
       type: 'skin/result';
@@ -299,6 +301,9 @@ export type HostToWebview =
       path?: string;
       doc?: SkinDoc | null;
       files?: string[];
+      images?: Array<{ file: string; bytes: Uint8Array }>;
+      missing?: string[];
+      image?: { file: string; name: string; bytes: Uint8Array };
     };
 
 export type WebviewToHost =
@@ -325,5 +330,7 @@ export type WebviewToHost =
   /** Open / start a project; `dirty`: ask before dropping unsaved changes. */
   | { type: 'skin/open'; dirty: boolean }
   | { type: 'skin/new'; dirty: boolean }
+  /** Pick a picture for a new image layer (the host shows the dialog and keeps the bytes for the project). */
+  | { type: 'skin/image' }
   /** Write the rasterized maps (PNG bytes) into the saved project's export folder. */
   | { type: 'skin/export'; path: string; doc: SkinDoc; data: DataMode; files: Array<{ map: SkinMap; bytes: Uint8Array }> };

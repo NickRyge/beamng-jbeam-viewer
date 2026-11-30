@@ -2,7 +2,7 @@
 // fold, rows drag to reorder or nest), the
 // selection's placement (exact position, size, rotation, opacity) and the fill of the selection, or of new
 // shapes when nothing is selected. Edits go through the tool host (undo).
-import { effectiveFlags, findLayer, moveLayers, outermost, type DropPlace, type SkinDoc, type SkinLayer, type SkinMaterial } from '../skin/project';
+import { effectiveFlags, findLayer, moveLayers, outermost, type DropPlace, type SkinDoc, type SkinImage, type SkinLayer, type SkinLeaf, type SkinMaterial } from '../skin/project';
 import { boxCentre, layersBox, placement, setPlacement, translateLayer } from '../skin/transform';
 import type { SkinTools, ToolHost } from './skinTools';
 
@@ -19,6 +19,9 @@ export class SkinPanel {
   private press: { id: string; x: number; y: number; dragging: boolean; drop?: { target?: string; place: DropPlace } } | undefined;
   /** The click after a drag is not a selection click. */
   private swallowClick = false;
+  private readonly image: { box: HTMLElement; tint: HTMLInputElement; info: HTMLElement };
+  /** Whether an image layer's picture is missing (not found when the project was opened). */
+  pictureMissing: (file: string) => boolean = () => false;
   private readonly place: { box: HTMLElement; label: HTMLElement; x: HTMLInputElement; y: HTMLInputElement; w: HTMLInputElement; h: HTMLInputElement; rot: HTMLInputElement; opacity: HTMLInputElement; opacityVal: HTMLElement };
 
   constructor(
@@ -45,6 +48,15 @@ export class SkinPanel {
       opacity: $(root, '#propOpacity'),
       opacityVal: $(root, '#propOpacityVal'),
     };
+    this.image = { box: $(root, '#skinImage'), tint: $(root, '#imgTint'), info: $(root, '#imgInfo') };
+    this.image.tint.addEventListener('change', () => {
+      const tint = this.image.tint.checked;
+      this.host.edit((d) => this.images(d).forEach((l) => (l.tint = tint)));
+    });
+    // back to the picture's own proportions (keeps the height and the centre)
+    $(root, '#imgAspect').addEventListener('click', () =>
+      this.host.edit((d) => this.images(d).forEach((l) => (l.box.w = (l.box.h * d.height * l.size[0]) / l.size[1] / d.width))),
+    );
     for (const key of ['x', 'y', 'w', 'h', 'rot'] as const) this.place[key].addEventListener('change', () => this.applyPlacement(key));
     this.place.opacity.addEventListener('input', () => this.applyOpacity(false));
     this.place.opacity.addEventListener('change', () => this.applyOpacity(true));
@@ -64,8 +76,8 @@ export class SkinPanel {
   }
 
   /** The shapes the fill edits: every selected shape, and the shapes inside selected groups. */
-  private filled(doc: SkinDoc): SkinLayer[] {
-    const out: SkinLayer[] = [];
+  private filled(doc: SkinDoc): SkinLeaf[] {
+    const out: SkinLeaf[] = [];
     const add = (l: SkinLayer) => (l.type === 'group' ? l.children.forEach(add) : out.push(l));
     for (const l of this.tools.editable(doc)) add(l);
     return out;
@@ -82,9 +94,8 @@ export class SkinPanel {
     if (!done) {
       this.host.live((d) => {
         for (const l of this.filled(d)) {
-          if (l.type !== 'shape') continue;
           l.material = { ...mat };
-          if (l.kind === 'line') l.width = widthPx / d.height;
+          if (l.type === 'shape' && l.kind === 'line') l.width = widthPx / d.height;
         }
       });
     } else this.host.endLive(true);
@@ -132,7 +143,7 @@ export class SkinPanel {
       const b = layersBox(ls, doc.width, doc.height);
       if (b) at = { x: boxCentre(b)[0], y: boxCentre(b)[1], w: b[2] - b[0], h: b[3] - b[1], rot: 0 };
     }
-    const isBox = one?.type === 'shape' && !!one.box;
+    const isBox = (one?.type === 'shape' && !!one.box) || one?.type === 'image';
     p.label.textContent = one ? `Placement: ${one.name}` : `Placement (${ls.length} layers)`;
     const r = (v: number) => String(Math.round(v * 10) / 10);
     const set = (el: HTMLInputElement, v: number | undefined, enabled: boolean) => {
@@ -148,6 +159,23 @@ export class SkinPanel {
     const op = Math.round(ls[0]!.opacity * 100);
     if (document.activeElement !== p.opacity) p.opacity.value = String(op);
     p.opacityVal.textContent = `${op}%`;
+  }
+
+  // ---------------------------------------------------------------- image layers
+
+  /** Selected image layers (editable). */
+  private images(doc: SkinDoc): SkinImage[] {
+    return this.tools.editable(doc).filter((l): l is SkinImage => l.type === 'image');
+  }
+
+  /** The image section: shown when images are selected; tint state of the first. */
+  private renderImage(doc: SkinDoc): void {
+    const imgs = this.images(doc);
+    this.image.box.classList.toggle('on', imgs.length > 0);
+    if (!imgs.length) return;
+    const first = imgs[0]!;
+    this.image.tint.checked = first.tint;
+    this.image.info.textContent = `${first.file} · ${first.size[0]}×${first.size[1]} px${this.pictureMissing(first.file) ? ' · picture missing' : ''}`;
   }
 
   // ---------------------------------------------------------------- drag to reorder / nest
@@ -262,15 +290,16 @@ export class SkinPanel {
     const editable = this.tools.editable(doc);
     $<HTMLButtonElement>(this.root, '#layerGroup').disabled = !this.tools.canGroup(doc);
     $<HTMLButtonElement>(this.root, '#layerUngroup').disabled = !editable.some((l) => l.type === 'group');
-    // the fill shows the first selected shape, else the defaults for new shapes
-    const first = this.filled(doc).find((l) => l.type === 'shape');
-    const m = first?.type === 'shape' ? first.material : this.defaults;
+    // the fill shows the first selected shape or image, else the defaults for new shapes
+    const first = this.filled(doc)[0];
+    const m = first ? first.material : this.defaults;
     this.fill.label.textContent = first ? `Fill (${this.tools.selection.length} selected)` : 'Fill for new shapes';
     this.fill.color.value = m.color;
     this.fill.metal.value = String(Math.round(m.metallic * 100));
     this.fill.rough.value = String(Math.round(m.roughness * 100));
     const line = first?.type === 'shape' && first.kind === 'line' ? first : undefined;
     this.fill.width.value = String(line ? Math.round((line.width ?? 0) * doc.height) : this.lineWidthPx);
+    this.renderImage(doc);
   }
 
   private row(doc: SkinDoc, l: SkinLayer, depth: number): HTMLElement {

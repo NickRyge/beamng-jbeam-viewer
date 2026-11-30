@@ -1,7 +1,10 @@
 // Skin editor geometry on the document (docs/texture-editor-spec.md section 3): resize, rotate, scale and point
 // edits. All maths runs in image pixels of the document (u*width, v*height), because rotations are angles on
 // the image, not in UV. Pure functions on plain layers: the webview tools and (later) agent functions share them.
-import type { SkinLayer, SkinShape, UV } from './project';
+import type { SkinImage, SkinLayer, SkinShape, UV } from './project';
+
+/** A layer placed by a box (rectangle, ellipse, image). */
+export type BoxLayer = SkinShape | SkinImage;
 
 /** A point in image pixels. */
 export type Px = [number, number];
@@ -29,7 +32,7 @@ export function normAngle(a: number): number {
 }
 
 /** The four corners of a box shape in pixels (top-left, top-right, bottom-right, bottom-left of its own frame). */
-export function boxCorners(s: SkinShape, W: number, H: number): Px[] {
+export function boxCorners(s: BoxLayer, W: number, H: number): Px[] {
   const b = s.box!;
   const c: Px = [b.x * W, b.y * H];
   const hw = (b.w * W) / 2;
@@ -47,7 +50,7 @@ export function layerBox(l: SkinLayer, W: number, H: number): PxBox | undefined 
     }
     return r;
   }
-  const pts = l.box ? boxCorners(l, W, H) : (l.points ?? []).map((p) => toPx(p, W, H));
+  const pts = l.box ? boxCorners(l, W, H) : ((l.type === 'shape' && l.points) || []).map((p) => toPx(p, W, H));
   if (!pts.length) return undefined;
   const xs = pts.map((p) => p[0]);
   const ys = pts.map((p) => p[1]);
@@ -68,7 +71,7 @@ export function translateLayer(l: SkinLayer, dx: number, dy: number, W: number, 
     l.box.x += dx / W;
     l.box.y += dy / H;
   }
-  if (l.points) l.points = l.points.map(([u, v]) => [u + dx / W, v + dy / H]);
+  if (l.type === 'shape' && l.points) l.points = l.points.map(([u, v]) => [u + dx / W, v + dy / H]);
 }
 
 /** Turn a layer by a radians about a pixel pivot (boxes keep their shape and gain rotation; points turn). */
@@ -80,7 +83,7 @@ export function rotateLayer(l: SkinLayer, a: number, pivot: Px, W: number, H: nu
     l.box.y = c[1] / H;
     l.rotation = normAngle(l.rotation + a);
   }
-  if (l.points) l.points = l.points.map((p) => toUV(rotatePx(toPx(p, W, H), a, pivot), W, H));
+  if (l.type === 'shape' && l.points) l.points = l.points.map((p) => toUV(rotatePx(toPx(p, W, H), a, pivot), W, H));
 }
 
 /**
@@ -101,6 +104,7 @@ export function scaleLayer(l: SkinLayer, sx: number, sy: number, pivot: Px, W: n
     l.box.w *= Math.abs(sx * cos + sy * sin) / (cos + sin);
     l.box.h *= Math.abs(sx * sin + sy * cos) / (cos + sin);
   }
+  if (l.type !== 'shape') return;
   if (l.points) l.points = l.points.map((p) => toUV(at(toPx(p, W, H)), W, H));
   if (l.kind === 'line' && l.width !== undefined && sx === sy) l.width *= Math.abs(sx);
 }
@@ -113,7 +117,7 @@ const MIN_PX = 1;
  * (-1, 0 or 1 per axis: corners move both sides, edges one); the opposite side stays put. `keep` holds the
  * proportions (corner handles).
  */
-export function resizeBox(s: SkinShape, hx: number, hy: number, p: Px, keep: boolean, W: number, H: number): void {
+export function resizeBox(s: BoxLayer, hx: number, hy: number, p: Px, keep: boolean, W: number, H: number): void {
   const b = s.box!;
   const c: Px = [b.x * W, b.y * H];
   const hw = (b.w * W) / 2;
@@ -208,7 +212,7 @@ export function setPoint(s: SkinShape, index: number, p: Px, W: number, H: numbe
  * (degrees). Boxes: their own frame. Polygons/lines: the axis-aligned bounds (rotation turns the points, so 0).
  */
 export function placement(l: SkinLayer, W: number, H: number): { x: number; y: number; w: number; h: number; rot: number } | undefined {
-  if (l.type === 'shape' && l.box) return { x: l.box.x * W, y: l.box.y * H, w: l.box.w * W, h: l.box.h * H, rot: (l.rotation * 180) / Math.PI };
+  if (l.type !== 'group' && l.box) return { x: l.box.x * W, y: l.box.y * H, w: l.box.w * W, h: l.box.h * H, rot: (l.rotation * 180) / Math.PI };
   const b = layerBox(l, W, H);
   if (!b) return undefined;
   const [x, y] = boxCentre(b);
@@ -223,7 +227,7 @@ export function setPlacement(l: SkinLayer, key: 'x' | 'y' | 'w' | 'h' | 'rot', v
   if (key === 'y') return translateLayer(l, 0, value - now.y, W, H);
   if (key === 'rot') return rotateLayer(l, ((value - now.rot) * Math.PI) / 180, [now.x, now.y], W, H);
   const v = Math.max(MIN_PX, value);
-  if (l.type === 'shape' && l.box) {
+  if (l.type !== 'group' && l.box) {
     if (key === 'w') l.box.w = v / W;
     else l.box.h = v / H;
     return;

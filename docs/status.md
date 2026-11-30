@@ -17,7 +17,7 @@ _Last updated: 2026-11-30_
 | E3 | Multi-select, rotate/scale a group, pivots, mirror X | ✅ done (awaiting user's check) |
 | E4 | Snapping to mesh vertices/edges/faces | deferred (user, 2026-11-28) |
 | E5–E6 | Creating nodes/beams, CLI/MCP for agents | planned |
-| TX | Skin editor ([texture-editor-spec.md](texture-editor-spec.md)) | S1 done (user checked); S2a done (shapes, select/move, layers list, undo); S2b done (handles, point edit, placement panel); S2c done (groups); S3 (image layers) next |
+| TX | Skin editor ([texture-editor-spec.md](texture-editor-spec.md)) | S1 done (user checked); S2a done (shapes, select/move, layers list, undo); S2b done (handles, point edit, placement panel); S2c done (groups); S3 done (image layers); S4 (patterns, fades, repeat) next |
 
 ## What works now
 **Viewer**
@@ -204,5 +204,12 @@ _Last updated: 2026-11-30_
 - **Group opacity** is the placement panel's opacity with a group selected; the group is drawn apart and blended once (as in S2a's rasterizer).
 - Tree edits are pure functions in `src/skin/project.ts` (unit-tested), for the agent functions in S6 too.
 
+## Skin editor S3: image layers (2026-11-30)
+- **Image… (I)** asks the host for a picture (PNG, JPEG or WebP, up to 64 MB, checked by its bytes). It becomes an image layer in the middle of the flat view, a fifth of the image height tall in its own proportions, on top (or inside the selected group). The HUD says why a file was refused.
+- An image is placed like a rectangle (`box` + `rotation` in the `.skin.json`): move, 8 resize handles (**corners keep the proportions; Shift frees them**, the reverse of shapes), rotate handle, placement panel (X/Y/W/H/rotation), opacity, groups, duplicate. A click hits its box.
+- **Paints all three maps:** the picture's alpha is its coverage. Colour = the picture's own colours, or with **Tint with the fill colour** the fill colour through the alpha (a white logo painted navy). Metallic and roughness always come from the fill. **Reset proportions** puts the picture's aspect back (keeps the height).
+- **Files:** the host keeps the picked bytes for the project (`ImageStore`, `src/skin/files.ts`; a different picture with the same name becomes `name_2.png`, the same picture twice is stored once). **Save** writes every picture the project uses to `<project dir>/<name>/images/` (Save as copies them to the new place too); **Open** reads them back. A picture not found shows "picture missing" in the Image section and draws nothing; the HUD lists it.
+- Tested: unit (format, names, store write/read), e2e (place, tint, data maps, handles, missing picture, open), and in VS Code through the real dialog path (picture copied into `vs_test/images/`, reopened without missing pictures).
+
 ## Next step
-Skin editor S3: image layers (the POLITI logos). Still awaiting the user's check: E2, triangles, E3. E4 is deferred. Later ideas are in [ideas.md](ideas.md).
+Skin editor S4: patterns (the reflective yellow film), fades (gradients, the tick rows) and repeat. Still awaiting the user's check: E2, triangles, E3. E4 is deferred. Later ideas are in [ideas.md](ideas.md).
