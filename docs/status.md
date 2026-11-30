@@ -17,7 +17,7 @@ _Last updated: 2026-11-30_
 | E3 | Multi-select, rotate/scale a group, pivots, mirror X | ✅ done (awaiting user's check) |
 | E4 | Snapping to mesh vertices/edges/faces | deferred (user, 2026-11-28) |
 | E5–E6 | Creating nodes/beams, CLI/MCP for agents | planned |
-| TX | Skin editor ([texture-editor-spec.md](texture-editor-spec.md)) | S1 done (user checked); S2a done (shapes, select/move, layers list, undo); S2b done (handles, point edit, placement panel); S2c done (groups); S3 done (image layers); S4a done (patterns); S4b done (fades); S4c (repeat) next |
+| TX | Skin editor ([texture-editor-spec.md](texture-editor-spec.md)) | S1 done (user checked); S2a done (shapes, select/move, layers list, undo); S2b done (handles, point edit, placement panel); S2c done (groups); S3 done (image layers); S4 done (patterns, fades, repeat); S5 (on-car selection, material presets) next |
 
 ## What works now
 **Viewer**
@@ -235,5 +235,11 @@ _Last updated: 2026-11-30_
 - A faded layer (and a see-through group) is drawn on a canvas the size of its bounds, masked, then blended once; patterns stay anchored to the image corner.
 - Found on the way: after clicking a checkbox or button in the panel, the keyboard shortcuts were dead until you clicked the skin. Now only text, number and list fields keep the keys for themselves.
 
+## Skin editor S4c: repeat (2026-11-30)
+- **Repeat** (panel, any selected layer or group): the layer is drawn **Count** times, each copy one **Step** (X/Y in export pixels) further on. Turning it on gives 5 copies, one and a half widths apart. A **teal handle** on the second copy sets the spacing by dragging. The step turns and scales with the layer.
+- A **fade** on a repeated layer covers the whole row once (turning Fade on spans all copies), which is how the police tick rows are built: one tick, 25 copies every 59.3 px, the six-stop fade from S4b.
+- Clicking any copy selects the layer; selected copies show thin dashed outlines. Copies are moved geometry, so patterns stay anchored to the image corner.
+- The side panel covers the right edge of the skin: Repeat and Fade shrink to their checkbox row while off, and the panel scrolls instead of growing past its maximum height.
+
 ## Next step
-Skin editor S4c: repeat (one tick drawn once, repeated along a line). Still awaiting the user's check: E2, triangles, E3. E4 is deferred. Later ideas are in [ideas.md](ideas.md).
+Skin editor S5: selecting and dragging on the car; material presets. Still awaiting the user's check: E2, triangles, E3, and copy/paste of layers in VS Code by hand. E4 is deferred. Later ideas are in [ideas.md](ideas.md).

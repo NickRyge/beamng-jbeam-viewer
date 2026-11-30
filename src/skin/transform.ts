@@ -40,7 +40,16 @@ export function boxCorners(s: BoxLayer, W: number, H: number): Px[] {
   return ([[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]] as Px[]).map(([x, y]) => rotatePx([c[0] + x, c[1] + y], s.rotation, c));
 }
 
-/** Axis-aligned pixel bounds of a layer's geometry (no line width, no margin). */
+/** Pixel bounds of a layer with all its repeated copies (the original's box swept along the steps). */
+export function extentBox(l: SkinLayer, W: number, H: number): PxBox | undefined {
+  const b = layerBox(l, W, H);
+  if (!b || !l.repeat || l.repeat.count < 2) return b;
+  const dx = (l.repeat.count - 1) * l.repeat.step[0] * W;
+  const dy = (l.repeat.count - 1) * l.repeat.step[1] * H;
+  return [Math.min(b[0], b[0] + dx), Math.min(b[1], b[1] + dy), Math.max(b[2], b[2] + dx), Math.max(b[3], b[3] + dy)];
+}
+
+/** Axis-aligned pixel bounds of a layer's geometry (no line width, no margin; the original only, not its repeats). */
 export function layerBox(l: SkinLayer, W: number, H: number): PxBox | undefined {
   if (l.type === 'group') {
     let r: PxBox | undefined;
@@ -85,6 +94,7 @@ export function translateLayer(l: SkinLayer, dx: number, dy: number, W: number, 
 /** Turn a layer by a radians about a pixel pivot (boxes keep their shape and gain rotation; points turn). */
 export function rotateLayer(l: SkinLayer, a: number, pivot: Px, W: number, H: number): void {
   mapFade(l, (p) => rotatePx(p, a, pivot), W, H);
+  if (l.repeat) l.repeat.step = toUV(rotatePx(toPx(l.repeat.step, W, H), a, [0, 0]), W, H);
   if (l.type === 'group') return l.children.forEach((c) => rotateLayer(c, a, pivot, W, H));
   if (l.box) {
     const c = rotatePx([l.box.x * W, l.box.y * H], a, pivot);
@@ -102,6 +112,7 @@ export function rotateLayer(l: SkinLayer, a: number, pivot: Px, W: number, H: nu
  */
 export function scaleLayer(l: SkinLayer, sx: number, sy: number, pivot: Px, W: number, H: number): void {
   mapFade(l, ([x, y]) => [pivot[0] + (x - pivot[0]) * sx, pivot[1] + (y - pivot[1]) * sy], W, H);
+  if (l.repeat) l.repeat.step = [l.repeat.step[0] * sx, l.repeat.step[1] * sy];
   if (l.type === 'group') return l.children.forEach((c) => scaleLayer(c, sx, sy, pivot, W, H));
   const at = ([x, y]: Px): Px => [pivot[0] + (x - pivot[0]) * sx, pivot[1] + (y - pivot[1]) * sy];
   if (l.box) {

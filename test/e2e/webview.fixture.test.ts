@@ -2217,6 +2217,103 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
     expect(h.problems()).toEqual([]);
   }, 60_000);
+
+  it('Skin repeat (S4c): copies along a step, typed count / step, the teal handle sets the spacing, a click on a copy selects it, a fade covers the row', async () => {
+    type H = { kind: string; at: [number, number] };
+    type V = {
+      __beamngViewer: {
+        setMode(m: string): void;
+        skinUvScreen(u: number, v: number): [number, number];
+        skinSample(u: number, v: number): { color: number[] };
+        skinHandles(): H[];
+      };
+    };
+    type L = { id: string; repeat?: { count: number; step: number[] }; fade?: { from: number[]; to: number[] }; box?: { x: number; y: number; w: number; h: number } };
+    type Skin = { doc: { layers: L[]; width: number; height: number; background: { color: string } }; selection: string[]; undo: number };
+    const skin = async () => ((await h.state()) as unknown as { skin: Skin }).skin;
+    const at = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinUvScreen(a!, b!), [u, v]);
+    const red = async (u: number, v: number) => (await h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinSample(a!, b!), [u, v])).color[0]!;
+    const handles = () => h.page.evaluate(() => (window as unknown as V).__beamngViewer.skinHandles());
+    const drag = async ([x0, y0]: [number, number], [x1, y1]: [number, number]) => {
+      await h.page.mouse.move(x0, y0);
+      await h.page.mouse.down();
+      await h.page.mouse.move(x1, y1, { steps: 4 });
+      await h.page.mouse.up();
+      await h.nextFrames(1);
+    };
+    const set = async (id: string, value: string) => {
+      await h.page.locator(`#${id}`).evaluate((el: HTMLInputElement, v) => {
+        el.value = v;
+        el.dispatchEvent(new Event('change'));
+      }, value);
+      await h.nextFrames(1);
+    };
+
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    await h.send({ type: 'skin/result', action: 'new', ok: true, doc: null });
+    await h.page.click('#skinFit');
+    await h.nextFrames(1);
+    await h.page.locator('#fillColor').evaluate((el: HTMLInputElement) => {
+      el.value = '#000000';
+      el.dispatchEvent(new Event('input'));
+      el.dispatchEvent(new Event('change'));
+    });
+    const bgR = parseInt((await skin()).doc.background.color.slice(1, 3), 16);
+    // a small black rectangle 0.10..0.12 x 0.4..0.5
+    await h.page.keyboard.press('r');
+    await drag(await at(0.1, 0.4), await at(0.12, 0.5));
+    expect(await h.page.isDisabled('#repCount')).toBe(true);
+
+    // Repeat on: 5 copies, 1.5 widths apart (0.03 in u): 0.10, 0.13, 0.16, 0.19, 0.22 (each 0.02 wide)
+    await h.page.click('#repOn');
+    await h.nextFrames(1);
+    let l = (await skin()).doc.layers[0]!;
+    expect(l.repeat!.count).toBe(5);
+    expect(l.repeat!.step[0]).toBeCloseTo(0.03, 3);
+    expect(await red(0.2, 0.45)).toBe(0); // inside copy 4 (0.19..0.21)
+    expect(await red(0.215, 0.45)).toBe(bgR); // the gap between copies 4 and 5
+    expect(await red(0.29, 0.45)).toBe(bgR); // past copy 5 (ends at 0.24)
+
+    // typed: 10 copies, step 0.05 of the width in export pixels
+    const { width: W } = (await skin()).doc;
+    await set('repCount', '10');
+    await set('repX', String(0.05 * W));
+    l = (await skin()).doc.layers[0]!;
+    expect([l.repeat!.count, Math.round(l.repeat!.step[0]! * 1000)]).toEqual([10, 50]);
+    expect(await red(0.56, 0.45)).toBe(0); // copy 10: 0.55..0.57
+
+    // a click on a copy selects the layer
+    await h.page.keyboard.press('Escape');
+    const [cx, cy] = await at(0.36, 0.45); // copy 6
+    await h.page.mouse.click(cx, cy);
+    await h.nextFrames(1);
+    expect((await skin()).selection).toEqual([l.id]);
+
+    // the teal handle sits on the second copy; dragging it sets the step
+    const rh = (await handles()).find((x) => x.kind === 'repeat')!;
+    const [ex, ey] = await at(0.11 + 0.05, 0.45);
+    expect(Math.hypot(rh.at[0] - ex, rh.at[1] - ey)).toBeLessThan(3);
+    await drag(rh.at, await at(0.11 + 0.04, 0.45));
+    l = (await skin()).doc.layers[0]!;
+    expect(l.repeat!.step[0]).toBeCloseTo(0.04, 2);
+
+    // a fade on the repeated layer spans all copies: the first stays dark, the last is gone
+    await h.page.click('#fadeOn');
+    await h.nextFrames(1);
+    l = (await skin()).doc.layers[0]!;
+    expect(l.fade!.to[0]! - l.fade!.from[0]!).toBeGreaterThan(0.25); // the row, not one copy
+    expect(await red(0.11, 0.45)).toBeLessThanOrEqual(2);
+    expect(await red(0.11 + 9 * 0.04, 0.45)).toBe(bgR);
+
+    // Repeat off: one shape again
+    await h.page.click('#repOn');
+    await h.nextFrames(1);
+    expect((await skin()).doc.layers[0]!.repeat).toBeUndefined();
+    expect(await red(0.15, 0.45)).toBe(bgR);
+
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
 });
 
 /** Edit focus on part /car of the fixture: node a and beam b-c on the cursor line, wheel node c attached, d mesh-bound. */

@@ -47,6 +47,15 @@ interface LayerBase {
   opacity: number;
   /** Fades the layer (with all its children) out along a line, like the police skin's tick rows. */
   fade?: SkinFade;
+  /** Draws the layer `count` times, each copy `step` further on (one tick drawn once, repeated along the row). */
+  repeat?: SkinRepeat;
+}
+
+/** Copies of a layer along a line: copy i is moved by i * step (UV). A fade on the layer covers all copies once. */
+export interface SkinRepeat {
+  /** copies in all, the original included (1..1000) */
+  count: number;
+  step: UV;
 }
 
 /**
@@ -491,6 +500,12 @@ function layer(v: unknown, where: string, ids: Set<string>): SkinLayer | string 
     locked: o.locked === true,
     opacity: unit(o.opacity) ? o.opacity : 1,
   };
+  if (o.repeat !== undefined) {
+    const r = o.repeat as Record<string, unknown>;
+    if (!r || typeof r !== 'object' || typeof r.count !== 'number' || !Number.isInteger(r.count) || r.count < 1 || r.count > 1000 || !isUV(r.step))
+      return `${where}.repeat: expected {count: 1..1000, step: [du, dv]}`;
+    base.repeat = { count: r.count, step: [r.step[0], r.step[1]] };
+  }
   if (o.fade !== undefined) {
     const f = o.fade as Record<string, unknown>;
     if (!f || typeof f !== 'object' || !isUV(f.from) || !isUV(f.to)) return `${where}.fade: expected {from: [u, v], to: [u, v], stops}`;

@@ -64,7 +64,7 @@ src/
                             export file names (<name>.png, _metallic, _roughness)
   skin/pattern.ts           Pattern tiles (pure): built-in tiles (prism, dots, lines, noise), stretch to 0..1, the
                             value a pattern paints per map (fill..pattern material)
-  skin/transform.ts         Skin geometry in document pixels (pure): resize a box by a handle, rotate/scale layers about a
+  skin/transform.ts         Skin geometry in document pixels (pure): extent with repeats, resize a box by a handle, rotate/scale layers about a
                             pivot, polygon point move/insert/remove, placement (centre/size/rotation) get/set
   skin/files.ts             Skin project files on disk (no vscode): save/open the .skin.json, write an export into
                             <project dir>/<name>/ after checking PNG sizes and the "never over a used texture" guard;

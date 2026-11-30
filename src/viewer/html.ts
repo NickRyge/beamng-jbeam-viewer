@@ -92,7 +92,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   body.skinning #skinTools, body.skinning #skinPanel { display: flex; flex-direction: column; gap: 3px; }
   #skinTools { left: calc(50% + 8px); top: 110px; }
   #skinTools button.on { background: var(--vscode-button-background, #0e639c); color: var(--vscode-button-foreground, #fff); }
-  #skinPanel { right: 8px; top: 110px; width: 230px; max-height: calc(100% - 130px); }
+  #skinPanel { right: 8px; top: 110px; width: 230px; max-height: calc(100% - 130px); overflow-y: auto; }
   #skinPanel .head { display: flex; gap: 3px; align-items: center; }
   #skinPanel .head b { flex: 1; }
   #layerList { overflow-y: auto; min-height: 40px; max-height: 45vh; }
@@ -114,6 +114,10 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   #skinProps input[type=number] { width: 60px; }
   #skinPlace { display: none; }
   #skinPlace.on { display: block; }
+  #skinRepeat { display: none; }
+  #skinRepeat.on { display: block; }
+  /* off: only the checkbox row, so the panel covers as little of the skin as possible */
+  #skinRepeat.off .grid, #skinFade.off label:not(:first-child), #skinFade.off button { display: none; }
   #skinFade { display: none; }
   #skinFade.on { display: block; }
   #skinFade input.bad { outline: 1px solid var(--vscode-inputValidation-errorBorder, #be1100); }
@@ -239,6 +243,14 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
     <label><input type="checkbox" id="fadeOn"> Fade</label>
     <label title="Opacity stops: position % along the line : opacity %, e.g. 0:100 80:60 100:0">Stops <input type="text" id="fadeStops" value="0:100 100:0"></label>
     <button id="fadeFlip" type="button" title="Swap where the fade starts and ends">Flip</button>
+  </div>
+  <div id="skinRepeat" title="Draw the selected layers several times along a line; drag the teal handle on the second copy to set the spacing">
+    <label><input type="checkbox" id="repOn"> Repeat</label>
+    <div class="grid">
+      <label title="Copies in all, the original included">Count <input type="number" id="repCount" min="1" max="1000" step="1" value="5"></label>
+      <label title="Step to the next copy, pixels of the export size">Step X <input type="number" id="repX" step="0.1"></label>
+      <label title="Step to the next copy, pixels of the export size">Step Y <input type="number" id="repY" step="0.1"></label>
+    </div>
   </div>
   <div id="skinImage">
     <b>Image</b> <span id="imgInfo" class="muted"></span>

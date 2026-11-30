@@ -3,6 +3,7 @@
 // use as live textures. Rendering only: saving/exporting goes through the host.
 import * as THREE from 'three';
 import { builtinTile, mixBytes, normalizeTile, type Tile } from '../skin/pattern';
+import { translateLayer } from '../skin/transform';
 import { SKIN_MAPS, type BuiltinTile, type DataMode, type SkinDoc, type SkinImage, type SkinLayer, type SkinMap, type SkinMaterial, type SkinPattern, type SkinShape } from '../skin/project';
 
 export type { SkinDoc, SkinMaterial } from '../skin/project';
@@ -36,6 +37,13 @@ export type PixelRect = [number, number, number, number];
 
 /** Where a layer can paint in a w×h image (rotation, line width and a margin for anti-aliasing included). */
 export function layerBounds(l: SkinLayer, w: number, h: number): PixelRect | undefined {
+  if (l.repeat && l.repeat.count > 1) {
+    const one = layerBounds({ ...l, repeat: undefined } as SkinLayer, w, h);
+    if (!one) return undefined;
+    const dx = (l.repeat.count - 1) * l.repeat.step[0] * w;
+    const dy = (l.repeat.count - 1) * l.repeat.step[1] * h;
+    return [Math.min(one[0], one[0] + dx), Math.min(one[1], one[1] + dy), Math.max(one[2], one[2] + dx), Math.max(one[3], one[3] + dy)];
+  }
   if (l.type === 'group') {
     let r: PixelRect | undefined;
     for (const c of l.children) r = unionRect(r, layerBounds(c, w, h));
@@ -396,6 +404,19 @@ export class SkinRaster {
 
   /** One layer straight onto ctx (a group: its children; its own opacity is the caller's business). */
   private drawOne(l: SkinLayer, map: SkinMap, ctx: CanvasRenderingContext2D, w: number, h: number, data: DataMode, k: number): void {
+    if (l.repeat && l.repeat.count > 1) {
+      // each copy moved by i * step (geometry, not the canvas, so patterns stay anchored to the image corner);
+      // the layer's fade is applied once over all copies by the caller
+      const { count, step } = l.repeat;
+      for (let i = 0; i < count; i++) {
+        const c = structuredClone(l);
+        delete c.repeat;
+        delete c.fade;
+        if (i) translateLayer(c, i * step[0] * w, i * step[1] * h, w, h);
+        this.drawLayers([c], map, ctx, w, h, data, k);
+      }
+      return;
+    }
     if (l.type === 'group') return this.drawLayers(l.children, map, ctx, w, h, data, k);
     if (l.type === 'image') return this.drawImageLayer(l, map, ctx, w, h, data);
     const path = shapePath(l, w, h);

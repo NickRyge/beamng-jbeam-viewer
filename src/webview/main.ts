@@ -1457,6 +1457,7 @@ function skinHud(): string[] {
   lines.push('Flat view: wheel = zoom, right/middle drag (or Alt+drag) = pan. Ctrl+click the car or the flat skin: the same spot blinks in both.');
   if (skinTools) lines.push('Images: Ctrl+V pastes a picture from the clipboard (or I / Image… picks a file); corner handles keep its proportions (Shift frees them); "Tint" paints the fill colour through it.');
   if (skinTools) lines.push('Ctrl+C / Ctrl+X / Ctrl+V copy, cut and paste layers (also into another project); Ctrl+A selects all; Ctrl+D duplicates.');
+  if (skinTools) lines.push('Repeat: tick Repeat in the panel; set the count, drag the teal handle on the second copy for the spacing. A fade on it covers the whole row.');
   if (skinTools) lines.push('Fade: tick Fade in the panel; drag the orange handles (filled = start) and type opacity stops (position %:opacity %).');
   if (skinTools) lines.push('Groups: G groups the selection, Shift+G ungroups. A click selects the whole group; double-click selects inside it. Drag rows in the layers list to reorder or nest.');
   if (locateNote) lines.push(locateNote);

@@ -77,7 +77,8 @@ export type Handle =
   | { kind: 'point'; index: number; at: Px }
   | { kind: 'scale'; corner: number; at: Px; dir: Px }
   | { kind: 'rotate'; at: Px; from: Px }
-  | { kind: 'fade'; end: 0 | 1; at: Px };
+  | { kind: 'fade'; end: 0 | 1; at: Px }
+  | { kind: 'repeat'; at: Px; from: Px };
 
 /** What the handles act on. */
 type Target = { kind: 'box'; shape: BoxLayer } | { kind: 'points'; shape: SkinShape } | { kind: 'bounds'; layers: SkinLayer[]; box: PxBox };
@@ -112,6 +113,22 @@ export function moveLayer(l: SkinLayer, du: number, dv: number): void {
     l.box.y += dv;
   }
   if (l.type === 'shape' && l.points) l.points = l.points.map(([u, v]) => [u + du, v + dv]);
+}
+
+/**
+ * Where the copies of a layer are, in pixels of a W×H image: the offsets its own repeat and every repeated group
+ * above it add up to (the original first).
+ */
+export function repeatOffsets(chain: SkinLayer[], W: number, H: number): Px[] {
+  let out: Px[] = [[0, 0]];
+  for (const l of chain) {
+    const r = l.repeat;
+    if (!r || r.count < 2) continue;
+    const next: Px[] = [];
+    for (const o of out) for (let i = 0; i < r.count; i++) next.push([o[0] + i * r.step[0] * W, o[1] + i * r.step[1] * H]);
+    out = next;
+  }
+  return out;
 }
 
 /** A layer's outline in pixels of a w×h image: the shape, or an image's box. */
@@ -194,12 +211,15 @@ export class SkinTools {
       const f = effectiveFlags(doc, s.id);
       if (!f.visible || f.locked) continue;
       const path = leafPath(s, W, H);
-      const x = uv[0] * W;
-      const y = uv[1] * H;
-      if (s.type === 'shape' && s.kind === 'line') {
-        ctx.lineWidth = Math.max((s.width ?? 0.005) * H, tol);
-        if (ctx.isPointInStroke(path, x, y)) return s;
-      } else if (ctx.isPointInPath(path, x, y)) return s;
+      // the original or any repeated copy (of the layer or of a group above it)
+      for (const [ox, oy] of repeatOffsets([...(ancestors(doc, s.id) ?? []), s], W, H)) {
+        const x = uv[0] * W - ox;
+        const y = uv[1] * H - oy;
+        if (s.type === 'shape' && s.kind === 'line') {
+          ctx.lineWidth = Math.max((s.width ?? 0.005) * H, tol);
+          if (ctx.isPointInStroke(path, x, y)) return s;
+        } else if (ctx.isPointInPath(path, x, y)) return s;
+      }
     }
     return undefined;
   }
@@ -422,6 +442,13 @@ export class SkinTools {
       out.push({ kind: 'fade', end: 0, at: scr([f.from[0] * W, f.from[1] * H]) });
       out.push({ kind: 'fade', end: 1, at: scr([f.to[0] * W, f.to[1] * H]) });
     }
+    // one repeated layer: a handle on the second copy's centre sets the step
+    const rep = ls.length === 1 ? ls[0]!.repeat : undefined;
+    const rb = rep && rep.count > 1 ? layerBox(ls[0]!, W, H) : undefined;
+    if (rep && rb) {
+      const c: Px = [(rb[0] + rb[2]) / 2, (rb[1] + rb[3]) / 2];
+      out.push({ kind: 'repeat', from: scr(c), at: scr([c[0] + rep.step[0] * W, c[1] + rep.step[1] * H]) });
+    }
     return out;
   }
 
@@ -445,7 +472,7 @@ export class SkinTools {
   private cursorFor(h: Handle | undefined): string {
     if (!h) return 'default';
     if (h.kind === 'rotate') return 'grab';
-    if (h.kind === 'point' || h.kind === 'fade') return 'move';
+    if (h.kind === 'point' || h.kind === 'fade' || h.kind === 'repeat') return 'move';
     return resizeCursor(h.dir);
   }
 
@@ -493,6 +520,11 @@ export class SkinTools {
         if (h.kind === 'resize' && l.type !== 'group') resizeBox(l, h.hx, h.hy, p, l.type === 'image' ? !shift : shift, W, H);
         else if (h.kind === 'point' && l.type === 'shape') setPoint(l, h.index, p, W, H);
         else if (h.kind === 'fade' && l.fade) l.fade[h.end ? 'to' : 'from'] = [uv[0], uv[1]];
+        else if (h.kind === 'repeat' && l.repeat) {
+          // the second copy's centre follows the pointer
+          const b = layerBox(l, W, H);
+          if (b) l.repeat.step = [(p[0] - (b[0] + b[2]) / 2) / W, (p[1] - (b[1] + b[3]) / 2) / H];
+        }
         else if (h.kind === 'rotate') {
           let a = Math.atan2(p[1] - d.pivot[1], p[0] - d.pivot[0]) - d.a0;
           // Shift: the resulting angle in 15° steps
@@ -754,7 +786,24 @@ export class SkinTools {
     for (const id of this.selection) {
       const f = findLayer(doc, id);
       if (!f) continue;
-      for (const { layer } of walkLayers([f.layer])) if (layer.type !== 'group') outline(leafPath(layer, W, H));
+      for (const { layer } of walkLayers([f.layer])) {
+        if (layer.type === 'group') continue;
+        const path = leafPath(layer, W, H);
+        outline(path);
+        // repeated copies (of the layer or a group above it): a thin dashed outline each
+        const offs = repeatOffsets([...(ancestors(doc, layer.id) ?? []), layer], W, H).slice(1);
+        if (!offs.length) continue;
+        ctx.save();
+        ctx.setLineDash([3, 3]);
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = 'rgba(62,166,255,0.8)';
+        for (const [ox, oy] of offs) {
+          ctx.translate(ox, oy);
+          ctx.stroke(path);
+          ctx.translate(-ox, -oy);
+        }
+        ctx.restore();
+      }
     }
     this.drawHandles(ctx, dpr);
     if (this.poly) {
@@ -796,6 +845,24 @@ export class SkinTools {
       ctx.setLineDash([]);
     }
     for (const h of hs) {
+      if (h.kind === 'repeat') {
+        // a teal ring on the second copy, joined to the original's centre
+        ctx.setLineDash([3, 3]);
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = '#2ec4b6';
+        ctx.beginPath();
+        ctx.moveTo(...h.from);
+        ctx.lineTo(...h.at);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(h.at[0], h.at[1], 5, 0, Math.PI * 2);
+        ctx.fillStyle = '#fff';
+        ctx.fill();
+        ctx.stroke();
+        continue;
+      }
       if (h.kind === 'fade') {
         // a diamond: filled at the start (opaque end), hollow at the end
         const r = 5;
