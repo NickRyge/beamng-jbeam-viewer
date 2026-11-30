@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-11-28_
+_Last updated: 2026-11-30_
 
 ## Milestones
 | | Milestone | State |
@@ -17,7 +17,7 @@ _Last updated: 2026-11-28_
 | E3 | Multi-select, rotate/scale a group, pivots, mirror X | ✅ done (awaiting user's check) |
 | E4 | Snapping to mesh vertices/edges/faces | deferred (user, 2026-11-28) |
 | E5–E6 | Creating nodes/beams, CLI/MCP for agents | planned |
-| TX | Skin editor ([texture-editor-spec.md](texture-editor-spec.md)) | S1 done (user checked); S2a done (shapes, select/move, layers list, undo); S2b done (handles, point edit, placement panel); S2c (groups UI) next |
+| TX | Skin editor ([texture-editor-spec.md](texture-editor-spec.md)) | S1 done (user checked); S2a done (shapes, select/move, layers list, undo); S2b done (handles, point edit, placement panel); S2c done (groups); S3 (image layers) next |
 
 ## What works now
 **Viewer**
@@ -196,5 +196,13 @@ _Last updated: 2026-11-28_
 - **Car → skin:** the skin UV is interpolated from the clicked triangle's corners; the flat view pans to it if it is off screen. Other places on the car that show the same point of the skin blink too (shared UV islands). A material that isn't a skin material says so.
 - **Skin → car:** every visible skin-material triangle containing the point is found and the spot is placed on the car (all of them, merged within 5 mm). The HUD names the meshes, or says no part of the car shows that point.
 
+## Skin editor S2c: groups (2026-11-30)
+- **G** (or the **Group** button) puts the selected layers into a new group where the topmost of them was, keeping their order (also across groups); **Shift+G** / **Ungroup** puts a group's children back in its place. Not Ctrl+G: VS Code receives every key a webview sees, and Ctrl+G opens "Go to line".
+- Ungrouping keeps what it can: a hidden or locked group hides/locks its children, and its opacity multiplies into theirs (exact for one child; overlapping children of a see-through group now show through each other).
+- **On the canvas** a click selects the shape's outermost group; **double-click** selects one level further in; once inside, clicks pick siblings at that level (like Figma). Moving, handles, placement, fill, duplicate and delete act on the group as a whole; a layer whose group is also selected is not moved twice.
+- **Layers list:** ▾/▸ folds a group (a view setting, saved but no undo step); the row shows the child count and the opacity when below 100 %. **Drag rows** to reorder or nest: the upper/lower half of a row drops above/below it, the middle of a group's row drops into it (on top), under the last row drops at the bottom. Drops that would put a group into itself are refused (no marker, no undo step). ▲▼ move within the layer's own list.
+- **Group opacity** is the placement panel's opacity with a group selected; the group is drawn apart and blended once (as in S2a's rasterizer).
+- Tree edits are pure functions in `src/skin/project.ts` (unit-tested), for the agent functions in S6 too.
+
 ## Next step
-Skin editor S2c: groups (group/ungroup, nest, drag to reorder in the layers list, group opacity). Then S3 (image layers: the POLITI logos). Still awaiting the user's check: E2, triangles, E3. E4 is deferred. Later ideas are in [ideas.md](ideas.md).
+Skin editor S3: image layers (the POLITI logos). Still awaiting the user's check: E2, triangles, E3. E4 is deferred. Later ideas are in [ideas.md](ideas.md).

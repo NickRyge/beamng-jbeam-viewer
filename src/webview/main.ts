@@ -847,6 +847,12 @@ function skinKey(e: KeyboardEvent): boolean {
     t.nudge((a[0] * n) / skinDoc.width, (a[1] * n) / skinDoc.height);
     return true;
   }
+  if (key === 'g') {
+    // not Ctrl+G: VS Code gets every key a webview sees, and Ctrl+G opens "Go to line"
+    if (e.shiftKey) t.ungroupSelection();
+    else t.groupSelection();
+    return true;
+  }
   const tool = TOOL_KEYS[key];
   if (tool) {
     t.setTool(tool);
@@ -1200,6 +1206,7 @@ function skinHud(): string[] {
     }
   }
   lines.push('Flat view: wheel = zoom, right/middle drag (or Alt+drag) = pan. Ctrl+click the car or the flat skin: the same spot blinks in both.');
+  if (skinTools) lines.push('Groups: G groups the selection, Shift+G ungroups. A click selects the whole group; double-click selects inside it. Drag rows in the layers list to reorder or nest.');
   if (locateNote) lines.push(locateNote);
   if (liveNote) lines.push(liveNote);
   return lines;

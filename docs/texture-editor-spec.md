@@ -1,6 +1,6 @@
 # Skin editor spec (draft)
 
-_Status: agreed 2026-11-29. S1 built. S2a built (shapes, select/move, layers list, undo); S2b built (resize/rotate/scale handles, point edit, placement panel); S2c (groups UI) next._
+_Status: agreed 2026-11-29. S1 built. S2a built (shapes, select/move, layers list, undo); S2b built (resize/rotate/scale handles, point edit, placement panel); S2c built (groups: group/ungroup, nest, drag to reorder, fold, group opacity, click selects the group, double-click goes inside); S3 (image layers) next._
 
 ## Goal
 Make full-body skins for BeamNG vehicles in a **simplified Photoshop**, inside the viewer:
@@ -52,7 +52,7 @@ Repeat   { count, offset (UV), along a line }                e.g. one tick drawn
 - **View channel:** colour / metallic / roughness / all, to check each map like the PNGs.
 - **Locate (user request, 2026-11-29, built):** Ctrl+click a spot on the car or on the flat skin, and that spot blinks in both views.
 - **Tools:** select/move (drag), resize and rotate handles, point editing for polygons/paths, rectangle, ellipse, polygon, line; place image; duplicate; align/distribute; snap to grid and to other shapes.
-- **Layers panel:** tree with groups; drag to reorder/nest; visibility, lock, opacity; rename.
+- **Layers panel:** tree with groups; drag to reorder/nest; visibility, lock, opacity; rename. Group with G, ungroup with Shift+G (not Ctrl+G: VS Code takes it). On the canvas a click selects the outermost group, double-click goes one level in.
 - **Properties panel:** the selected element's material (colour, metallic, roughness, pattern), fade, repeat, opacity, exact position/size/rotation.
 - **Material presets:** save a material (e.g. "reflective yellow") and reuse it.
 - **Undo/redo** for every operation.

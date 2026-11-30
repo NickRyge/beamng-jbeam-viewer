@@ -1512,6 +1512,143 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
     expect(h.problems()).toEqual([]);
   }, 60_000);
+
+  it('Skin groups (S2c): G / Shift+G, click selects the group, double-click goes inside, drag rows to reorder and nest, fold, group opacity', async () => {
+    type V = {
+      __beamngViewer: {
+        setMode(m: string): void;
+        skinUvScreen(u: number, v: number): [number, number];
+        skinSample(u: number, v: number): { color: number[]; metallic: number[]; roughness: number[] };
+      };
+    };
+    type L = { id: string; type: string; opacity: number; open?: boolean; box?: { x: number; y: number }; children?: L[] };
+    type Skin = { doc: { layers: L[] }; selection: string[]; undo: number };
+    const skin = async () => ((await h.state()) as unknown as { skin: Skin }).skin;
+    const tree = (ls: L[]): unknown[] => ls.map((l) => (l.type === 'group' ? { g: tree(l.children!) } : l.id));
+    const at = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinUvScreen(a!, b!), [u, v]);
+    const sample = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinSample(a!, b!), [u, v]);
+    const drag = async ([x0, y0]: [number, number], [x1, y1]: [number, number]) => {
+      await h.page.mouse.move(x0, y0);
+      await h.page.mouse.down();
+      await h.page.mouse.move(x1, y1, { steps: 6 });
+      await h.page.mouse.up();
+      await h.nextFrames(1);
+    };
+    const click = async (u: number, v: number, mods: string[] = []) => {
+      const [x, y] = await at(u, v);
+      for (const m of mods) await h.page.keyboard.down(m);
+      await h.page.mouse.click(x, y);
+      for (const m of mods) await h.page.keyboard.up(m);
+      await h.nextFrames(1);
+    };
+    /** a point in a layers-list row: f = 0 top edge .. 1 bottom edge */
+    const rowAt = async (id: string, f: number): Promise<[number, number]> => {
+      const b = (await h.page.locator(`.lrow[data-id="${id}"]`).boundingBox())!;
+      return [b.x + b.width / 2, b.y + b.height * f];
+    };
+
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    await h.send({ type: 'skin/result', action: 'new', ok: true, doc: null });
+    await h.page.click('#skinFit');
+    await h.nextFrames(1);
+    // three rectangles a, b, c (c on top)
+    for (const [a, b] of [[[0.2, 0.3], [0.3, 0.4]], [[0.35, 0.3], [0.45, 0.4]], [[0.6, 0.6], [0.7, 0.7]]] as const) {
+      await h.page.keyboard.press('r');
+      await drag(await at(a[0], a[1]), await at(b[0], b[1]));
+    }
+    let s = await skin();
+    const [a, b, c] = s.doc.layers.map((l) => l.id) as [string, string, string];
+    expect(await h.page.locator('#layerUngroup').isDisabled()).toBe(true);
+
+    // G groups a and b where b was; the group is selected
+    await click(0.25, 0.35);
+    await click(0.4, 0.35, ['Shift']);
+    await h.page.keyboard.press('g');
+    await h.nextFrames(1);
+    s = await skin();
+    expect(tree(s.doc.layers)).toEqual([{ g: [a, b] }, c]);
+    const g = s.doc.layers[0]!.id;
+    expect(s.selection).toEqual([g]);
+    expect(await h.page.locator(`.lrow[data-id="${g}"] .lname`).innerText()).toContain('(2)');
+
+    // a click on a member selects the group; double-click selects the member; then a click picks a sibling
+    await click(0.9, 0.9);
+    await click(0.25, 0.35);
+    expect((await skin()).selection).toEqual([g]);
+    const [ax, ay] = await at(0.25, 0.35);
+    await h.page.mouse.dblclick(ax, ay);
+    await h.nextFrames(1);
+    expect((await skin()).selection).toEqual([a]);
+    await click(0.4, 0.35);
+    expect((await skin()).selection).toEqual([b]);
+
+    // dragging the group moves both members
+    await click(0.9, 0.9);
+    await click(0.25, 0.35);
+    await drag(await at(0.25, 0.35), await at(0.3, 0.35));
+    s = await skin();
+    const kids = s.doc.layers[0]!.children!;
+    expect(kids.map((k) => Math.round(k.box!.x * 100))).toEqual([30, 45]);
+
+    // group opacity (placement panel): blends the group once over the background; the row shows it
+    await h.page.locator('#propOpacity').evaluate((el: HTMLInputElement) => {
+      el.value = '50';
+      el.dispatchEvent(new Event('input'));
+      el.dispatchEvent(new Event('change'));
+    });
+    await h.nextFrames(1);
+    expect((await skin()).doc.layers[0]!.opacity).toBeCloseTo(0.5);
+    // expected: the member's fill half over the background (earlier tests may have changed the default fill)
+    const d = (await skin()).doc as unknown as { background: { color: string }; layers: Array<{ children: Array<{ material: { color: string } }> }> };
+    const rgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+    const fg = rgb(d.layers[0]!.children[0]!.material.color);
+    const bg = rgb(d.background.color);
+    const px = (await sample(0.3, 0.35)).color;
+    expect(px.slice(0, 3).every((x, i) => Math.abs(x - (fg[i]! + bg[i]!) / 2) <= 2), `${px} vs ${fg} over ${bg}`).toBe(true);
+    expect(await h.page.locator(`.lrow[data-id="${g}"] .lop`).innerText()).toBe('50%');
+
+    // fold / unfold (not an undo step)
+    const undo0 = (await skin()).undo;
+    expect(await h.page.locator('.lrow').count()).toBe(4);
+    await h.page.click(`.lrow[data-id="${g}"] .ltwist`);
+    expect(await h.page.locator('.lrow').count()).toBe(2);
+    await h.page.click(`.lrow[data-id="${g}"] .ltwist`);
+    expect([await h.page.locator('.lrow').count(), (await skin()).undo]).toEqual([4, undo0]);
+
+    // drag c's row onto the middle of the group's row: into the group (on top)
+    await drag(await rowAt(c, 0.5), await rowAt(g, 0.5));
+    s = await skin();
+    expect(tree(s.doc.layers)).toEqual([{ g: [a, b, c] }]);
+    expect(s.undo).toBe(undo0 + 1);
+    // drag a's row (inside the group) above the group's row: out, to the top
+    await drag(await rowAt(a, 0.5), await rowAt(g, 0.1));
+    expect(tree((await skin()).doc.layers)).toEqual([{ g: [b, c] }, a]);
+    // a group dropped into its own child is refused (no change, no undo step)
+    const undo1 = (await skin()).undo;
+    await drag(await rowAt(g, 0.5), await rowAt(c, 0.5));
+    s = await skin();
+    expect([tree(s.doc.layers), s.undo]).toEqual([[{ g: [b, c] }, a], undo1]);
+
+    // Shift+G ungroups in place; the group's opacity passes to its children; the children are selected
+    await h.page.click(`.lrow[data-id="${g}"]`);
+    await h.page.keyboard.press('Shift+G');
+    await h.nextFrames(1);
+    s = await skin();
+    expect(tree(s.doc.layers)).toEqual([b, c, a]);
+    expect(s.doc.layers.map((l) => l.opacity)).toEqual([0.5, 0.5, 1]);
+    expect(s.selection).toEqual([b, c]);
+    // the Group button groups them again; undo twice gets the group back
+    await h.page.click('#layerGroup');
+    expect(tree((await skin()).doc.layers)).toEqual([{ g: [b, c] }, a]);
+    await h.page.keyboard.press('Control+z');
+    await h.page.keyboard.press('Control+z');
+    await h.nextFrames(1);
+    expect(tree((await skin()).doc.layers)).toEqual([{ g: [b, c] }, a]);
+    expect((await skin()).doc.layers[0]!.id).toBe(g);
+
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
 });
 
 /** Edit focus on part /car of the fixture: node a and beam b-c on the cursor line, wheel node c attached, d mesh-bound. */

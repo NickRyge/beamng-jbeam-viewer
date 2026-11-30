@@ -1,7 +1,8 @@
-// Skin editor side panel (docs/texture-editor-spec.md section 3): the layers list (top layer first), the
+// Skin editor side panel (docs/texture-editor-spec.md section 3): the layers list (top layer first; groups
+// fold, rows drag to reorder or nest), the
 // selection's placement (exact position, size, rotation, opacity) and the fill of the selection, or of new
 // shapes when nothing is selected. Edits go through the tool host (undo).
-import { effectiveFlags, findLayer, type SkinDoc, type SkinLayer, type SkinMaterial } from '../skin/project';
+import { effectiveFlags, findLayer, moveLayers, outermost, type DropPlace, type SkinDoc, type SkinLayer, type SkinMaterial } from '../skin/project';
 import { boxCentre, layersBox, placement, setPlacement, translateLayer } from '../skin/transform';
 import type { SkinTools, ToolHost } from './skinTools';
 
@@ -14,6 +15,10 @@ export class SkinPanel {
   defaults: SkinMaterial = { color: '#000714', metallic: 0.08, roughness: 0.48 };
   lineWidthPx = 16;
   private renaming: string | undefined;
+  /** A pressed row (drag starts past a few pixels), and the drop it would make now. */
+  private press: { id: string; x: number; y: number; dragging: boolean; drop?: { target?: string; place: DropPlace } } | undefined;
+  /** The click after a drag is not a selection click. */
+  private swallowClick = false;
   private readonly place: { box: HTMLElement; label: HTMLElement; x: HTMLInputElement; y: HTMLInputElement; w: HTMLInputElement; h: HTMLInputElement; rot: HTMLInputElement; opacity: HTMLInputElement; opacityVal: HTMLElement };
 
   constructor(
@@ -47,6 +52,10 @@ export class SkinPanel {
     $(root, '#layerDown').addEventListener('click', () => this.restack(-1));
     $(root, '#layerDup').addEventListener('click', () => this.tools.duplicateSelection());
     $(root, '#layerDel').addEventListener('click', () => this.tools.deleteSelection());
+    $(root, '#layerGroup').addEventListener('click', () => this.tools.groupSelection());
+    $(root, '#layerUngroup').addEventListener('click', () => this.tools.ungroupSelection());
+    window.addEventListener('pointermove', (e) => this.dragMove(e));
+    window.addEventListener('pointerup', () => this.dragEnd());
     // fill: one undo step per drag of a slider / per colour pick
     for (const el of [this.fill.color, this.fill.metal, this.fill.rough, this.fill.width]) {
       el.addEventListener('input', () => this.applyFill(false));
@@ -141,12 +150,82 @@ export class SkinPanel {
     p.opacityVal.textContent = `${op}%`;
   }
 
+  // ---------------------------------------------------------------- drag to reorder / nest
+
+  /** The ids a drag of this row moves: the selection if the row is in it, else the row alone. */
+  private dragIds(doc: SkinDoc, id: string): string[] {
+    return this.tools.selection.includes(id) ? outermost(doc, this.tools.selection) : [id];
+  }
+
+  /**
+   * Where a drop at this pointer position goes: upper/lower half of a row = above/below it; on a group row the
+   * middle half = into it. Under the last row = the bottom of the document's top-level list.
+   */
+  private dropAt(e: PointerEvent): { target?: string; place: DropPlace } | undefined {
+    const box = this.list.getBoundingClientRect();
+    if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom) return undefined;
+    const rows = [...this.list.querySelectorAll<HTMLElement>('.lrow')];
+    if (!rows.length) return undefined;
+    for (const r of rows) {
+      const b = r.getBoundingClientRect();
+      if (e.clientY < b.top || e.clientY >= b.bottom) continue;
+      const f = (e.clientY - b.top) / b.height;
+      if (r.dataset.group === '1' && f > 0.25 && f < 0.75) return { target: r.dataset.id, place: 'into' };
+      return { target: r.dataset.id, place: f < 0.5 ? 'above' : 'below' };
+    }
+    if (e.clientY >= rows[rows.length - 1]!.getBoundingClientRect().bottom) {
+      const bottom = this.host.doc()?.layers[0];
+      return bottom ? { target: bottom.id, place: 'below' } : undefined;
+    }
+    return undefined;
+  }
+
+  /** Whether the drop would change anything (tried on a copy, so a refused drop leaves no undo step). */
+  private dropValid(doc: SkinDoc, ids: string[], drop: { target?: string; place: DropPlace }): boolean {
+    const copy = JSON.parse(JSON.stringify(doc)) as SkinDoc;
+    return moveLayers(copy, ids, drop.target, drop.place) && JSON.stringify(copy.layers) !== JSON.stringify(doc.layers);
+  }
+
+  private dragMove(e: PointerEvent): void {
+    const p = this.press;
+    if (!p) return;
+    if (!p.dragging) {
+      if (Math.hypot(e.clientX - p.x, e.clientY - p.y) < 5) return;
+      p.dragging = true;
+      this.list.classList.add('dragging');
+    }
+    const doc = this.host.doc();
+    const drop = this.dropAt(e);
+    p.drop = doc && drop && this.dropValid(doc, this.dragIds(doc, p.id), drop) ? drop : undefined;
+    for (const r of this.list.querySelectorAll<HTMLElement>('.lrow')) {
+      r.classList.remove('drop-above', 'drop-below', 'drop-into');
+      if (p.drop && r.dataset.id === p.drop.target) r.classList.add(`drop-${p.drop.place}`);
+    }
+  }
+
+  private dragEnd(): void {
+    const p = this.press;
+    this.press = undefined;
+    if (!p?.dragging) return;
+    this.swallowClick = true;
+    setTimeout(() => (this.swallowClick = false), 0);
+    this.list.classList.remove('dragging');
+    const doc = this.host.doc();
+    if (doc && p.drop) {
+      const ids = this.dragIds(doc, p.id);
+      const drop = p.drop;
+      this.host.edit((d) => moveLayers(d, ids, drop.target, drop.place));
+      this.tools.select(ids);
+    } else this.render();
+  }
+
   /** Raise (+1) or lower (-1) each selected layer within its own list. */
   private restack(dir: 1 | -1): void {
     const doc = this.host.doc();
     if (!doc || !this.tools.selection.length) return;
     this.host.edit((d) => {
-      const ids = dir > 0 ? [...this.tools.selection].reverse() : this.tools.selection;
+      const top = outermost(d, this.tools.selection);
+      const ids = dir > 0 ? [...top].reverse() : top;
       for (const id of ids) {
         const f = findLayer(d, id);
         if (!f) continue;
@@ -180,6 +259,9 @@ export class SkinPanel {
     }
     this.list.replaceChildren(...rows);
     this.renderPlacement(doc);
+    const editable = this.tools.editable(doc);
+    $<HTMLButtonElement>(this.root, '#layerGroup').disabled = !editable.length;
+    $<HTMLButtonElement>(this.root, '#layerUngroup').disabled = !editable.some((l) => l.type === 'group');
     // the fill shows the first selected shape, else the defaults for new shapes
     const first = this.filled(doc).find((l) => l.type === 'shape');
     const m = first?.type === 'shape' ? first.material : this.defaults;
@@ -195,6 +277,7 @@ export class SkinPanel {
     const r = document.createElement('div');
     r.className = 'lrow';
     r.dataset.id = l.id;
+    if (l.type === 'group') r.dataset.group = '1';
     if (this.tools.selection.includes(l.id)) r.classList.add('sel');
     if (!effectiveFlags(doc, l.id).visible) r.classList.add('hidden');
     r.style.paddingLeft = `${4 + depth * 14}px`;
@@ -216,6 +299,20 @@ export class SkinPanel {
       toggle('eye', l.visible, 'Show / hide', l.visible ? '👁' : '–', (x) => (x.visible = !x.visible)),
       toggle('lock', l.locked, "Lock (can't be selected on the canvas)", l.locked ? '🔒' : '·', (x) => (x.locked = !x.locked)),
     );
+    const twist = document.createElement('span');
+    twist.className = 'ltwist';
+    if (l.type === 'group') {
+      twist.textContent = l.open ? '▾' : '▸';
+      twist.title = l.open ? 'Fold' : 'Unfold';
+      // folding is a view setting (saved with the project, but not an undo step)
+      twist.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const f = findLayer(doc, l.id);
+        if (f?.layer.type === 'group') f.layer.open = !f.layer.open;
+        this.render();
+      });
+    }
+    r.append(twist);
     if (this.renaming === l.id) {
       const input = document.createElement('input');
       input.type = 'text';
@@ -246,7 +343,7 @@ export class SkinPanel {
     } else {
       const name = document.createElement('span');
       name.className = 'lname';
-      name.textContent = `${l.type === 'group' ? '▸ ' : ''}${l.name}`;
+      name.textContent = l.type === 'group' ? `${l.name} (${l.children.length})` : l.name;
       name.title = 'Double-click to rename';
       name.addEventListener('dblclick', (e) => {
         e.stopPropagation();
@@ -255,7 +352,19 @@ export class SkinPanel {
       });
       r.append(name);
     }
+    if (l.opacity < 1) {
+      const op = document.createElement('span');
+      op.className = 'lop';
+      op.textContent = `${Math.round(l.opacity * 100)}%`;
+      op.title = 'Opacity';
+      r.append(op);
+    }
+    r.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || (e.target as HTMLElement).closest('.ltog, .ltwist, input')) return;
+      this.press = { id: l.id, x: e.clientX, y: e.clientY, dragging: false };
+    });
     r.addEventListener('click', (e) => {
+      if (this.swallowClick) return;
       const sel = this.tools.selection;
       this.tools.select(e.shiftKey ? (sel.includes(l.id) ? sel.filter((id) => id !== l.id) : [...sel, l.id]) : [l.id]);
     });

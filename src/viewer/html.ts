@@ -102,6 +102,12 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   .lrow.hidden .lname { opacity: .45; }
   .lrow .ltog { width: 16px; text-align: center; opacity: .8; }
   .lrow .lname { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+  .lrow .ltwist { width: 12px; text-align: center; opacity: .8; }
+  .lrow .lop { opacity: .6; font-size: 90%; }
+  .lrow.drop-above { box-shadow: inset 0 2px 0 var(--vscode-focusBorder, #007fd4); }
+  .lrow.drop-below { box-shadow: inset 0 -2px 0 var(--vscode-focusBorder, #007fd4); }
+  .lrow.drop-into { outline: 1px solid var(--vscode-focusBorder, #007fd4); outline-offset: -1px; }
+  #layerList.dragging .lrow { cursor: grabbing; }
   .lrow input.lname { font: inherit; color: inherit; background: var(--vscode-input-background, #3c3c3c); border: 1px solid var(--vscode-focusBorder, #007fd4); padding: 0 2px; }
   #skinProps label { display: flex; justify-content: space-between; gap: 6px; align-items: center; }
   #skinProps input[type=range] { width: 110px; }
@@ -205,6 +211,8 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
     <button id="layerDown" type="button" title="Lower the selected layers">▼</button>
     <button id="layerDup" type="button" title="Duplicate (Ctrl+D)">⧉</button>
     <button id="layerDel" type="button" title="Delete (Del)">🗑</button>
+    <button id="layerGroup" type="button" title="Group the selected layers (G)">Group</button>
+    <button id="layerUngroup" type="button" title="Ungroup the selected groups (Shift+G)">Ungroup</button>
   </div>
   <div id="layerList"></div>
   <div id="skinPlace" title="Exact placement in pixels of the export size (centre, size), rotation in degrees">

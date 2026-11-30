@@ -3,10 +3,14 @@
 // outlines, handles, drawing guides). Edits go through the host (main.ts), which keeps the undo history and
 // redraws the skin. Pan/zoom/locate stay in skinView. Geometry lives in ../skin/transform.
 import {
+  ancestors,
   effectiveFlags,
   findLayer,
+  groupLayers,
   idMaker,
   newLayerId,
+  outermost,
+  ungroupLayers,
   walkLayers,
   type SkinDoc,
   type SkinLayer,
@@ -128,7 +132,7 @@ export class SkinTools {
       if (this.tool === 'polygon' && this.poly) {
         e.preventDefault();
         this.closePolygon();
-      } else if (this.tool === 'select') this.editPointAt(e);
+      } else if (this.tool === 'select' && !this.editPointAt(e)) this.enterGroupAt(e);
     });
   }
 
@@ -186,6 +190,33 @@ export class SkinTools {
     return undefined;
   }
 
+  /**
+   * The layer a click selects: the shape's outermost group, unless the selection is already inside that group
+   * (then the layer at that level), like Figma. Double-click goes one level deeper (enterGroupAt).
+   */
+  pickLayer(uv: UV): SkinLayer | undefined {
+    const doc = this.host.doc();
+    const s = this.pick(uv);
+    if (!doc || !s) return undefined;
+    const path: SkinLayer[] = [...(ancestors(doc, s.id) ?? []), s];
+    const entered = new Set(this.selection.flatMap((id) => (ancestors(doc, id) ?? []).map((g) => g.id)));
+    let depth = 0;
+    while (depth < path.length - 1 && entered.has(path[depth]!.id)) depth++;
+    return path[depth];
+  }
+
+  /** Double-click: select the layer one level deeper than the selection under the pointer (into a group). */
+  private enterGroupAt(e: MouseEvent): void {
+    const doc = this.host.doc();
+    const s = doc && this.pick(this.uvOf(e));
+    if (!doc || !s) return;
+    const path: SkinLayer[] = [...(ancestors(doc, s.id) ?? []), s];
+    let j = -1;
+    path.forEach((l, i) => this.selection.includes(l.id) && (j = i));
+    const next = path[Math.min(j + 1, path.length - 1)]!;
+    if (this.selection.length !== 1 || this.selection[0] !== next.id) this.select([next.id]);
+  }
+
   private down(e: PointerEvent): void {
     // left button only; Ctrl = locate, Alt = pan (skinView)
     if (e.button !== 0 || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -199,7 +230,7 @@ export class SkinTools {
         this.startHandle(doc, handle, uv, e);
         return;
       }
-      const hit = this.pick(uv);
+      const hit = this.pickLayer(uv);
       if (!hit) {
         if (!e.shiftKey) this.select([]);
         return;
@@ -454,11 +485,11 @@ export class SkinTools {
     });
   }
 
-  /** Double-click with one polygon/line selected: on a point removes it, on an edge adds one there. */
-  private editPointAt(e: MouseEvent): void {
+  /** Double-click with one polygon/line selected: on a point removes it, on an edge adds one there. Returns whether it did. */
+  private editPointAt(e: MouseEvent): boolean {
     const doc = this.host.doc();
     const t = doc && this.target(doc);
-    if (!doc || t?.kind !== 'points') return;
+    if (!doc || t?.kind !== 'points') return false;
     const W = doc.width;
     const H = doc.height;
     const uv = this.uvOf(e);
@@ -467,7 +498,7 @@ export class SkinTools {
     const id = t.shape.id;
     const at = pointNear(t.shape, p, tol, W, H);
     const seg = at === undefined ? segmentNear(t.shape, p, tol, W, H) : undefined;
-    if (at === undefined && !seg) return;
+    if (at === undefined && !seg) return false;
     e.preventDefault();
     this.host.edit((d) => {
       const f = findLayer(d, id);
@@ -475,6 +506,7 @@ export class SkinTools {
       if (at !== undefined) removePoint(f.layer, at);
       else insertPoint(f.layer, seg!.index, seg!.at, W, H);
     });
+    return true;
   }
 
   // ------------------------------------------------------------------ polygon
@@ -543,9 +575,31 @@ export class SkinTools {
 
   // ------------------------------------------------------------------ selection edits
 
-  /** Selected layers that can be changed (not locked). */
+  /** Selected layers that can be changed (not locked), outermost only (a layer inside a selected group moves with it). */
   editable(doc: SkinDoc): SkinLayer[] {
-    return this.selection.map((id) => findLayer(doc, id)?.layer).filter((l): l is SkinLayer => !!l && !effectiveFlags(doc, l.id).locked);
+    return outermost(doc, this.selection)
+      .map((id) => findLayer(doc, id)!.layer)
+      .filter((l) => !effectiveFlags(doc, l.id).locked);
+  }
+
+  /** G: the selected layers into a new group (where the topmost of them was); the group becomes the selection. */
+  groupSelection(): void {
+    const doc = this.host.doc();
+    const ids = doc ? this.editable(doc).map((l) => l.id) : [];
+    if (!ids.length) return;
+    let id: string | undefined;
+    this.host.edit((d) => (id = groupLayers(d, ids, newLayerId(d))));
+    if (id) this.select([id]);
+  }
+
+  /** Shift+G: the selected groups are replaced by their children, which become the selection. */
+  ungroupSelection(): void {
+    const doc = this.host.doc();
+    const ids = doc ? this.editable(doc).map((l) => l.id) : [];
+    if (!doc || !ids.some((id) => findLayer(doc, id)?.layer.type === 'group')) return;
+    let out: string[] = [];
+    this.host.edit((d) => (out = ungroupLayers(d, ids)));
+    this.select(out);
   }
 
   nudge(du: number, dv: number): void {
@@ -576,7 +630,7 @@ export class SkinTools {
     const copies: string[] = [];
     this.host.edit((d) => {
       const nextId = idMaker(d);
-      for (const id of this.selection) {
+      for (const id of outermost(d, this.selection)) {
         const f = findLayer(d, id);
         if (!f) continue;
         const copy = JSON.parse(JSON.stringify(f.layer)) as SkinLayer;

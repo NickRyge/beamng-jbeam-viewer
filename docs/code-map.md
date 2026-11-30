@@ -56,7 +56,8 @@ src/
                             cursorForPart/partSrc (focus a part picked in the viewer), beamDetails (beam card)
   util/pmap.ts              Promise map with a concurrency limit
   skin/project.ts           Skin project document (pure, shared with the webview): SkinDoc with layers (shapes, groups),
-                            blank skin, parse/validate, serialize, layer tree helpers (walk/find/ids/effective flags),
+                            blank skin, parse/validate, serialize, layer tree helpers (walk/find/ids/effective flags,
+                            ancestors/outermost) and tree edits (group, ungroup, move above/below/into),
                             export file names (<name>.png, _metallic, _roughness)
   skin/transform.ts         Skin geometry in document pixels (pure): resize a box by a handle, rotate/scale layers about a
                             pivot, polygon point move/insert/remove, placement (centre/size/rotation) get/set
@@ -80,9 +81,11 @@ src/
     skinView.ts             Skin editor flat view: own WebGL context, pan/zoom, channel view, layout/mask/reference guides,
                             screenMap (UV -> canvas pixels)
     skinTools.ts            Skin editor tools on the flat view: select/move, rect/ellipse/polygon/line, picking (Path2D),
-                            handles (resize/rotate/point/scale), selection edits (nudge/delete/duplicate), overlay
+                            group-aware picking (click = outermost group, double-click = one level in), handles
+                            (resize/rotate/point/scale), selection edits (nudge/delete/duplicate/group/ungroup), overlay
                             (outlines, handles, polygon guide); edits via ToolHost
-    skinPanel.ts            Skin editor layers list (visibility, lock, rename, restack), placement of the selection
+    skinPanel.ts            Skin editor layers list (visibility, lock, rename, restack, fold, drag rows to reorder/nest,
+                            group/ungroup buttons), placement of the selection
                             (X/Y/W/H/rotation in export pixels, opacity) + fill of the selection
     locate.ts               Skin editor "where is this?" markers (blinking ring sprites, on top) for the car and the flat
                             view; the lookups are MeshLayer.skinUvAt (car hit -> skin UV) and skinPointsAt (UV -> car spots)

@@ -3,7 +3,23 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { exportDir, pngSize, readProject, writeExport, writeProject } from '../src/skin/files';
-import { blankSkin, effectiveFlags, exportFileNames, idMaker, nameFromFile, parseSkinDoc, safeName, serializeSkinDoc, type SkinDoc } from '../src/skin/project';
+import {
+  ancestors,
+  blankSkin,
+  effectiveFlags,
+  exportFileNames,
+  groupLayers,
+  idMaker,
+  moveLayers,
+  nameFromFile,
+  outermost,
+  parseSkinDoc,
+  safeName,
+  serializeSkinDoc,
+  ungroupLayers,
+  type SkinDoc,
+  type SkinLayer,
+} from '../src/skin/project';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'skin-project-'));
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -83,6 +99,76 @@ describe('skin layers', () => {
     expect(effectiveFlags(doc, 'l1')).toEqual({ visible: true, locked: false });
     expect(effectiveFlags(doc, 'l3')).toEqual({ visible: false, locked: true });
     expect(effectiveFlags(doc, 'nope')).toEqual({ visible: false, locked: true });
+  });
+});
+
+describe('skin layer tree edits (S2c)', () => {
+  const mat = { color: '#000714', metallic: 0.08, roughness: 0.48 };
+  const r = (id: string, opacity = 1): SkinLayer => ({ id, name: id, visible: true, locked: false, opacity, type: 'shape', kind: 'rect', rotation: 0, box: { x: 0.5, y: 0.5, w: 0.1, h: 0.1 }, material: mat });
+  const g = (id: string, children: SkinLayer[], extra: Partial<SkinLayer> = {}): SkinLayer => ({ id, name: id, visible: true, locked: false, opacity: 1, type: 'group', open: true, children, ...extra }) as SkinLayer;
+  // draw order: a, G(b, c), d  (d on top)
+  const make = (): SkinDoc => ({ ...blankSkin('etk800'), layers: [r('a'), g('G', [r('b'), r('c')]), r('d')] });
+  /** the tree as nested id lists, draw order */
+  const shape = (ls: SkinLayer[]): unknown[] => ls.map((l) => (l.type === 'group' ? { [l.id]: shape(l.children) } : l.id));
+
+  it('finds ancestors and keeps only outermost ids, in draw order', () => {
+    const doc = make();
+    expect(ancestors(doc, 'c')!.map((x) => x.id)).toEqual(['G']);
+    expect(ancestors(doc, 'a')).toEqual([]);
+    expect(ancestors(doc, 'zz')).toBeUndefined();
+    expect(outermost(doc, ['d', 'c', 'G', 'zz', 'a'])).toEqual(['a', 'G', 'd']);
+  });
+
+  it('groups layers in place of the topmost one, keeping their order, across lists', () => {
+    let doc = make();
+    expect(groupLayers(doc, ['d', 'a'], 'N')).toBe('N');
+    expect(shape(doc.layers)).toEqual([{ G: ['b', 'c'] }, { N: ['a', 'd'] }]);
+    expect(doc.layers[1]).toMatchObject({ name: 'Group N', visible: true, opacity: 1, open: true });
+    // a child of G with a top-level layer: the group lands where the topmost (d) was
+    doc = make();
+    groupLayers(doc, ['c', 'a', 'd'], 'N', 'Mine');
+    expect(shape(doc.layers)).toEqual([{ G: ['b'] }, { N: ['a', 'c', 'd'] }]);
+    // inside a group: stays inside
+    doc = make();
+    groupLayers(doc, ['b', 'c'], 'N');
+    expect(shape(doc.layers)).toEqual(['a', { G: [{ N: ['b', 'c'] }] }, 'd']);
+    expect(groupLayers(doc, ['nope'], 'X')).toBeUndefined();
+  });
+
+  it('ungroups in place, passing opacity, hidden and locked down', () => {
+    const doc: SkinDoc = { ...blankSkin('etk800'), layers: [r('a'), g('G', [r('b', 0.5), r('c')], { opacity: 0.5, visible: false, locked: true }), r('d')] };
+    expect(ungroupLayers(doc, ['G', 'd'])).toEqual(['b', 'c', 'd']);
+    expect(shape(doc.layers)).toEqual(['a', 'b', 'c', 'd']);
+    expect(doc.layers.slice(1, 3).map((l) => [l.opacity, l.visible, l.locked])).toEqual([
+      [0.25, false, true],
+      [0.5, false, true],
+    ]);
+  });
+
+  it('moves layers above / below / into, keeping their order; refuses moves into themselves', () => {
+    let doc = make();
+    expect(moveLayers(doc, ['a'], 'd', 'above')).toBe(true);
+    expect(shape(doc.layers)).toEqual([{ G: ['b', 'c'] }, 'd', 'a']);
+    doc = make();
+    expect(moveLayers(doc, ['d', 'a'], 'b', 'below')).toBe(true);
+    expect(shape(doc.layers)).toEqual([{ G: ['a', 'd', 'b', 'c'] }]);
+    doc = make();
+    (doc.layers[1] as { open: boolean }).open = false;
+    expect(moveLayers(doc, ['a'], 'G', 'into')).toBe(true);
+    expect(shape(doc.layers)).toEqual([{ G: ['b', 'c', 'a'] }, 'd']);
+    expect((doc.layers[0] as { open: boolean }).open).toBe(true);
+    // out of a group to the top of the document
+    doc = make();
+    expect(moveLayers(doc, ['b'], undefined, 'above')).toBe(true);
+    expect(shape(doc.layers)).toEqual(['a', { G: ['c'] }, 'd', 'b']);
+    // refused: into itself, into its own child, into a shape, onto itself
+    doc = make();
+    const before = JSON.stringify(doc.layers);
+    expect(moveLayers(doc, ['G'], 'b', 'above')).toBe(false);
+    expect(moveLayers(doc, ['G'], 'G', 'into')).toBe(false);
+    expect(moveLayers(doc, ['a'], 'd', 'into')).toBe(false);
+    expect(moveLayers(doc, ['a', 'd'], 'd', 'below')).toBe(false);
+    expect(JSON.stringify(doc.layers)).toBe(before);
   });
 });
 

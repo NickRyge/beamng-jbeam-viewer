@@ -157,6 +157,121 @@ export function effectiveFlags(doc: SkinDoc, id: string): { visible: boolean; lo
   return { visible: path.every((l) => l.visible), locked: path.some((l) => l.locked) };
 }
 
+/** The groups above a layer, outermost first (empty for a top-level layer; undefined if it isn't there). */
+export function ancestors(doc: SkinDoc, id: string): SkinGroup[] | undefined {
+  const path: SkinGroup[] = [];
+  const find = (list: SkinLayer[]): boolean => {
+    for (const l of list) {
+      if (l.id === id) return true;
+      if (l.type === 'group') {
+        path.push(l);
+        if (find(l.children)) return true;
+        path.pop();
+      }
+    }
+    return false;
+  };
+  return find(doc.layers) ? path : undefined;
+}
+
+/** The ids that exist and have no ancestor among the ids, in draw order (a selected group carries its children). */
+export function outermost(doc: SkinDoc, ids: readonly string[]): string[] {
+  const want = new Set(ids);
+  const out: string[] = [];
+  const visit = (list: SkinLayer[]) => {
+    for (const l of list) {
+      if (want.has(l.id)) out.push(l.id);
+      else if (l.type === 'group') visit(l.children);
+    }
+  };
+  visit(doc.layers);
+  return out;
+}
+
+/** Take layers out of the tree (outermost ids only), returning them in draw order. */
+function detach(doc: SkinDoc, ids: string[]): SkinLayer[] {
+  const out: SkinLayer[] = [];
+  for (const id of ids) {
+    const f = findLayer(doc, id);
+    if (!f) continue;
+    f.list.splice(f.index, 1);
+    out.push(f.layer);
+  }
+  return out;
+}
+
+/**
+ * Put the layers into a new group, which takes the place of the topmost of them (in that layer's list).
+ * Returns the group's id, or undefined when none of the ids exist.
+ */
+export function groupLayers(doc: SkinDoc, ids: readonly string[], groupId: string, name = `Group ${groupId.replace(/^l/, '')}`): string | undefined {
+  const top = outermost(doc, ids);
+  if (!top.length) return undefined;
+  const at = findLayer(doc, top[top.length - 1]!)!;
+  const group: SkinGroup = { id: groupId, name, visible: true, locked: false, opacity: 1, type: 'group', children: [], open: true };
+  at.list[at.index] = group; // holds the place; the topmost layer is re-added below as the last child
+  const rest = detach(doc, top.slice(0, -1));
+  group.children = [...rest, at.layer];
+  return groupId;
+}
+
+/**
+ * Replace each group among the ids by its children, in place. What the group did to its children is kept as
+ * far as layers can carry it: hidden / locked pass down, and the group's opacity multiplies into each child's
+ * (exact for a single child; overlapping children of a see-through group now show through each other).
+ * Returns the ids of the freed children (draw order), plus the non-group ids unchanged.
+ */
+export function ungroupLayers(doc: SkinDoc, ids: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const id of outermost(doc, ids)) {
+    const f = findLayer(doc, id);
+    if (!f) continue;
+    if (f.layer.type !== 'group') {
+      out.push(id);
+      continue;
+    }
+    const g = f.layer;
+    for (const c of g.children) {
+      c.opacity *= g.opacity;
+      if (!g.visible) c.visible = false;
+      if (g.locked) c.locked = true;
+      out.push(c.id);
+    }
+    f.list.splice(f.index, 1, ...g.children);
+  }
+  return out;
+}
+
+/** Where a drop in the layers list puts layers, relative to the row under the pointer (the list shows top first). */
+export type DropPlace = 'above' | 'below' | 'into';
+
+/**
+ * Move layers next to another one (above = drawn after it, below = before it) or into a group (on top of its
+ * children); with no target, to the top of the document. Their order among themselves is kept. Refused (false)
+ * when the target is one of them or inside one of them, or `into` a layer that isn't a group.
+ */
+export function moveLayers(doc: SkinDoc, ids: readonly string[], targetId: string | undefined, place: DropPlace): boolean {
+  const moving = outermost(doc, ids);
+  if (!moving.length) return false;
+  if (targetId !== undefined) {
+    const t = findLayer(doc, targetId);
+    if (!t || (place === 'into' && t.layer.type !== 'group')) return false;
+    const above = ancestors(doc, targetId) ?? [];
+    if (moving.includes(targetId) || above.some((g) => moving.includes(g.id))) return false;
+  }
+  const layers = detach(doc, moving);
+  if (targetId === undefined) {
+    doc.layers.push(...layers);
+    return true;
+  }
+  const t = findLayer(doc, targetId)!;
+  if (place === 'into' && t.layer.type === 'group') {
+    t.layer.children.push(...layers);
+    t.layer.open = true;
+  } else t.list.splice(place === 'above' ? t.index + 1 : t.index, 0, ...layers);
+  return true;
+}
+
 // ---------------------------------------------------------------- parsing
 
 const HEX = /^#[0-9a-f]{6}$/i;
