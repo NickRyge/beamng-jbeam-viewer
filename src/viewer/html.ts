@@ -88,6 +88,8 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   body.skinning #flat { display: block; }
   #flatOverlay { position: absolute; left: 50%; top: 0; width: 50%; height: 100%; display: none; pointer-events: none; }
   body.skinning #flatOverlay { display: block; }
+  #carOverlay { position: absolute; left: 0; top: 0; width: 50%; height: 100%; display: none; pointer-events: none; }
+  body.skinning.oncar #carOverlay { display: block; }
   #skinTools, #skinPanel { position: absolute; display: none; background: var(--vscode-editorWidget-background, #252526); border-radius: 4px; padding: 4px; user-select: none; }
   body.skinning #skinTools, body.skinning #skinPanel { display: flex; flex-direction: column; gap: 3px; }
   #skinTools { left: calc(50% + 8px); top: 110px; }
@@ -207,9 +209,11 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <label title="Darken where the game never shows a skin (the skin mask)"><input type="checkbox" id="gMask" checked> Mask</label>
   <label title="The vehicle's current skin, faded under the canvas, to rebuild it"><input type="checkbox" id="gRef"> Reference <input type="range" id="gRefOpacity" min="0" max="100" value="50"></label>
   <label title="Show the car with studio lighting (metallic, roughness, clear coat)"><input type="checkbox" id="skinLit" checked> Lit car</label>
+  <label title="Show the selection's handles (points, corners, rotate, fade, repeat) on the car and drag them there"><input type="checkbox" id="skinOnCar"> Edit on car</label>
   <button id="skinFit" type="button" title="Show the whole skin image">Fit</button>
 </div>
 <canvas id="flatOverlay"></canvas>
+<canvas id="carOverlay"></canvas>
 <div id="skinTools" title="Tools (keys in brackets). Shift while drawing: square / circle; Shift after a shape keeps the tool.">
   <button id="toolSelect" type="button" data-tool="select" title="Select and move (V). Shift+click adds. Handles: resize (Shift keeps proportions), rotate (Shift snaps to 15°), polygon/line points (double-click a point to remove it, an edge to add one).">Select</button>
   <button id="toolRect" type="button" data-tool="rect" title="Rectangle (R): drag corner to corner">Rect</button>

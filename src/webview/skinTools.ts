@@ -275,8 +275,14 @@ export class SkinTools {
     return true;
   }
 
-  /** The pointer is over this skin UV on the car now: the selection follows. */
-  carMove(uv: UV): void {
+  /** The pointer is over this skin UV on the car now: the selection (or the handle being dragged) follows. */
+  carMove(uv: UV, shift = false): void {
+    const h = this.drag;
+    if (h?.kind === 'handle') {
+      h.moved = true;
+      this.dragHandle(h, uv, shift);
+      return;
+    }
     const d = this.carDrag;
     if (!d) return;
     d.moved = true;
@@ -285,13 +291,19 @@ export class SkinTools {
 
   /** The press on the car is over: one undo step if anything moved. */
   carUp(): void {
+    const h = this.drag;
+    if (h?.kind === 'handle') {
+      this.drag = undefined;
+      if (h.moved) this.host.endLive(true);
+      return;
+    }
     const d = this.carDrag;
     this.carDrag = undefined;
     if (d?.moved) this.host.endLive(true);
   }
 
   get carDragging(): boolean {
-    return !!this.carDrag;
+    return !!this.carDrag || this.drag?.kind === 'handle';
   }
 
   /** The selected, unlocked layers as JSON (where a move starts from). */
@@ -501,6 +513,21 @@ export class SkinTools {
       out.push({ kind: 'repeat', from: scr(c), at: scr([c[0] + rep.step[0] * W, c[1] + rep.step[1] * H]) });
     }
     return out;
+  }
+
+  /** The selection's handles with the skin UV each sits on (for showing and dragging them on the car). */
+  handlesUv(): Array<{ handle: Handle; uv: UV }> {
+    const { ox, oy, k, aspect } = this.view.screenMap();
+    return this.handles().map((handle) => ({ handle, uv: [(handle.at[0] - ox) / (aspect * k), (handle.at[1] - oy) / k] as UV }));
+  }
+
+  /** A press on one of the handles shown on the car, at this skin UV: drag it like on the flat skin. */
+  carHandleDown(handle: Handle, uv: UV): boolean {
+    const doc = this.host.doc();
+    if (!doc || this.tool !== 'select' || !this.target(doc)) return false;
+    this.startHandle(doc, handle, uv, { clientX: 0, clientY: 0 } as PointerEvent);
+    if (this.drag?.kind === 'handle') this.drag.moved = false;
+    return true;
   }
 
   /** The handle under the pointer (points and resize first, then rotate). */

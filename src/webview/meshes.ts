@@ -1089,6 +1089,76 @@ export class MeshLayer {
     return out;
   }
 
+  /**
+   * Where several skin UVs show on the car, in one pass over the skin triangles (the editing handles on the car).
+   * Per UV: every spot (merged within 5 mm), with the surface normal (from the vertex normals, world space) and the
+   * object, so a drag can raycast just that part.
+   */
+  skinPointsAtMany(uvs: Array<[number, number]>): Array<Array<{ point: THREE.Vector3; normal?: THREE.Vector3; obj: THREE.Object3D }>> {
+    const out = uvs.map(() => [] as Array<{ point: THREE.Vector3; normal?: THREE.Vector3; obj: THREE.Object3D }>);
+    if (!uvs.length) return out;
+    const pa = new THREE.Vector3();
+    const pb = new THREE.Vector3();
+    const pc = new THREE.Vector3();
+    const bary = new THREE.Vector3();
+    const q = new THREE.Vector3();
+    const umin = Math.min(...uvs.map((x) => x[0]));
+    const umax = Math.max(...uvs.map((x) => x[0]));
+    const vmin = Math.min(...uvs.map((x) => x[1]));
+    const vmax = Math.max(...uvs.map((x) => x[1]));
+    for (const { obj, inst } of this.objects) {
+      if (!(obj instanceof THREE.Mesh) || inst.kind === 'light' || !obj.visible) continue;
+      const g = obj.geometry as THREE.BufferGeometry;
+      const slots = g.userData.slots as string[] | undefined;
+      const uvB = g.getAttribute('uvB') as THREE.BufferAttribute | undefined;
+      const index = g.getIndex();
+      if (!slots || !uvB || !index) continue;
+      const pos = g.getAttribute('position') as THREE.BufferAttribute;
+      const nor = g.getAttribute('normal') as THREE.BufferAttribute | undefined;
+      obj.updateWorldMatrix(true, false);
+      const nmat = new THREE.Matrix3().getNormalMatrix(obj.matrixWorld);
+      g.groups.forEach((grp, gi) => {
+        if (!isSkinMaterial(this.materialDefs[this.slotKey(slots[grp.materialIndex ?? gi] ?? '', inst)])) return;
+        for (let i = grp.start; i + 2 < grp.start + grp.count; i += 3) {
+          const a = index.getX(i);
+          const b = index.getX(i + 1);
+          const c = index.getX(i + 2);
+          pa.set(uvB.getX(a), uvB.getY(a), 0);
+          pb.set(uvB.getX(b), uvB.getY(b), 0);
+          pc.set(uvB.getX(c), uvB.getY(c), 0);
+          const tu = Math.floor((pa.x + pb.x + pc.x) / 3);
+          const tv = Math.floor((pa.y + pb.y + pc.y) / 3);
+          const x0 = Math.min(pa.x, pb.x, pc.x) - tu;
+          const x1 = Math.max(pa.x, pb.x, pc.x) - tu;
+          const y0 = Math.min(pa.y, pb.y, pc.y) - tv;
+          const y1 = Math.max(pa.y, pb.y, pc.y) - tv;
+          if (x1 < umin || x0 > umax || y1 < vmin || y0 > vmax) continue;
+          uvs.forEach(([u, v], k) => {
+            if (u < x0 || u > x1 || v < y0 || v > y1) return;
+            if (!THREE.Triangle.getBarycoord(q.set(u + tu, v + tv, 0), pa, pb, pc, bary)) return;
+            if (bary.x < -1e-6 || bary.y < -1e-6 || bary.z < -1e-6) return;
+            const point = new THREE.Vector3()
+              .addScaledVector(new THREE.Vector3().fromBufferAttribute(pos, a), bary.x)
+              .addScaledVector(new THREE.Vector3().fromBufferAttribute(pos, b), bary.y)
+              .addScaledVector(new THREE.Vector3().fromBufferAttribute(pos, c), bary.z)
+              .applyMatrix4(obj.matrixWorld);
+            if (out[k]!.some((o) => o.point.distanceTo(point) < 0.005)) return;
+            const normal = nor
+              ? new THREE.Vector3()
+                  .addScaledVector(new THREE.Vector3().fromBufferAttribute(nor, a), bary.x)
+                  .addScaledVector(new THREE.Vector3().fromBufferAttribute(nor, b), bary.y)
+                  .addScaledVector(new THREE.Vector3().fromBufferAttribute(nor, c), bary.z)
+                  .applyMatrix3(nmat)
+                  .normalize()
+              : undefined;
+            out[k]!.push({ point, normal, obj });
+          });
+        }
+      });
+    }
+    return out;
+  }
+
   /** Visible pickable objects (light groups are picked through their sphere). */
   pickables(includeContext = false): THREE.Object3D[] {
     const out: THREE.Object3D[] = [];

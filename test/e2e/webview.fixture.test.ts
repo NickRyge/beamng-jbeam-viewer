@@ -2500,6 +2500,102 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
     expect(h.problems()).toEqual([]);
   }, 60_000);
+
+  it('Skin "Edit on car" (S5): the selection\'s handles show on the car and drag there like on the flat skin', async () => {
+    type H = { kind: string; index?: number; at: [number, number] };
+    type V = {
+      __beamngViewer: {
+        setMode(m: string): void;
+        skinUvScreen(u: number, v: number): [number, number];
+        worldScreen(p: [number, number, number]): [number, number];
+        focus(p: number[], from: number[], dist: number): void;
+        skinCarHandles(): H[];
+      };
+    };
+    type L = { id: string; points?: number[][] };
+    type St = { skin: { doc: { layers: L[] }; selection: string[]; undo: number; locate: { uv?: [number, number] } }; camera: number[] };
+    const state = async () => (await h.state()) as unknown as St;
+    const at = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinUvScreen(a!, b!), [u, v]);
+    const carHandles = () => h.page.evaluate(() => (window as unknown as V).__beamngViewer.skinCarHandles());
+    const dragPx = async ([x0, y0]: [number, number], [x1, y1]: [number, number]) => {
+      await h.page.mouse.move(x0, y0);
+      await h.page.mouse.down();
+      await h.page.mouse.move(x1, y1, { steps: 8 });
+      await h.nextFrames(2);
+      await h.page.mouse.up();
+      await h.nextFrames(2);
+    };
+
+    for (const m of MESSAGES) await h.send(m);
+    await h.nextFrames(2);
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    await h.send({ type: 'skin/result', action: 'new', ok: true, doc: null });
+    await h.page.click('#skinFit');
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.focus([1, 1, 0], [1, 1, 0.6], 2));
+    await h.nextFrames(2);
+    // the skin UV at the cube's middle (locate), then a triangle around it on the flat skin
+    const centre = await h.page.evaluate(() => (window as unknown as V).__beamngViewer.worldScreen([1, 1, 0]));
+    await h.page.keyboard.down('Control');
+    await h.page.mouse.click(...centre);
+    await h.page.keyboard.up('Control');
+    await h.nextFrames(1);
+    const uv = (await state()).skin.locate.uv!;
+    await h.page.keyboard.press('Escape');
+    // a project with a triangle around that spot (the spot is under the side panel on the flat view here)
+    const doc = (await h.state() as unknown as { skin: { doc: Record<string, unknown> } }).skin.doc;
+    const tri = [[uv[0] - 0.04, uv[1] + 0.01], [uv[0] + 0.04, uv[1] + 0.01], [uv[0], uv[1] + 0.06]];
+    await h.send({
+      type: 'skin/result',
+      action: 'open',
+      ok: true,
+      path: 'C:/x/tri.skin.json',
+      doc: { ...doc, layers: [{ id: 'l1', name: 'Tri', visible: true, locked: false, opacity: 1, type: 'shape', kind: 'polygon', rotation: 0, points: tri, material: { color: '#000714', metallic: 0, roughness: 0.5 } }] } as never,
+    });
+    await h.nextFrames(1);
+    await h.page.click('.lrow[data-id="l1"]');
+    await h.nextFrames(1);
+    const before = (await state()).skin.doc.layers[0]!.points!;
+
+    // off: nothing on the car
+    expect(await carHandles()).toEqual([]);
+    await h.page.check('#skinOnCar');
+    await h.nextFrames(2);
+    const hs = await carHandles();
+    const points = hs.filter((x) => x.kind === 'point');
+    // every point shows (the fixture's cube faces all use the same skin UVs, so a point can show on several faces)
+    expect(new Set(points.map((x) => x.index))).toEqual(new Set([0, 1, 2]));
+    const near = (a: [number, number], b: [number, number]) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+    expect(await h.page.locator('#hud').innerText()).toContain('handle(s) shown on the car');
+
+    // drag point 0 on the car: that point moves on the skin, the others stay, the camera holds still
+    const cam0 = (await state()).camera;
+    // point 0 on the face towards the camera (the one nearest the cube's middle on screen)
+    const p0 = points.filter((x) => x.index === 0).sort((a, b) => near(a.at, centre) - near(b.at, centre))[0]!;
+    // halfway towards the triangle's middle on screen (stays on the skinned part of the face)
+    const pick = (i: number) => points.filter((x) => x.index === i).sort((a, b) => near(a.at, p0.at) - near(b.at, p0.at))[0]!.at;
+    const mid: [number, number] = [(p0.at[0] + pick(1)[0] + pick(2)[0]) / 3, (p0.at[1] + pick(1)[1] + pick(2)[1]) / 3];
+    const target: [number, number] = [(p0.at[0] + mid[0]) / 2, (p0.at[1] + mid[1]) / 2];
+    await dragPx(p0.at, target);
+    const s = (await state()).skin;
+    const after = s.doc.layers[0]!.points!;
+    expect(Math.hypot(after[0]![0]! - before[0]![0]!, after[0]![1]! - before[0]![1]!)).toBeGreaterThan(0.005);
+    expect(after[1]).toEqual(before[1]);
+    expect(after[2]).toEqual(before[2]);
+    expect((await state()).camera).toEqual(cam0);
+    // the handle follows on the car
+    const moved = (await carHandles()).filter((x) => x.kind === 'point' && x.index === 0).sort((a, b) => near(a.at, target) - near(b.at, target))[0]!;
+    expect(near(moved.at, target)).toBeLessThan(6);
+    // one undo step
+    await h.page.keyboard.press('Control+z');
+    await h.nextFrames(1);
+    expect((await state()).skin.doc.layers[0]!.points).toEqual(before);
+
+    await h.page.uncheck('#skinOnCar');
+    await h.nextFrames(1);
+    expect(await carHandles()).toEqual([]);
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
 });
 
 /** Edit focus on part /car of the fixture: node a and beam b-c on the cursor line, wheel node c attached, d mesh-bound. */

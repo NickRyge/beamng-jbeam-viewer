@@ -20,7 +20,7 @@ import { blankSkin, SkinRaster, type SkinDoc } from './skinEdit';
 import { effectiveFlags, EXPORT_WIDTHS, findLayer, imageFiles, insertLayers, LAYER_CLIP_MARK, outermost, parseLayerClip, type LayerClip, type SkinLayer, type SkinPreset } from '../skin/project';
 import { LocateMarkers } from './locate';
 import { SkinPanel } from './skinPanel';
-import { SkinTools, TOOL_KEYS, type SkinTool, type ToolHost } from './skinTools';
+import { SkinTools, TOOL_KEYS, type Handle, type SkinTool, type ToolHost } from './skinTools';
 import { SkinView } from './skinView';
 import { centre, groupTransform, mirrorPartNames, mirrorPartner, mirrorX, selectionAxes, type Vec3 } from './groupEdit';
 import { MeshLayer, type Instance, type MaterialInfo, type MeshTier, type ViewLayer } from './meshes';
@@ -224,6 +224,7 @@ renderer.setAnimationLoop(() => {
   if (skinMode) {
     timed('flat', () => skinView?.render());
     timed('overlay', () => skinTools?.drawOverlay());
+    timed('carOverlay', drawCarHandles);
   }
 });
 
@@ -1055,6 +1056,99 @@ function skinUvFromCar(ev: MouseEvent, on?: THREE.Object3D): { uv: [number, numb
   return at && hit ? { uv: at.uv, mesh: at.mesh, obj: hit.object } : undefined;
 }
 
+/** "Edit on car": the selection's handles shown (and draggable) on the car. */
+const onCarToggle = $<HTMLInputElement>('skinOnCar');
+const carOverlay = $<HTMLCanvasElement>('carOverlay');
+onCarToggle.addEventListener('change', () => {
+  document.body.classList.toggle('oncar', onCarToggle.checked);
+  carHandleKey = '';
+  renderHud();
+});
+/** Handles on the car: 3D spots per handle (recomputed when the handles move), and where they were drawn last. */
+let carHandleKey = '';
+let carHandleSpots: Array<{ handle: Handle; uv: [number, number]; point: THREE.Vector3; normal?: THREE.Vector3; obj: THREE.Object3D }> = [];
+let carHandleDrawn: Array<{ spot: (typeof carHandleSpots)[number]; x: number; y: number }> = [];
+/** Which spots the camera sees (not covered by their own part), for the camera and handles they were worked out for. */
+let carHandleSeen: { key: string; seen: boolean[] } = { key: '', seen: [] };
+const seenRay = new THREE.Raycaster();
+
+/** A spot is seen when the first hit along the ray from the camera to it, on its own part, is the spot itself. */
+function spotSeen(s: (typeof carHandleSpots)[number]): boolean {
+  const dir = s.point.clone().sub(camera.position);
+  const dist = dir.length();
+  seenRay.set(camera.position, dir.normalize());
+  seenRay.far = dist + 0.01;
+  const hit = seenRay.intersectObject(s.obj, false)[0];
+  return !hit || hit.distance >= dist - 0.005;
+}
+
+/** Draw the selection's handles on the car (once per frame, Skin mode with "Edit on car"). */
+function drawCarHandles(): void {
+  const c = carOverlay;
+  const r = canvas.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  if (c.width !== Math.round(r.width * dpr) || c.height !== Math.round(r.height * dpr)) {
+    c.width = Math.round(r.width * dpr);
+    c.height = Math.round(r.height * dpr);
+  }
+  const ctx = c.getContext('2d')!;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, c.width, c.height);
+  carHandleDrawn = [];
+  if (!skinMode || !onCarToggle.checked || !skinTools) return;
+  const hs = skinTools.handlesUv();
+  const key = hs.map((x) => `${x.handle.kind}:${x.uv[0].toFixed(5)},${x.uv[1].toFixed(5)}`).join('|');
+  if (key !== carHandleKey) {
+    carHandleKey = key;
+    const spots = meshes.skinPointsAtMany(hs.map((x) => x.uv));
+    carHandleSpots = hs.flatMap((x, i) => spots[i]!.map((s) => ({ handle: x.handle, uv: x.uv, ...s })));
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const v = new THREE.Vector3();
+  const seenKey = `${key}|${camera.matrixWorld.elements.map((e) => e.toFixed(4)).join(',')}`;
+  if (carHandleSeen.key !== seenKey) carHandleSeen = { key: seenKey, seen: carHandleSpots.map(spotSeen) };
+  carHandleSpots.forEach((s, i) => {
+    // facing away from the camera, or covered by its own part (the far side of the body): not shown
+    if (s.normal && s.normal.dot(v.copy(s.point).sub(camera.position)) > 0) return;
+    if (!carHandleSeen.seen[i]) return;
+    v.copy(s.point).project(camera);
+    if (v.z > 1 || Math.abs(v.x) > 1.05 || Math.abs(v.y) > 1.05) return;
+    const x = ((v.x + 1) / 2) * r.width;
+    const y = ((1 - v.y) / 2) * r.height;
+    carHandleDrawn.push({ spot: s, x, y });
+    const h = s.handle;
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = h.kind === 'fade' ? '#ff9f1c' : h.kind === 'repeat' ? '#2ec4b6' : '#3ea6ff';
+    ctx.fillStyle = h.kind === 'fade' && !h.end ? '#ff9f1c' : '#fff';
+    ctx.beginPath();
+    if (h.kind === 'rotate' || h.kind === 'repeat') ctx.arc(x, y, 5, 0, Math.PI * 2);
+    else if (h.kind === 'fade') {
+      ctx.moveTo(x, y - 5);
+      ctx.lineTo(x + 5, y);
+      ctx.lineTo(x, y + 5);
+      ctx.lineTo(x - 5, y);
+      ctx.closePath();
+    } else ctx.rect(x - 4, y - 4, 8, 8);
+    ctx.fill();
+    ctx.stroke();
+  });
+}
+
+/** The handle drawn on the car under the pointer (within 8 px), if any. */
+function carHandleAt(ev: MouseEvent): (typeof carHandleSpots)[number] | undefined {
+  const r = canvas.getBoundingClientRect();
+  let best: (typeof carHandleSpots)[number] | undefined;
+  let bd = 8;
+  for (const d of carHandleDrawn) {
+    const dist = Math.hypot(d.x - (ev.clientX - r.left), d.y - (ev.clientY - r.top));
+    if (dist < bd) {
+      bd = dist;
+      best = d.spot;
+    }
+  }
+  return best;
+}
+
 /** A layer being moved on the car: the part it started on and the last UV taken. */
 let carSkinDrag: { obj: THREE.Object3D; last: [number, number]; pending?: PointerEvent } | undefined;
 /** A UV jump bigger than this between two pointer events is a seam on the skin layout, not a move. */
@@ -1065,6 +1159,14 @@ canvas.addEventListener(
   'pointerdown',
   (ev) => {
     if (!skinMode || !skinTools || ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    // a handle shown on the car (Edit on car) wins over the layer under it
+    const spot = onCarToggle.checked ? carHandleAt(ev) : undefined;
+    if (spot && skinTools.carHandleDown(spot.handle, spot.uv)) {
+      controls.enabled = false;
+      carSkinDrag = { obj: spot.obj, last: spot.uv };
+      canvas.setPointerCapture(ev.pointerId);
+      return;
+    }
     const at = skinUvFromCar(ev);
     if (!at || !skinTools.carDown(at.uv, ev.shiftKey)) return;
     controls.enabled = false;
@@ -1089,7 +1191,7 @@ canvas.addEventListener('pointermove', (ev) => {
     const at = skinUvFromCar(e, d.obj);
     if (!at || Math.hypot(at.uv[0] - d.last[0], at.uv[1] - d.last[1]) > CAR_SEAM_JUMP) return;
     d.last = at.uv;
-    skinTools?.carMove(at.uv);
+    skinTools?.carMove(at.uv, e.shiftKey);
   });
 });
 canvas.addEventListener('pointerup', (ev) => {
@@ -1556,7 +1658,7 @@ function skinHud(): string[] {
     }
   }
   lines.push('Flat view: wheel = zoom, right/middle drag (or Alt+drag) = pan. Ctrl+click the car or the flat skin: the same spot blinks in both.');
-  lines.push('On the car: click a layer to select it (Shift adds), drag it along the body; drag elsewhere turns the camera; arrows nudge.');
+  lines.push(`On the car: click a layer to select it (Shift adds), drag it along the body; drag elsewhere turns the camera; arrows nudge.${onCarToggle.checked ? ` Edit on car: ${carHandleDrawn.length} handle(s) shown on the car, drag them like on the flat skin.` : ' Tick "Edit on car" to get the handles on the car.'}`);
   if (skinTools) lines.push('Images: Ctrl+V pastes a picture from the clipboard (or I / Image… picks a file); corner handles keep its proportions (Shift frees them); "Tint" paints the fill colour through it.');
   if (skinTools) lines.push('Ctrl+C / Ctrl+X / Ctrl+V copy, cut and paste layers (also into another project); Ctrl+A selects all; Ctrl+D duplicates.');
   if (skinTools) lines.push('Repeat: tick Repeat in the panel; set the count, drag the teal handle on the second copy for the spacing. A fade on it covers the whole row.');
@@ -2430,6 +2532,11 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
     const m = skinView!.screenMap();
     const r = flatCanvas.getBoundingClientRect();
     return [r.left + m.ox + u * m.aspect * m.k, r.top + m.oy + v * m.k];
+  },
+  /** The handles drawn on the car (Edit on car), in page coordinates. */
+  skinCarHandles: () => {
+    const r = canvas.getBoundingClientRect();
+    return carHandleDrawn.map((d) => ({ ...d.spot.handle, at: [r.left + d.x, r.top + d.y] as [number, number] }));
   },
   /** The selection's handles in page coordinates (skin editor, select tool). */
   skinHandles: () => {
