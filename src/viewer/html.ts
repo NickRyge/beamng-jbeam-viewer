@@ -108,46 +108,71 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   body.skinning .skinSplit { display: block; }
   #splitCar { left: var(--skin-car); }
   #splitDock { left: calc(100% - var(--skin-dock)); }
-  #skinPanel .head { display: flex; gap: 3px; align-items: center; }
+  #skinPanel { overflow: hidden; padding: 0; gap: 0; }
+  #skinPanel .head { display: flex; gap: 3px; align-items: center; padding: 4px; border-bottom: 1px solid var(--vscode-panel-border, #444); }
   #skinPanel .head b { flex: 1; }
-  #layerList { overflow-y: auto; min-height: 40px; max-height: 45vh; }
-  .lrow { display: flex; gap: 4px; align-items: center; padding: 2px 4px; cursor: pointer; border-radius: 2px; white-space: nowrap; }
-  .lrow:hover { background: var(--vscode-list-hoverBackground, #2a2d2e); }
-  .lrow.sel { background: var(--vscode-list-activeSelectionBackground, #04395e); }
+  #layerList { flex: 1; overflow-y: auto; min-height: 40px; padding: 2px 0; }
+  .lrow, .lrow-bg { display: flex; gap: 4px; align-items: center; padding: 2px 4px; cursor: pointer; white-space: nowrap; border-left: 3px solid transparent; }
+  .lrow:hover, .lrow-bg:hover { background: var(--vscode-list-hoverBackground, #2a2d2e); }
+  .lrow.sel, .lrow-bg.sel { background: var(--vscode-list-activeSelectionBackground, #04395e); color: var(--vscode-list-activeSelectionForeground, #fff); border-left-color: var(--vscode-focusBorder, #3ea6ff); }
   .lrow.hidden .lname { opacity: .45; }
   .lrow .ltog { width: 16px; text-align: center; opacity: .8; }
-  .lrow .lname { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+  .lrow .lname, .lrow-bg .lname { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+  .lrow-bg .lname { font-style: italic; }
   .lrow .ltwist { width: 12px; text-align: center; opacity: .8; }
   .lrow .lop { opacity: .6; font-size: 90%; }
+  .lsw { width: 16px; height: 12px; border-radius: 2px; flex: none; border: 1px solid rgba(128,128,128,.6); font-size: 10px; line-height: 12px; text-align: center; box-sizing: border-box; }
+  .lsw.icon { border: 0; }
+  .lsw.pat { background-image: repeating-linear-gradient(45deg, transparent 0 2px, rgba(255,255,255,.55) 2px 3px); }
+  .lfx { font-size: 10px; font-style: italic; font-weight: 600; color: var(--vscode-textLink-foreground, #3ea6ff); }
+  /* Photoshop-style effect lines under a layer: click one to open the layer at that setting */
+  .fxl { padding: 1px 4px 1px 0; font-size: 11px; opacity: .75; cursor: pointer; white-space: nowrap; }
+  .fxl:hover { opacity: 1; background: var(--vscode-list-hoverBackground, #2a2d2e); }
   .lrow.drop-above { box-shadow: inset 0 2px 0 var(--vscode-focusBorder, #007fd4); }
   .lrow.drop-below { box-shadow: inset 0 -2px 0 var(--vscode-focusBorder, #007fd4); }
   .lrow.drop-into { outline: 1px solid var(--vscode-focusBorder, #007fd4); outline-offset: -1px; }
   #layerList.dragging .lrow { cursor: grabbing; }
   .lrow input.lname { font: inherit; color: inherit; background: var(--vscode-input-background, #3c3c3c); border: 1px solid var(--vscode-focusBorder, #007fd4); padding: 0 2px; }
-  #skinProps label { display: flex; justify-content: space-between; gap: 6px; align-items: center; }
-  #skinProps input[type=range] { width: 110px; }
-  #skinProps input[type=number] { width: 60px; }
-  #skinPlace { display: none; }
-  #skinPlace.on { display: block; }
-  #skinRepeat { display: none; }
-  #skinRepeat.on { display: block; }
-  /* off: only the checkbox row, so the panel covers as little of the skin as possible */
-  #skinRepeat.off .grid, #skinFade.off label:not(:first-child), #skinFade.off button { display: none; }
+  /* the style card: opens in the list right under the selected layer, with the same blue edge */
+  #styleCard { display: none; margin: 0 0 6px; border-left: 3px solid var(--vscode-focusBorder, #3ea6ff); background: var(--vscode-editor-background, #1e1e1e); }
+  #styleCard.on { display: block; }
+  #styleCard .ch { display: flex; gap: 6px; align-items: center; padding: 5px 6px; border-bottom: 1px solid var(--vscode-panel-border, #444); }
+  #styleCard .ch .grow { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #styleNote { padding: 2px 6px 4px; opacity: .7; font-size: 11px; white-space: normal; }
+  #styleNote:empty { display: none; }
+  .ssec { border-bottom: 1px solid var(--vscode-panel-border, #444); }
+  .ssec .sh { display: flex; gap: 6px; align-items: center; padding: 4px 6px; cursor: pointer; font-weight: 600; }
+  .ssec .sh .tw { width: 10px; font-size: 10px; opacity: .7; }
+  .ssec .sh .st { flex: 1; }
+  .ssec .sb { padding: 0 6px 6px; display: flex; flex-direction: column; gap: 3px; }
+  .ssec.off .sb, .ssec.folded .sb { display: none; }
+  #styleCard.bg .ssec:not(#skinBgProps), #styleCard:not(.bg) #skinBgProps { display: none; }
+  #styleCard label { display: flex; justify-content: space-between; gap: 6px; align-items: center; }
+  #styleCard input[type=range] { width: 110px; }
+  #styleCard input[type=number] { width: 64px; }
+  /* on/off switches in the section headers */
+  input.sw { appearance: none; -webkit-appearance: none; width: 26px; height: 14px; margin: 0; border-radius: 7px; background: #555; position: relative; cursor: pointer; flex: none; }
+  input.sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: 50%; background: #ddd; transition: left .12s; }
+  input.sw:checked { background: var(--vscode-button-background, #0e639c); }
+  input.sw:checked::after { left: 14px; background: #fff; }
   #skinProps .row { display: flex; gap: 3px; }
   #presetName { flex: 1; min-width: 0; }
-  #skinFade { display: none; }
-  #skinFade.on { display: block; }
   #skinFade input.bad { outline: 1px solid var(--vscode-inputValidation-errorBorder, #be1100); }
   #fadeStops { width: 150px; }
   #patternProps { display: none; }
-  #patternProps.on { display: block; }
+  #patternProps.on { display: flex; flex-direction: column; gap: 3px; }
   #skinImage { display: none; }
-  #skinImage.on { display: block; }
-  #skinPlace .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 8px; margin: 2px 0; }
-  #skinPlace label { display: flex; justify-content: space-between; gap: 4px; align-items: center; }
-  #skinPlace input[type=number] { width: 70px; }
-  #skinPlace input[type=range] { width: 110px; }
-  #skinPlace input:disabled { opacity: .45; }
+  #skinImage.on { display: flex; flex-direction: column; gap: 3px; }
+  /* right-click menu on a layer row (it does not open the layer) */
+  #layerMenu { position: fixed; display: none; z-index: 10; min-width: 170px; padding: 4px; background: var(--vscode-menu-background, #252526); color: var(--vscode-menu-foreground, #ccc); border: 1px solid var(--vscode-menu-border, #454545); border-radius: 4px; box-shadow: 0 4px 14px rgba(0,0,0,.5); }
+  #layerMenu.on { display: block; }
+  #layerMenu div { display: flex; justify-content: space-between; gap: 14px; padding: 4px 8px; border-radius: 3px; cursor: pointer; white-space: nowrap; }
+  #layerMenu div:hover { background: var(--vscode-menu-selectionBackground, #04395e); color: var(--vscode-menu-selectionForeground, #fff); }
+  #layerMenu div span { opacity: .6; }
+  #layerMenu hr { border: 0; border-top: 1px solid var(--vscode-menu-separatorBackground, #454545); margin: 3px 0; }
+  #skinPlace .grid, #skinRepeat .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 8px; margin: 2px 0; }
+  #skinPlace .grid input[type=number], #skinRepeat .grid input[type=number] { width: 60px; }
+  #styleCard input:disabled { opacity: .45; }
   body.skinning #hud { right: auto; left: 8px; top: calc(var(--skin-top) + 8px); max-width: calc(var(--skin-car) - 24px); }
   /* the top bar spans the window; the Render | JBeam | Skin switch sits on its left end */
   #skinbar { position: absolute; left: 0; right: 0; top: 0; min-height: 34px; box-sizing: border-box; padding: 4px 8px 4px 210px; display: none; gap: 6px; flex-wrap: wrap; align-items: center; background: var(--vscode-titleBar-activeBackground, #2d2d2d); border-bottom: 1px solid var(--vscode-panel-border, #444); }
@@ -215,9 +240,6 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
 <div id="skinbar">
   <span title="Skin project file (.skin.json; default folder: <mod>/skins)"><button id="skinNew" type="button">New</button> <button id="skinOpen" type="button">Open…</button> <button id="skinSave" type="button">Save</button> <button id="skinSaveAs" type="button">Save as…</button></span>
   <span title="Write the colour, metallic and roughness PNGs into the project's folder (<project>/<name>/). Never over the current skin files.">Export <select id="skinSize"></select> <select id="skinData"><option value="red">data: red only</option><option value="grey">data: grey</option></select> <button id="skinExport" type="button" class="primary">Export PNG</button></span>
-  <label title="Background material: colour">Background <input type="color" id="skinColor" value="#ffffff"></label>
-  <label title="Background metallic (0 = paint, 1 = metal)">Metal <input type="range" id="skinMetal" min="0" max="100" step="0.1" value="0"></label>
-  <label title="Background roughness (0 = glossy, 1 = matte)">Rough <input type="range" id="skinRough" min="0" max="100" step="0.1" value="50"></label>
   <label title="Which map the flat view shows">View <select id="skinChannel"><option value="0">colour</option><option value="1">metallic</option><option value="2">roughness</option></select></label>
   <label title="The skin UV layout of the meshes"><input type="checkbox" id="gLayout" checked> Layout</label>
   <label title="Darken where the game never shows a skin (the skin mask)"><input type="checkbox" id="gMask" checked> Mask</label>
@@ -225,6 +247,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <label title="Show the car with studio lighting (metallic, roughness, clear coat)"><input type="checkbox" id="skinLit" checked> Lit car</label>
   <label title="Show the selection's handles (points, corners, rotate, fade, repeat) on the car and drag them there"><input type="checkbox" id="skinOnCar"> Edit on car</label>
   <button id="skinFit" type="button" title="Show the whole skin image">Fit</button>
+  <label title="Show the editor's details and key help in the corner of the car view"><input type="checkbox" id="skinInfo"> Info</label>
 </div>
 <canvas id="flatOverlay"></canvas>
 <canvas id="carOverlay"></canvas>
@@ -251,64 +274,86 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
     <button id="layerUngroup" type="button" title="Ungroup the selected groups (Shift+G)">Ungroup</button>
   </div>
   <div id="layerList"></div>
-  <div id="skinPlace" title="Exact placement in pixels of the export size (centre, size), rotation in degrees">
-    <b id="placeLabel">Placement</b>
-    <div class="grid">
-      <label>X <input type="number" id="propX" step="1"></label>
-      <label>Y <input type="number" id="propY" step="1"></label>
-      <label>W <input type="number" id="propW" step="1" min="1"></label>
-      <label>H <input type="number" id="propH" step="1" min="1"></label>
-      <label title="Degrees, clockwise (rectangles and ellipses; use the rotate handle for the rest)">Rot <input type="number" id="propRot" step="1"></label>
+  <div id="styleCard">
+    <div class="ch"><span id="styleSwatch" class="lsw"></span><span id="styleTitle" class="grow"></span></div>
+    <div id="styleNote"></div>
+    <div class="ssec" id="skinBgProps"><div class="sb" style="padding-top:6px">
+      <label title="Background material: colour">Colour <input type="color" id="skinColor" value="#ffffff"></label>
+      <label title="Background metallic (0 = paint, 1 = metal)">Metal <input type="range" id="skinMetal" min="0" max="100" step="0.1" value="0"></label>
+      <label title="Background roughness (0 = glossy, 1 = matte)">Rough <input type="range" id="skinRough" min="0" max="100" step="0.1" value="50"></label>
+    </div></div>
+    <div class="ssec" id="skinProps" data-sec="fill">
+      <div class="sh"><span class="tw">▾</span><span class="st" id="fillLabel">Fill</span></div>
+      <div class="sb">
+        <div id="skinImage">
+          <span id="imgInfo"></span>
+          <label title="Off: the picture's own colours. On: the fill colour through the picture's alpha (e.g. a white logo painted navy). Metal and Rough always come from the fill."><span><input type="checkbox" id="imgTint"> Tint with the fill colour</span></label>
+          <button id="imgAspect" type="button" title="Back to the picture's own proportions (keeps the height)">Reset proportions</button>
+        </div>
+        <label title="Saved materials (every project): picking one fills the selection and new shapes">Preset <select id="presetSelect"><option value="">choose…</option></select></label>
+        <div class="row" title="Save the fill below (with its pattern) as a preset under this name">
+          <input type="text" id="presetName" placeholder="preset name"> <button id="presetSave" type="button">Save</button> <button id="presetDel" type="button" title="Delete the chosen preset">🗑</button>
+        </div>
+        <label>Colour <input type="color" id="fillColor" value="#000714"></label>
+        <label>Metal <input type="range" id="fillMetal" min="0" max="100" step="0.1" value="8"></label>
+        <label>Rough <input type="range" id="fillRough" min="0" max="100" step="0.1" value="48"></label>
+        <label title="Line width in pixels of the export height">Line width <input type="number" id="fillWidth" min="1" max="2000" value="16"></label>
+      </div>
     </div>
-    <label>Opacity <input type="range" id="propOpacity" min="0" max="100" value="100"> <span id="propOpacityVal">100%</span></label>
-  </div>
-  <div id="skinFade" title="Fade the selected layers out along a line; drag the orange handles on the skin to set where it starts (filled) and ends">
-    <label><input type="checkbox" id="fadeOn"> Fade</label>
-    <label title="Opacity stops: position % along the line : opacity %, e.g. 0:100 80:60 100:0">Stops <input type="text" id="fadeStops" value="0:100 100:0"></label>
-    <button id="fadeFlip" type="button" title="Swap where the fade starts and ends">Flip</button>
-  </div>
-  <div id="skinRepeat" title="Draw the selected layers several times along a line; drag the teal handle on the second copy to set the spacing">
-    <label><input type="checkbox" id="repOn"> Repeat</label>
-    <div class="grid">
-      <label title="Copies in all, the original included">Count <input type="number" id="repCount" min="1" max="1000" step="1" value="5"></label>
-      <label title="Step to the next copy, pixels of the export size">Step X <input type="number" id="repX" step="0.1"></label>
-      <label title="Step to the next copy, pixels of the export size">Step Y <input type="number" id="repY" step="0.1"></label>
+    <div class="ssec" id="secPattern" data-sec="pattern">
+      <div class="sh"><span class="tw">▾</span><span class="st">Pattern</span><input type="checkbox" class="sw" id="patOn" title="A tiled texture mixing the fill (where the tile is black) with the pattern material (where it is white), e.g. reflective film"></div>
+      <div class="sb">
+        <label title="The tile">Tile <select id="fillPattern">
+          <option value="">none</option>
+          <option value="builtin:prism">prism film</option>
+          <option value="builtin:dots">dots</option>
+          <option value="builtin:lines">lines</option>
+          <option value="builtin:noise">noise</option>
+          <option value="paste">picture: paste (Ctrl+V)…</option>
+          <option value="file">picture: file…</option>
+        </select></label>
+        <div id="patternProps">
+          <label title="Tile width in pixels of the export size">Tile size <input type="number" id="patSize" min="0.5" step="0.5" value="10"></label>
+          <label title="Degrees, clockwise">Turn <input type="number" id="patRot" step="1" value="0"></label>
+          <label title="Stretch the tile's darkest..brightest to the full fill..pattern range (on for a tile cut from a data map)"><span><input type="checkbox" id="patNorm" checked> Stretch to full range</span></label>
+          <label title="Colour where the tile is white">Pattern colour <input type="color" id="patColor" value="#c0ef03"></label>
+          <label title="Metallic where the tile is white">P. metal <input type="range" id="patMetal" min="0" max="100" step="0.1" value="98"></label>
+          <label title="Roughness where the tile is white">P. rough <input type="range" id="patRough" min="0" max="100" step="0.1" value="98"></label>
+        </div>
+      </div>
     </div>
-  </div>
-  <div id="skinImage">
-    <b>Image</b> <span id="imgInfo" class="muted"></span>
-    <label title="Off: the picture's own colours. On: the fill colour through the picture's alpha (e.g. a white logo painted navy). Metal and Rough always come from the fill."><input type="checkbox" id="imgTint"> Tint with the fill colour</label>
-    <button id="imgAspect" type="button" title="Back to the picture's own proportions (keeps the height)">Reset proportions</button>
-  </div>
-  <div id="skinProps">
-    <b id="fillLabel">Fill for new shapes</b>
-    <label title="Saved materials (every project): picking one fills the selection and new shapes">Preset <select id="presetSelect"><option value="">choose…</option></select></label>
-    <div class="row" title="Save the fill below (with its pattern) as a preset under this name">
-      <input type="text" id="presetName" placeholder="preset name"> <button id="presetSave" type="button">Save</button> <button id="presetDel" type="button" title="Delete the chosen preset">🗑</button>
+    <div class="ssec" id="skinFade" data-sec="fade" title="Fade the selected layers out along a line; drag the orange handles on the skin to set where it starts (filled) and ends">
+      <div class="sh"><span class="tw">▾</span><span class="st">Fade</span><input type="checkbox" class="sw" id="fadeOn" title="Fade on / off"></div>
+      <div class="sb">
+        <label title="Opacity stops: position % along the line : opacity %, e.g. 0:100 80:60 100:0">Stops <input type="text" id="fadeStops" value="0:100 100:0"></label>
+        <button id="fadeFlip" type="button" title="Swap where the fade starts and ends">⇄ Flip direction</button>
+      </div>
     </div>
-    <label>Colour <input type="color" id="fillColor" value="#000714"></label>
-    <label>Metal <input type="range" id="fillMetal" min="0" max="100" step="0.1" value="8"></label>
-    <label>Rough <input type="range" id="fillRough" min="0" max="100" step="0.1" value="48"></label>
-    <label title="Line width in pixels of the export height">Line width <input type="number" id="fillWidth" min="1" max="2000" value="16"></label>
-    <label title="A tiled texture mixing the fill (where the tile is black) with the pattern material (where it is white), e.g. reflective film">Pattern <select id="fillPattern">
-      <option value="">none</option>
-      <option value="builtin:prism">prism film</option>
-      <option value="builtin:dots">dots</option>
-      <option value="builtin:lines">lines</option>
-      <option value="builtin:noise">noise</option>
-      <option value="paste">picture: paste (Ctrl+V)…</option>
-      <option value="file">picture: file…</option>
-    </select></label>
-    <div id="patternProps">
-      <label title="Tile width in pixels of the export size">Tile size <input type="number" id="patSize" min="0.5" step="0.5" value="10"></label>
-      <label title="Degrees, clockwise">Turn <input type="number" id="patRot" step="1" value="0"></label>
-      <label title="Stretch the tile's darkest..brightest to the full fill..pattern range (on for a tile cut from a data map)"><input type="checkbox" id="patNorm" checked> Stretch to full range</label>
-      <label title="Colour where the tile is white">Pattern colour <input type="color" id="patColor" value="#c0ef03"></label>
-      <label title="Metallic where the tile is white">P. metal <input type="range" id="patMetal" min="0" max="100" step="0.1" value="98"></label>
-      <label title="Roughness where the tile is white">P. rough <input type="range" id="patRough" min="0" max="100" step="0.1" value="98"></label>
+    <div class="ssec" id="skinRepeat" data-sec="repeat" title="Draw the selected layers several times along a line; drag the teal handle on the second copy to set the spacing">
+      <div class="sh"><span class="tw">▾</span><span class="st">Repeat</span><input type="checkbox" class="sw" id="repOn" title="Repeat on / off"></div>
+      <div class="sb"><div class="grid">
+        <label title="Copies in all, the original included">Count <input type="number" id="repCount" min="1" max="1000" step="1" value="5"></label>
+        <label title="Step to the next copy, pixels of the export size">Step X <input type="number" id="repX" step="0.1"></label>
+        <label title="Step to the next copy, pixels of the export size">Step Y <input type="number" id="repY" step="0.1"></label>
+      </div></div>
+    </div>
+    <div class="ssec" data-sec="opacity">
+      <div class="sh"><span class="tw">▾</span><span class="st">Opacity</span></div>
+      <div class="sb"><label>Opacity <input type="range" id="propOpacity" min="0" max="100" value="100"> <span id="propOpacityVal">100%</span></label></div>
+    </div>
+    <div class="ssec" id="skinPlace" data-sec="place" title="Exact placement in pixels of the export size (centre, size), rotation in degrees">
+      <div class="sh"><span class="tw">▾</span><span class="st" id="placeLabel">Placement</span></div>
+      <div class="sb"><div class="grid">
+        <label>X <input type="number" id="propX" step="1"></label>
+        <label>Y <input type="number" id="propY" step="1"></label>
+        <label>W <input type="number" id="propW" step="1" min="1"></label>
+        <label>H <input type="number" id="propH" step="1" min="1"></label>
+        <label title="Degrees, clockwise (rectangles and ellipses; use the rotate handle for the rest)">Rot <input type="number" id="propRot" step="1"></label>
+      </div></div>
     </div>
   </div>
 </div>
+<div id="layerMenu"></div>
 <div id="labels"></div>
 <div id="overview"><div class="head">Pick a part to edit (or put the text cursor in a .jbeam part)</div><input id="partFilter" type="text" placeholder="Filter parts"><div id="partList"></div></div>
 <div id="card"></div>

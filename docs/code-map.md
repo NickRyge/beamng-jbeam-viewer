@@ -92,9 +92,9 @@ src/
                             group-aware picking (click = outermost group, double-click = one level in), handles
                             (resize/rotate/point/scale), selection edits (nudge/delete/duplicate/group/ungroup), overlay
                             (outlines, handles, polygon guide); edits via ToolHost
-    skinPanel.ts            Skin editor layers list (visibility, lock, rename, restack, fold, drag rows to reorder/nest,
-                            group/ungroup buttons), placement of the selection
-                            (X/Y/W/H/rotation in export pixels, opacity) + image section (tint, reset proportions) + fill of the selection
+    skinPanel.ts            Skin editor layers dock: the list (visibility, lock, rename, restack, fold, drag rows to reorder/nest,
+                            group/ungroup, effect lines, Background row, right-click menu) with the style card moved under the
+                            selected row (fill, pattern, fade, repeat, opacity, placement in export pixels; image tint)
     skinLayout.ts           Skin mode layout: car | tool rail | flat skin | layers dock; the two draggable dividers
                             (CSS variables, car share kept as a fraction, remembered in local storage), top bar height
     locate.ts               Skin editor "where is this?" markers (blinking ring sprites, on top) for the car and the flat

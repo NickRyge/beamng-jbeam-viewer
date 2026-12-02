@@ -1102,7 +1102,7 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.send({ type: 'skin/command', action: 'saveAs' });
     expect((await next('skin/save', at)).saveAs).toBe(true);
     await result({ action: 'saveAs', ok: false, cancelled: true });
-    expect(await h.page.locator('#hud').innerText()).toContain('Project: new_skin (not saved)');
+    expect(await h.page.locator('#hud').innerText()).toContain('🎨 new_skin (not saved)');
 
     await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
     expect(h.problems()).toEqual([]);
@@ -2475,6 +2475,131 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(h.problems()).toEqual([]);
   }, 60_000);
 
+  it('Skin layer style (U2): the selected layer opens its style under its row; effect lines; Background row; groups; folds; pattern switch; right-click is a menu only', async () => {
+    type V = { __beamngViewer: { setMode(m: string): void; skinUvScreen(u: number, v: number): [number, number] } };
+    type L = { id: string; type: string; visible: boolean; fade?: unknown; repeat?: unknown; material?: { pattern?: { tile: string } }; children?: L[] };
+    type Skin = { doc: { layers: L[]; background: { color: string } }; selection: string[] };
+    const skin = async () => ((await h.state()) as unknown as { skin: Skin }).skin;
+    const at = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinUvScreen(a!, b!), [u, v]);
+    const drag = async ([x0, y0]: [number, number], [x1, y1]: [number, number]) => {
+      await h.page.mouse.move(x0, y0);
+      await h.page.mouse.down();
+      await h.page.mouse.move(x1, y1, { steps: 6 });
+      await h.page.mouse.up();
+      await h.nextFrames(1);
+    };
+    /** the ids/classes of the list's children in order, the card as "CARD" */
+    const listOrder = () =>
+      h.page.evaluate(() =>
+        [...document.getElementById('layerList')!.children]
+          .filter((e) => (e as HTMLElement).offsetParent !== null)
+          .map((e) => (e.id === 'styleCard' ? 'CARD' : e.classList.contains('fxl') ? `fx:${(e as HTMLElement).dataset.sec}` : ((e as HTMLElement).dataset.id ?? e.className))),
+      );
+    const cardOn = () => h.page.locator('#styleCard').evaluate((el) => el.classList.contains('on'));
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    await h.send({ type: 'skin/result', action: 'new', ok: true, doc: null });
+    await h.page.click('#skinFit');
+    await h.nextFrames(1);
+    // the HUD is one short status line unless Info is on
+    expect(await h.page.locator('#hud').innerText()).not.toContain('Flat view:');
+    // empty project: only the Background row, no card
+    expect(await listOrder()).toEqual(['muted', 'background']);
+    expect(await cardOn()).toBe(false);
+    // two rectangles: the new one is selected and open, its style right under its row
+    for (const [a, b] of [[[0.2, 0.3], [0.3, 0.4]], [[0.5, 0.3], [0.6, 0.4]]] as const) {
+      await h.page.keyboard.press('r');
+      await drag(await at(a[0], a[1]), await at(b[0], b[1]));
+    }
+    let s = await skin();
+    const [a, b] = s.doc.layers.map((l) => l.id) as [string, string];
+    expect(s.selection).toEqual([b]);
+    expect(await listOrder()).toEqual([b, 'CARD', a, 'background']);
+    expect(await h.page.locator('#styleTitle').innerText()).toContain('Style of');
+    // effects: fade and repeat on b, then open a: b shows its effect lines under its row
+    await h.page.click('#fadeOn');
+    await h.page.click('#repOn');
+    await h.page.click('#patOn'); // pattern switch: a tile is picked
+    s = await skin();
+    const lb = s.doc.layers.find((l) => l.id === b)!;
+    expect(!!lb.fade && !!lb.repeat).toBe(true);
+    expect(lb.material!.pattern!.tile).toBeTruthy(); // the tile used last (prism film in a fresh page)
+    expect(await h.page.locator('#secPattern').evaluate((el) => el.classList.contains('off'))).toBe(false);
+    await h.page.click(`.lrow[data-id="${a}"]`);
+    expect(await listOrder()).toEqual([b, 'fx:pattern', 'fx:fade', 'fx:repeat', a, 'CARD', 'background']);
+    expect(await h.page.locator(`.lrow[data-id="${b}"] .lfx`).count()).toBe(1);
+    // fold the Fill section; it stays folded for the next layer; the header switch does not fold
+    await h.page.click('#skinProps .sh');
+    expect(await h.page.locator('#fillColor').isVisible()).toBe(false);
+    // an effect line opens that layer at that setting
+    await h.page.click(`.fxl[data-id="${b}"][data-sec="repeat"]`);
+    expect((await skin()).selection).toEqual([b]);
+    expect(await listOrder()).toEqual([b, 'CARD', a, 'background']);
+    expect(await h.page.locator('#repCount').isVisible()).toBe(true);
+    expect(await h.page.locator('#fillColor').isVisible()).toBe(false);
+    await h.page.click('#skinProps .sh');
+    expect(await h.page.locator('#fillColor').isVisible()).toBe(true);
+    // pattern switch off: no pattern, the section shows only its header
+    await h.page.click('#patOn');
+    expect((await skin()).doc.layers.find((l) => l.id === b)!.material!.pattern).toBeUndefined();
+    expect(await h.page.locator('#fillPattern').isVisible()).toBe(false);
+
+    // right-click: a menu, the row is not selected or opened
+    await h.page.click(`.lrow[data-id="${a}"]`, { button: 'right' });
+    expect((await skin()).selection).toEqual([b]);
+    expect(await h.page.locator('#layerMenu').isVisible()).toBe(true);
+    expect(await listOrder()).toEqual([b, 'CARD', a, 'background']);
+    await h.page.click('#layerMenu [data-item="Hide"]');
+    s = await skin();
+    expect(s.doc.layers.find((l) => l.id === a)!.visible).toBe(false);
+    expect(s.selection).toEqual([b]);
+    expect(await h.page.locator('#layerMenu').isVisible()).toBe(false);
+    // Esc closes the menu; Delete from the menu keeps the old selection
+    await h.page.click(`.lrow[data-id="${a}"]`, { button: 'right' });
+    await h.page.keyboard.press('Escape');
+    expect(await h.page.locator('#layerMenu').isVisible()).toBe(false);
+    await h.page.click(`.lrow[data-id="${b}"]`); // Esc cleared the selection
+    await h.page.click(`.lrow[data-id="${a}"]`, { button: 'right' });
+    await h.page.click('#layerMenu [data-item="Delete"]');
+    s = await skin();
+    expect(s.doc.layers.map((l) => l.id)).toEqual([b]);
+    expect(s.selection).toEqual([b]);
+
+    // Background: an ordinary row; its card holds the background material
+    await h.page.click('.lrow-bg');
+    expect((await skin()).selection).toEqual([]);
+    expect(await listOrder()).toEqual([b, 'fx:fade', 'fx:repeat', 'background', 'CARD']);
+    expect(await h.page.locator('#skinColor').isVisible()).toBe(true);
+    expect(await h.page.locator('#fillColor').isVisible()).toBe(false);
+    await h.page.locator('#skinColor').evaluate((el: HTMLInputElement) => {
+      el.value = '#00ff00';
+      el.dispatchEvent(new Event('input'));
+    });
+    expect((await skin()).doc.background.color).toBe('#00ff00');
+    expect(await h.page.locator('.lrow-bg .lsw').evaluate((el) => getComputedStyle(el).backgroundColor)).toBe('rgb(0, 255, 0)');
+    // selecting a layer closes the Background
+    await h.page.click(`.lrow[data-id="${b}"]`);
+    expect(await listOrder()).toEqual([b, 'CARD', 'background']);
+
+    // a group: its card says it acts on the set; the card sits under the group row, above its layers
+    await h.page.keyboard.press('r');
+    await drag(await at(0.2, 0.6), await at(0.3, 0.7));
+    await h.page.keyboard.press('Control+a');
+    await h.page.keyboard.press('g');
+    s = await skin();
+    const g = s.doc.layers[0]!;
+    expect(g.type).toBe('group');
+    expect(s.selection).toEqual([g.id]);
+    const [c1, c2] = [g.children![1]!.id, g.children![0]!.id];
+    expect(await listOrder()).toEqual([g.id, 'CARD', c1, c2, 'fx:fade', 'fx:repeat', 'background']);
+    expect(await h.page.locator('#styleTitle').innerText()).toContain('Style of group');
+    expect(await h.page.locator('#styleNote').innerText()).toContain('as one');
+    // a layer inside: "in <group>"
+    await h.page.click(`.lrow[data-id="${c1}"]`);
+    expect(await h.page.locator('#styleTitle').innerText()).toContain(' in ');
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
+
   it('Skin presets (S5): built-ins and saved presets fill the selection and new shapes; save / delete go to the host; a picture tile comes along', async () => {
     type V = { __beamngViewer: { setMode(m: string): void; skinUvScreen(u: number, v: number): [number, number] } };
     type M = { color: string; metallic: number; pattern?: { tile: string; size: number } };
@@ -2629,7 +2754,11 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     // every point shows (the fixture's cube faces all use the same skin UVs, so a point can show on several faces)
     expect(new Set(points.map((x) => x.index))).toEqual(new Set([0, 1, 2]));
     const near = (a: [number, number], b: [number, number]) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+    // the details are behind "Info"; off, the HUD keeps to one short status line
+    expect(await h.page.locator('#hud').innerText()).not.toContain('handle(s) shown on the car');
+    await h.page.click('#skinInfo');
     expect(await h.page.locator('#hud').innerText()).toContain('handle(s) shown on the car');
+    await h.page.click('#skinInfo');
 
     // drag point 0 on the car: that point moves on the skin, the others stay, the camera holds still
     const cam0 = (await state()).camera;

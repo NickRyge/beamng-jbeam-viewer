@@ -1,7 +1,8 @@
-// Skin editor side panel (docs/texture-editor-spec.md section 3): the layers list (top layer first; groups
-// fold, rows drag to reorder or nest), the
-// selection's placement (exact position, size, rotation, opacity) and the fill of the selection, or of new
-// shapes when nothing is selected. Edits go through the tool host (undo).
+// Skin editor layers dock (docs/texture-editor-spec.md section 3, usability pass U2): the layers list (top layer
+// first; groups fold, rows drag to reorder or nest, Background at the bottom) with the selection's style card
+// opened right under the selected row: fill, pattern, fade, repeat, opacity, placement. Effects show as lines
+// under each layer (like Photoshop's fx lines); right-click a row for its menu (it does not open the layer).
+// Edits go through the tool host (undo). New shapes take the last fill used.
 import { BUILTIN_PRESETS, effectiveFlags, findLayer, formatStops, moveLayers, outermost, parseStops, type DropPlace, type SkinDoc, type SkinImage, type SkinLayer, type SkinLeaf, type SkinMaterial, type SkinPattern, type SkinPreset } from '../skin/project';
 import { boxCentre, extentBox, layerBox, layersBox, placement, setPlacement, translateLayer } from '../skin/transform';
 import type { SkinTools, ToolHost } from './skinTools';
@@ -27,6 +28,8 @@ export class SkinPanel {
   private readonly rep: { box: HTMLElement; on: HTMLInputElement; count: HTMLInputElement; x: HTMLInputElement; y: HTMLInputElement };
   private readonly pat: { select: HTMLSelectElement; box: HTMLElement; size: HTMLInputElement; rot: HTMLInputElement; norm: HTMLInputElement; color: HTMLInputElement; metal: HTMLInputElement; rough: HTMLInputElement };
   private readonly preset: { select: HTMLSelectElement; name: HTMLInputElement; del: HTMLButtonElement };
+  /** the last tile picked, for the pattern switch */
+  private lastTile = 'builtin:prism';
   /** Built-in + saved presets, as listed. */
   private presets: SkinPreset[] = [...BUILTIN_PRESETS];
   /** Save / delete / use a preset: main.ts talks to the host (and brings a preset's picture tile into the project). */
@@ -38,6 +41,18 @@ export class SkinPanel {
   /** Whether an image layer's picture is missing (not found when the project was opened). */
   pictureMissing: (file: string) => boolean = () => false;
   private readonly place: { box: HTMLElement; label: HTMLElement; x: HTMLInputElement; y: HTMLInputElement; w: HTMLInputElement; h: HTMLInputElement; rot: HTMLInputElement; opacity: HTMLInputElement; opacityVal: HTMLElement };
+  /** The style card: moved into the list under the selected row (never detached, so a field keeps its focus). */
+  private readonly card: { box: HTMLElement; title: HTMLElement; note: HTMLElement; swatch: HTMLElement; patOn: HTMLInputElement; patSec: HTMLElement; widthRow: HTMLElement };
+  private readonly menu: HTMLElement;
+  /** The Background row is selected (no layer is). */
+  private bgSelected = false;
+  /** set by a click on the Background row, so the selection change it makes does not unselect it again */
+  private bgArm = false;
+  private selKey = '';
+  /** folded style sections (by data-sec), for the session */
+  private readonly folded = new Set<string>();
+  /** a section to scroll into view after the next render (an effect line was clicked) */
+  private focusSec: string | undefined;
 
   constructor(
     private readonly root: HTMLElement,
@@ -64,6 +79,40 @@ export class SkinPanel {
       opacityVal: $(root, '#propOpacityVal'),
     };
     this.image = { box: $(root, '#skinImage'), tint: $(root, '#imgTint'), info: $(root, '#imgInfo') };
+    this.card = {
+      box: $(root, '#styleCard'),
+      title: $(root, '#styleTitle'),
+      note: $(root, '#styleNote'),
+      swatch: $(root, '#styleSwatch'),
+      patOn: $(root, '#patOn'),
+      patSec: $(root, '#secPattern'),
+      widthRow: $<HTMLElement>(root, '#fillWidth').parentElement!,
+    };
+    this.menu = document.getElementById('layerMenu') ?? document.body.appendChild(document.createElement('div'));
+    // section headers fold their section (the on/off switch in a header does not)
+    for (const sec of root.querySelectorAll<HTMLElement>('#styleCard .ssec[data-sec]')) {
+      sec.querySelector('.sh')?.addEventListener('click', (e) => {
+        if ((e.target as HTMLElement).closest('input')) return;
+        const k = sec.dataset.sec!;
+        if (this.folded.has(k)) this.folded.delete(k);
+        else this.folded.add(k);
+        this.renderFolds();
+      });
+    }
+    // pattern on: the tile shown last (or prism film); off: none
+    this.card.patOn.addEventListener('change', () => {
+      const on = this.card.patOn.checked;
+      const tiles = [...this.pat.select.options].map((o) => o.value).filter((v) => v && v !== 'paste' && v !== 'file');
+      this.pat.select.value = on ? (tiles.includes(this.lastTile) ? this.lastTile : 'builtin:prism') : '';
+      this.applyFill(true, true);
+      this.render();
+    });
+    // the Background swatches follow the colour while it is dragged
+    document.getElementById('skinColor')?.addEventListener('input', () => this.paintBgSwatches());
+    // the row menu closes on a press elsewhere, Esc, or a scroll of the list
+    window.addEventListener('pointerdown', (e) => !this.menu.contains(e.target as Node) && this.closeMenu(), true);
+    window.addEventListener('keydown', (e) => e.key === 'Escape' && this.closeMenu(), true);
+    window.addEventListener('blur', () => this.closeMenu());
     this.fade = { box: $(root, '#skinFade'), on: $(root, '#fadeOn'), stops: $(root, '#fadeStops') };
     this.rep = { box: $(root, '#skinRepeat'), on: $(root, '#repOn'), count: $(root, '#repCount'), x: $(root, '#repX'), y: $(root, '#repY') };
     this.rep.on.addEventListener('change', () => this.toggleRepeat(this.rep.on.checked));
@@ -156,6 +205,7 @@ export class SkinPanel {
   private patternFromFields(): SkinPattern | undefined {
     const tile = this.pat.select.value;
     if (!tile || tile === 'paste' || tile === 'file') return undefined;
+    this.lastTile = tile;
     return {
       tile,
       size: Math.max(0.5, Number(this.pat.size.value) || 10),
@@ -297,7 +347,7 @@ export class SkinPanel {
       if (b) at = { x: boxCentre(b)[0], y: boxCentre(b)[1], w: b[2] - b[0], h: b[3] - b[1], rot: 0 };
     }
     const isBox = (one?.type === 'shape' && !!one.box) || one?.type === 'image';
-    p.label.textContent = one ? `Placement: ${one.name}` : `Placement (${ls.length} layers)`;
+    p.label.textContent = one ? 'Placement' : `Placement (${ls.length} layers)`;
     const r = (v: number) => String(Math.round(v * 10) / 10);
     const set = (el: HTMLInputElement, v: number | undefined, enabled: boolean) => {
       el.disabled = !enabled || v === undefined;
@@ -513,45 +563,64 @@ export class SkinPanel {
     });
   }
 
-  /** Rebuild the list and the fill fields from the document and the selection. */
+  /** Rebuild the list (with the style card under the selected row) from the document and the selection. */
   render(): void {
     const doc = this.host.doc();
-    this.list.replaceChildren();
+    const key = this.tools.selection.join(',');
+    if (key !== this.selKey && !this.bgArm) this.bgSelected = false;
+    this.selKey = key;
+    this.bgArm = false;
+    if (this.tools.selection.length) this.bgSelected = false;
     this.place.box.classList.toggle('on', false);
-    if (!doc) return;
+    if (!doc) {
+      this.setRows([], -1);
+      return;
+    }
+    const sel = new Set(this.tools.selection);
+    const holdsSel = (l: SkinLayer): boolean => l.type === 'group' && l.children.some((c) => sel.has(c.id) || holdsSel(c));
     const rows: HTMLElement[] = [];
+    // the card goes under the first selected row (or the folded group holding the selection)
+    let anchor = -1;
     const addRows = (layers: SkinLayer[], depth: number) => {
       for (let i = layers.length - 1; i >= 0; i--) {
         const l = layers[i]!;
         rows.push(this.row(doc, l, depth));
+        if (anchor < 0 && (sel.has(l.id) || (l.type === 'group' && !l.open && holdsSel(l)))) anchor = rows.length - 1;
+        else rows.push(...this.fxLines(l, depth));
         if (l.type === 'group' && l.open) addRows(l.children, depth + 1);
       }
     };
     addRows(doc.layers, 0);
-    if (!rows.length) {
+    if (!doc.layers.length) {
       const empty = document.createElement('div');
       empty.className = 'muted';
-      empty.textContent = 'No layers yet: pick Rect, Ellipse, Polygon or Line and draw on the skin.';
+      empty.textContent = 'No layers yet: pick a shape tool on the rail and draw on the skin.';
       rows.push(empty);
     }
-    this.list.replaceChildren(...rows);
+    rows.push(this.bgRow());
+    if (this.bgSelected) anchor = rows.length - 1;
+    this.setRows(rows, anchor);
     this.renderPlacement(doc);
     const editable = this.tools.editable(doc);
     $<HTMLButtonElement>(this.root, '#layerGroup').disabled = !this.tools.canGroup(doc);
     $<HTMLButtonElement>(this.root, '#layerUngroup').disabled = !editable.some((l) => l.type === 'group');
-    // the fill shows the first selected shape or image, else the defaults for new shapes
+    this.renderCard(doc);
+    // the fill shows the first selected shape or image, else the fill new shapes get
     const first = this.filled(doc)[0];
     const m = first ? first.material : this.defaults;
-    this.fill.label.textContent = first ? `Fill (${this.tools.selection.length} selected)` : 'Fill for new shapes';
+    this.fill.label.textContent = editable.some((l) => l.type === 'group') ? 'Fill (every layer inside)' : 'Fill';
     this.fill.color.value = m.color;
     this.fill.metal.value = String(pct(m.metallic));
     this.fill.rough.value = String(pct(m.roughness));
     const line = first?.type === 'shape' && first.kind === 'line' ? first : undefined;
     this.fill.width.value = String(line ? Math.round((line.width ?? 0) * doc.height) : this.lineWidthPx);
+    this.card.widthRow.style.display = this.filled(doc).some((l) => l.type === 'shape' && l.kind === 'line') ? '' : 'none';
     const p = m.pattern;
     if (p && !p.tile.startsWith('builtin:')) this.listPatternTile(p.tile);
     this.pat.select.value = p?.tile ?? '';
     this.pat.box.classList.toggle('on', !!p);
+    this.card.patOn.checked = !!p;
+    this.card.patSec.classList.toggle('off', !p);
     if (p) {
       const keep = (el: HTMLInputElement, v: string) => document.activeElement !== el && (el.value = v);
       keep(this.pat.size, String(p.size));
@@ -564,6 +633,201 @@ export class SkinPanel {
     this.renderImage(doc);
     this.renderFade(doc);
     this.renderRepeat(doc);
+    this.renderFolds();
+    if (this.focusSec) {
+      this.root.querySelector(`#styleCard .ssec[data-sec="${this.focusSec}"]`)?.scrollIntoView({ block: 'nearest' });
+      this.focusSec = undefined;
+    }
+  }
+
+  /**
+   * Put the rows in the list with the card right after rows[anchor] (anchor -1: no card). The card is never
+   * taken out of the document, so a field being typed in or dragged keeps its focus while the rows rebuild.
+   */
+  private setRows(rows: HTMLElement[], anchor: number): void {
+    const card = this.card.box;
+    for (const c of [...this.list.children]) if (c !== card) c.remove();
+    if (card.parentElement !== this.list) this.list.append(card);
+    card.before(...rows.slice(0, anchor + 1));
+    card.after(...rows.slice(anchor + 1));
+    card.classList.toggle('on', anchor >= 0);
+  }
+
+  /** Title, swatch and note of the card: Background, one layer, a group, or several layers. */
+  private renderCard(doc: SkinDoc): void {
+    const c = this.card;
+    c.box.classList.toggle('bg', this.bgSelected);
+    const b = (t: string) => Object.assign(document.createElement('b'), { textContent: t });
+    if (this.bgSelected) {
+      c.title.replaceChildren(b('Background'));
+      c.note.textContent = 'Under every layer; also what the export shows where nothing is drawn.';
+      this.paintBgSwatches();
+      return;
+    }
+    const ls = this.tools.selection.map((id) => findLayer(doc, id)).filter((f) => !!f);
+    const one = ls.length === 1 ? ls[0]! : undefined;
+    c.note.textContent = '';
+    if (!one) {
+      c.title.replaceChildren('Style of ', b(`${ls.length} layers`));
+      c.note.textContent = 'Changes apply to every selected layer.';
+      this.swatch(c.swatch, ls[0]?.layer);
+      return;
+    }
+    const l = one.layer;
+    this.swatch(c.swatch, l);
+    if (l.type === 'group') {
+      c.title.replaceChildren('Style of group ', b(l.name));
+      c.note.textContent = `Fill paints every layer inside (${l.children.length}); fade, repeat, opacity and placement act on the group as one.`;
+    } else c.title.replaceChildren('Style of ', b(l.name), ...(one.parent ? [` in ${one.parent.name}`] : []));
+  }
+
+  /** Folded sections show only their header; the arrow says which way. */
+  private renderFolds(): void {
+    for (const sec of this.root.querySelectorAll<HTMLElement>('#styleCard .ssec[data-sec]')) {
+      const f = this.folded.has(sec.dataset.sec!);
+      sec.classList.toggle('folded', f);
+      const tw = sec.querySelector('.tw');
+      if (tw) tw.textContent = f ? '▸' : '▾';
+    }
+  }
+
+  /** A row's swatch: the fill colour (striped with a pattern), a picture or a folder. */
+  private swatch(el: HTMLElement, l: SkinLayer | undefined): void {
+    el.className = 'lsw';
+    el.textContent = '';
+    el.style.background = '';
+    if (!l) return;
+    if (l.type === 'group') {
+      el.classList.add('icon');
+      el.textContent = '📁';
+    } else if (l.type === 'image' && !l.tint) {
+      el.classList.add('icon');
+      el.textContent = '🖼';
+    } else {
+      el.style.backgroundColor = l.material.color;
+      if (l.material.pattern) el.classList.add('pat');
+    }
+  }
+
+  private paintBgSwatches(): void {
+    const color = (document.getElementById('skinColor') as HTMLInputElement | null)?.value ?? '#ffffff';
+    for (const el of this.root.querySelectorAll<HTMLElement>('.lrow-bg .lsw')) el.style.backgroundColor = color;
+    if (this.bgSelected) {
+      this.card.swatch.className = 'lsw';
+      this.card.swatch.textContent = '';
+      this.card.swatch.style.backgroundColor = color;
+    }
+  }
+
+  /** The Background row at the bottom: selecting it opens the background material. */
+  private bgRow(): HTMLElement {
+    const r = document.createElement('div');
+    r.className = `lrow-bg${this.bgSelected ? ' sel' : ''}`;
+    r.dataset.id = 'background';
+    r.title = 'The material under every layer';
+    const pad = document.createElement('span');
+    pad.style.width = '48px';
+    pad.style.flex = 'none';
+    const sw = document.createElement('span');
+    sw.className = 'lsw';
+    sw.style.backgroundColor = (document.getElementById('skinColor') as HTMLInputElement | null)?.value ?? '#ffffff';
+    const name = document.createElement('span');
+    name.className = 'lname';
+    name.textContent = 'Background';
+    r.append(pad, sw, name);
+    r.addEventListener('click', () => {
+      this.bgSelected = true;
+      this.bgArm = true;
+      this.tools.select([]);
+      this.render();
+    });
+    r.addEventListener('contextmenu', (e) => e.preventDefault());
+    return r;
+  }
+
+  /** The effect lines under a layer that is not open: click one to open the layer at that setting. */
+  private fxLines(l: SkinLayer, depth: number): HTMLElement[] {
+    const fx: Array<[string, string]> = [];
+    if (l.type !== 'group' && l.material.pattern) fx.push(['pattern', 'Pattern']);
+    if (l.fade) fx.push(['fade', 'Fade']);
+    if (l.repeat) fx.push(['repeat', `Repeat × ${l.repeat.count}`]);
+    return fx.map(([sec, label]) => {
+      const d = document.createElement('div');
+      d.className = 'fxl';
+      d.dataset.id = l.id;
+      d.dataset.sec = sec;
+      d.style.paddingLeft = `${4 + depth * 14 + 60}px`;
+      d.textContent = `◦ ${label}`;
+      d.title = `Open ${l.name} at ${label}`;
+      d.addEventListener('click', () => {
+        this.folded.delete(sec);
+        this.focusSec = sec;
+        this.tools.select([l.id]);
+        this.render();
+      });
+      return d;
+    });
+  }
+
+  // ---------------------------------------------------------------- right-click menu
+
+  /** Run an action on these layers as if they were selected; put the old selection back after, if asked. */
+  private withSelection(ids: string[], fn: () => void, restore: boolean): void {
+    const prev = [...this.tools.selection];
+    this.tools.select(ids);
+    fn();
+    const d = this.host.doc();
+    if (restore && d) this.tools.select(prev.filter((id) => findLayer(d, id)));
+  }
+
+  private closeMenu(): void {
+    this.menu.classList.remove('on');
+  }
+
+  /** The row menu: acts on the row (or on the selection when the row is part of it) without opening it. */
+  private openMenu(doc: SkinDoc, l: SkinLayer, x: number, y: number): void {
+    const ids = this.tools.selection.includes(l.id) ? outermost(doc, this.tools.selection) : [l.id];
+    const flip = (k: 'visible' | 'locked') => () =>
+      this.host.edit((d) =>
+        ids.forEach((id) => {
+          const f = findLayer(d, id);
+          if (f) f.layer[k] = !l[k];
+        }),
+      );
+    const items: Array<[string, string, () => void] | 0> = [
+      ...(ids.length === 1 ? [['Rename', 'double-click', () => ((this.renaming = l.id), this.render())] as [string, string, () => void]] : []),
+      ['Duplicate', 'Ctrl+D', () => this.withSelection(ids, () => this.tools.duplicateSelection(), false)],
+      ['Delete', 'Del', () => this.withSelection(ids, () => this.tools.deleteSelection(), true)],
+      0,
+      ['Group', 'G', () => this.withSelection(ids, () => this.tools.groupSelection(), false)],
+      ...(l.type === 'group' ? [['Ungroup', 'Shift+G', () => this.withSelection(ids, () => this.tools.ungroupSelection(), false)] as [string, string, () => void]] : []),
+      0,
+      ['Raise', '', () => this.withSelection(ids, () => this.restack(1), true)],
+      ['Lower', '', () => this.withSelection(ids, () => this.restack(-1), true)],
+      0,
+      [l.visible ? 'Hide' : 'Show', '', flip('visible')],
+      [l.locked ? 'Unlock' : 'Lock', '', flip('locked')],
+    ];
+    this.menu.replaceChildren(
+      ...items.map((it) => {
+        if (!it) return document.createElement('hr');
+        const d = document.createElement('div');
+        d.dataset.item = it[0];
+        const k = document.createElement('span');
+        k.textContent = it[1];
+        d.append(it[0], k);
+        d.addEventListener('click', () => {
+          this.closeMenu();
+          it[2]();
+        });
+        return d;
+      }),
+    );
+    this.menu.classList.add('on');
+    const w = this.menu.offsetWidth;
+    const h = this.menu.offsetHeight;
+    this.menu.style.left = `${Math.max(4, Math.min(x, window.innerWidth - w - 4))}px`;
+    this.menu.style.top = `${Math.max(4, Math.min(y, window.innerHeight - h - 4))}px`;
   }
 
   private row(doc: SkinDoc, l: SkinLayer, depth: number): HTMLElement {
@@ -606,6 +870,9 @@ export class SkinPanel {
       });
     }
     r.append(twist);
+    const sw = document.createElement('span');
+    this.swatch(sw, l);
+    r.append(sw);
     if (this.renaming === l.id) {
       const input = document.createElement('input');
       input.type = 'text';
@@ -645,6 +912,13 @@ export class SkinPanel {
       });
       r.append(name);
     }
+    if (l.fade || l.repeat || (l.type !== 'group' && l.material.pattern)) {
+      const fx = document.createElement('span');
+      fx.className = 'lfx';
+      fx.textContent = 'fx';
+      fx.title = 'Has effects (listed under the layer)';
+      r.append(fx);
+    }
     if (l.opacity < 1) {
       const op = document.createElement('span');
       op.className = 'lop';
@@ -655,6 +929,11 @@ export class SkinPanel {
     r.addEventListener('pointerdown', (e) => {
       if (e.button !== 0 || (e.target as HTMLElement).closest('.ltog, .ltwist, input')) return;
       this.press = { id: l.id, x: e.clientX, y: e.clientY, dragging: false };
+    });
+    r.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.openMenu(doc, l, e.clientX, e.clientY);
     });
     r.addEventListener('click', (e) => {
       if (this.swallowClick) return;

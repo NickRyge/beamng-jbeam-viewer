@@ -1637,38 +1637,50 @@ for (const el2 of [skinIn.layout, skinIn.mask, skinIn.ref, skinIn.refOpacity]) e
 skinIn.lit.addEventListener('change', applyCarLayer);
 skinIn.fit.addEventListener('click', () => skinView?.fit());
 
+/** "Info" in the skin bar: the details and key help in the HUD (off: one short status, plus notes and warnings). */
+const skinInfoToggle = $<HTMLInputElement>('skinInfo');
+skinInfoToggle.addEventListener('change', () => renderHud());
+
 function skinHud(): string[] {
-  const lines = ['🎨 Skin editor'];
-  if (skinTools && skinDoc) {
-    const t = skinTools;
-    lines.push(
-      `Tool: ${t.tool}${t.drawingPoints ? ` (${t.drawingPoints} points; Enter or click the first point to close, Esc cancels)` : ''} · ${skinDoc.layers.length} layer(s) · ${t.selection.length} selected · undo ${skinUndo.length} / redo ${skinRedo.length}`,
-    );
-  }
+  const full = skinInfoToggle.checked;
+  const lines: string[] = [];
   const info = skinInfo;
+  const st = skinView?.state();
+  // always: the project, what a running tool needs, warnings and notes
+  if (skinDoc) lines.push(`🎨 ${skinDoc.name}${skinPath ? '' : ' (not saved)'}${skinDirty ? ' · unsaved changes' : ''}`);
+  else lines.push('🎨 Skin editor');
+  if (skinTools?.drawingPoints) lines.push(`${skinTools.drawingPoints} points; Enter or click the first point to close, Esc cancels`);
   if (!info || !info.materials.length) {
     lines.push('No skin to paint: the config equips none, and no materials.json of the vehicle defines a <material>.skin.<name> on the skin UV.');
   } else {
-    lines.push(`Skin materials: ${info.materials.join(', ')}`);
     const templates = meshes.skinTemplateNames();
     if (templates.length) lines.push(`This config has no skin: the editor paints through ${templates.join(', ')} (a skin the vehicle offers) for the layout and mask. The car goes back to its own paint when you leave Skin mode.`);
-    const st = skinView?.state();
-    if (skinDoc) {
-      lines.push(`Project: ${skinDoc.name}${skinPath ? ` (${skinPath})` : ' (not saved)'}${skinDirty ? ' · unsaved changes' : ''}`);
-      if (skinNote) lines.push(skinNote);
-      lines.push(`Canvas ${skinDoc.width}×${skinDoc.height} · layout ${st?.layoutLines ?? 0} edges · reference ${st?.refLoaded ? '✓' : '–'}`);
-      lines.push(`Mask: ${st?.masks ?? 0} file(s) ${st?.maskLoaded ? '✓' : '…'}, baked through ${st?.coverage ?? 0} mesh parts (read with each mesh's own UV, like the game)`);
-    }
+  }
+  if (skinNote) lines.push(skinNote);
+  if (locateNote) lines.push(locateNote);
+  if (liveNote) lines.push(liveNote);
+  if (!full) return lines;
+  // Info on: the details and the key help
+  if (skinTools && skinDoc) {
+    const t = skinTools;
+    lines.push(`Tool: ${t.tool} · ${skinDoc.layers.length} layer(s) · ${t.selection.length} selected · undo ${skinUndo.length} / redo ${skinRedo.length}`);
+  }
+  if (info?.materials.length) lines.push(`Skin materials: ${info.materials.join(', ')}`);
+  if (skinDoc) {
+    lines.push(`Project: ${skinDoc.name}${skinPath ? ` (${skinPath})` : ' (not saved)'}`);
+    lines.push(`Canvas ${skinDoc.width}×${skinDoc.height} · layout ${st?.layoutLines ?? 0} edges · reference ${st?.refLoaded ? '✓' : '–'}`);
+    lines.push(`Mask: ${st?.masks ?? 0} file(s) ${st?.maskLoaded ? '✓' : '…'}, baked through ${st?.coverage ?? 0} mesh parts (read with each mesh's own UV, like the game)`);
   }
   lines.push('Flat view: wheel = zoom, right/middle drag (or Alt+drag) = pan. Ctrl+click the car or the flat skin: the same spot blinks in both.');
   lines.push(`On the car: click a layer to select it (Shift adds), drag it along the body; drag elsewhere turns the camera; arrows nudge.${onCarToggle.checked ? ` Edit on car: ${carHandleDrawn.length} handle(s) shown on the car, drag them like on the flat skin.` : ' Tick "Edit on car" to get the handles on the car.'}`);
-  if (skinTools) lines.push('Images: Ctrl+V pastes a picture from the clipboard (or I / Image… picks a file); corner handles keep its proportions (Shift frees them); "Tint" paints the fill colour through it.');
-  if (skinTools) lines.push('Ctrl+C / Ctrl+X / Ctrl+V copy, cut and paste layers (also into another project); Ctrl+A selects all; Ctrl+D duplicates.');
-  if (skinTools) lines.push('Repeat: tick Repeat in the panel; set the count, drag the teal handle on the second copy for the spacing. A fade on it covers the whole row.');
-  if (skinTools) lines.push('Fade: tick Fade in the panel; drag the orange handles (filled = start) and type opacity stops (position %:opacity %).');
-  if (skinTools) lines.push('Groups: G groups the selection, Shift+G ungroups. A click selects the whole group; double-click selects inside it. Drag rows in the layers list to reorder or nest.');
-  if (locateNote) lines.push(locateNote);
-  if (liveNote) lines.push(liveNote);
+  if (skinTools) {
+    lines.push('Layers: click a layer to open its style under it; right-click for its menu; the lines under a layer are its effects (click one to jump there). Background is the bottom row.');
+    lines.push('Images: Ctrl+V pastes a picture from the clipboard (or I / the picture tool picks a file); corner handles keep its proportions (Shift frees them); "Tint" paints the fill colour through it.');
+    lines.push('Ctrl+C / Ctrl+X / Ctrl+V copy, cut and paste layers (also into another project); Ctrl+A selects all; Ctrl+D duplicates.');
+    lines.push('Repeat: switch it on in the layer\'s style; set the count, drag the teal handle on the second copy for the spacing. A fade on it covers the whole row.');
+    lines.push('Fade: switch it on in the layer\'s style; drag the orange handles (filled = start) and type opacity stops (position %:opacity %).');
+    lines.push('Groups: G groups the selection, Shift+G ungroups. A click selects the whole group; double-click selects inside it. Drag rows in the layers list to reorder or nest.');
+  }
   return lines;
 }
 partsBtn.addEventListener('click', () => {
