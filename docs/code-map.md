@@ -95,6 +95,8 @@ src/
     skinPanel.ts            Skin editor layers list (visibility, lock, rename, restack, fold, drag rows to reorder/nest,
                             group/ungroup buttons), placement of the selection
                             (X/Y/W/H/rotation in export pixels, opacity) + image section (tint, reset proportions) + fill of the selection
+    skinLayout.ts           Skin mode layout: car | tool rail | flat skin | layers dock; the two draggable dividers
+                            (CSS variables, car share kept as a fraction, remembered in local storage), top bar height
     locate.ts               Skin editor "where is this?" markers (blinking ring sprites, on top) for the car and the flat
                             view; the lookups are MeshLayer.skinUvAt (car hit -> skin UV) and skinPointsAt (UV -> car spots)
     textures.ts             Host texture message -> three.js texture (shared by the car view and the flat view)

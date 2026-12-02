@@ -921,6 +921,70 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(h.problems()).toEqual([]);
   }, 60_000);
 
+  it('Skin layout (U1): car | tool rail | skin | layers dock, car and skin equal; the dividers drag, double-click resets, and the car renderer follows', async () => {
+    type V = { __beamngViewer: { setMode(m: string): void } };
+    for (const m of MESSAGES) await h.send(m);
+    await h.nextFrames(2);
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    await h.nextFrames(2);
+    const box = async (sel: string) => (await h.page.locator(sel).boundingBox())!;
+    const boxes = async () => ({ bar: await box('#skinbar'), car: await box('#view'), rail: await box('#skinTools'), flat: await box('#flat'), dock: await box('#skinPanel') });
+    const viewport = h.page.viewportSize()!;
+    let b = await boxes();
+    // side by side under the top bar, in this order, nothing overlapping
+    for (const k of ['car', 'rail', 'flat', 'dock'] as const) expect(Math.abs(b[k].y - (b.bar.y + b.bar.height))).toBeLessThan(2);
+    expect(b.car.x).toBe(0);
+    expect(Math.abs(b.rail.x - (b.car.x + b.car.width))).toBeLessThan(1.5);
+    expect(Math.abs(b.flat.x - (b.rail.x + b.rail.width))).toBeLessThan(1.5);
+    expect(Math.abs(b.dock.x - (b.flat.x + b.flat.width))).toBeLessThan(1.5);
+    expect(Math.abs(b.dock.x + b.dock.width - viewport.width)).toBeLessThan(1.5);
+    expect(Math.abs(b.car.width - b.flat.width)).toBeLessThan(2); // equal by default
+    // the tool buttons are in the rail
+    const sel = await box('#toolSelect');
+    expect(sel.x).toBeGreaterThanOrEqual(b.rail.x);
+    expect(sel.x + sel.width).toBeLessThanOrEqual(b.rail.x + b.rail.width);
+
+    const drag = async (id: string, dx: number) => {
+      const s = await box(`#${id}`);
+      await h.page.mouse.move(s.x + s.width / 2, s.y + s.height / 2);
+      await h.page.mouse.down();
+      await h.page.mouse.move(s.x + s.width / 2 + dx, s.y + s.height / 2, { steps: 4 });
+      await h.page.mouse.up();
+      await h.nextFrames(2);
+    };
+    await drag('splitCar', 100);
+    let a = await boxes();
+    expect(a.car.width - b.car.width).toBeGreaterThan(95);
+    expect(b.flat.width - a.flat.width).toBeGreaterThan(95);
+    expect(Math.abs(a.rail.x - (a.car.x + a.car.width))).toBeLessThan(1.5);
+    // the car's renderer was resized to the new width
+    const px = await h.page.evaluate(() => {
+      const c = document.getElementById('view') as HTMLCanvasElement;
+      return { w: c.width, cw: c.clientWidth, dpr: window.devicePixelRatio };
+    });
+    expect(Math.abs(px.w - px.cw * px.dpr)).toBeLessThan(2);
+    await drag('splitDock', -60);
+    a = await boxes();
+    expect(a.dock.width - b.dock.width).toBeGreaterThan(55);
+    expect(Math.abs(a.dock.x - (a.flat.x + a.flat.width))).toBeLessThan(1.5);
+    // the car keeps its share of the space when the dock grows
+    const layout = async () => ((await h.state()) as unknown as { skin: { layout: { carFrac: number; dock: number } } }).skin.layout;
+    expect((await layout()).carFrac).toBeGreaterThan(0.55);
+    // limits: a view never collapses
+    await drag('splitCar', -2000);
+    expect((await box('#view')).width).toBeGreaterThanOrEqual(159);
+    // double-click: equal again, default dock
+    await h.page.dblclick('#splitCar');
+    await h.page.dblclick('#splitDock');
+    await h.nextFrames(2);
+    a = await boxes();
+    expect(Math.abs(a.car.width - a.flat.width)).toBeLessThan(2);
+    expect(Math.round(a.dock.width)).toBe(Math.round(b.dock.width));
+    expect(await layout()).toMatchObject({ carFrac: 0.5, dock: 300 });
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
+
   it('Skin files (S1b): save before the first export, PNGs at the picked size, red-only or grey data maps, open, new, errors, host commands', async () => {
     type V = { __beamngViewer: { setMode(m: string): void } };
     type SkinFile = { doc: SkinDoc; path?: string; dirty: boolean; note: string; centre?: { color: number[] } };

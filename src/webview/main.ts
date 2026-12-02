@@ -19,6 +19,7 @@ import { TriangleLayer } from './triangles';
 import { blankSkin, SkinRaster, type SkinDoc } from './skinEdit';
 import { effectiveFlags, EXPORT_WIDTHS, findLayer, imageFiles, insertLayers, LAYER_CLIP_MARK, outermost, parseLayerClip, type LayerClip, type SkinLayer, type SkinPreset } from '../skin/project';
 import { LocateMarkers } from './locate';
+import { SkinLayout } from './skinLayout';
 import { SkinPanel } from './skinPanel';
 import { SkinTools, TOOL_KEYS, type Handle, type SkinTool, type ToolHost } from './skinTools';
 import { SkinView } from './skinView';
@@ -183,6 +184,8 @@ function resize(): void {
 }
 window.addEventListener('resize', resize);
 resize();
+/** Skin mode's dividers (car | rail | skin | dock); a size change resizes the car's renderer. */
+const skinLayout = new SkinLayout(document.body, $('skinbar'), $('splitCar'), $('splitDock'), () => resize());
 /**
  * Keep the depth range tight around what is on screen. A fixed near of size/1000 with far of
  * size*100 wasted depth precision, so coplanar parts z-fought and "popped" while orbiting.
@@ -2484,6 +2487,7 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
     reloadNote,
     skin: {
       mode: skinMode,
+      layout: skinLayout.get(),
       materials: skinInfo?.materials ?? [],
       view: skinView?.state(),
       overridden: meshes.skinOverridden(),

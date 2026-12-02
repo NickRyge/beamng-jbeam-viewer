@@ -81,20 +81,33 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   #editbar .seg { padding: 0; display: inline-flex; }
   #editbar .seg button { border-radius: 0; background: transparent; padding: 3px 8px; }
   #editbar .seg button.on { background: var(--vscode-button-background, #0e639c); color: var(--vscode-button-foreground, #fff); }
-  /* skin editor: flat canvas left, car right */
-  #flat { position: absolute; left: 50%; top: 0; width: 50%; height: 100%; display: none; border-left: 1px solid var(--vscode-panel-border, #444); box-sizing: border-box; }
-  body.skinning { --side: 0px; }
+  /*
+   * skin editor (docs/texture-editor-spec.md, usability pass): a bar across the top, then side by side
+   * the car | the tool rail | the flat skin | the layers dock. --skin-car and --skin-dock are set by the
+   * dividers (skinLayout.ts); the car and the skin start equal.
+   */
+  body.skinning { --side: 0px; --skin-top: 34px; --skin-rail: 40px; --skin-car: calc((100% - var(--skin-rail) - var(--skin-dock)) / 2); --skin-dock: 300px; }
   body.skinning #side, body.skinning #toolbar { display: none; }
-  body.skinning #flat { display: block; }
-  #flatOverlay { position: absolute; left: 50%; top: 0; width: 50%; height: 100%; display: none; pointer-events: none; }
-  body.skinning #flatOverlay { display: block; }
-  #carOverlay { position: absolute; left: 0; top: 0; width: 50%; height: 100%; display: none; pointer-events: none; }
+  body.skinning #view, #carOverlay { left: 0; top: var(--skin-top); width: var(--skin-car); height: calc(100% - var(--skin-top)); }
+  #flat, #flatOverlay { position: absolute; left: calc(var(--skin-car) + var(--skin-rail)); top: var(--skin-top); width: calc(100% - var(--skin-car) - var(--skin-rail) - var(--skin-dock)); height: calc(100% - var(--skin-top)); display: none; box-sizing: border-box; }
+  #flatOverlay, #carOverlay { pointer-events: none; }
+  body.skinning #flat, body.skinning #flatOverlay { display: block; }
+  #carOverlay { position: absolute; display: none; }
   body.skinning.oncar #carOverlay { display: block; }
-  #skinTools, #skinPanel { position: absolute; display: none; background: var(--vscode-editorWidget-background, #252526); border-radius: 4px; padding: 4px; user-select: none; }
+  #skinTools, #skinPanel { position: absolute; display: none; background: var(--vscode-sideBar-background, #252526); padding: 4px; user-select: none; box-sizing: border-box; }
   body.skinning #skinTools, body.skinning #skinPanel { display: flex; flex-direction: column; gap: 3px; }
-  #skinTools { left: calc(50% + 8px); top: 110px; }
+  /* the tool rail sits against the skin's left edge: these are the skin's tools */
+  #skinTools { left: var(--skin-car); top: var(--skin-top); bottom: 0; width: var(--skin-rail); align-items: center; border-left: 1px solid var(--vscode-panel-border, #444); border-right: 1px solid var(--vscode-panel-border, #444); }
+  #skinTools button { width: 30px; padding: 4px 0; text-align: center; }
+  #skinTools hr { width: 22px; border: 0; border-top: 1px solid var(--vscode-panel-border, #555); margin: 2px 0; }
   #skinTools button.on { background: var(--vscode-button-background, #0e639c); color: var(--vscode-button-foreground, #fff); }
-  #skinPanel { right: 8px; top: 110px; width: 230px; max-height: calc(100% - 130px); overflow-y: auto; }
+  #skinPanel { right: 0; top: var(--skin-top); bottom: 0; width: var(--skin-dock); overflow-y: auto; border-left: 1px solid var(--vscode-panel-border, #444); }
+  /* dividers: drag to resize, double-click for the default sizes */
+  .skinSplit { position: absolute; top: var(--skin-top); bottom: 0; width: 7px; margin-left: -3px; cursor: col-resize; display: none; z-index: 3; }
+  .skinSplit:hover, .skinSplit.drag { background: var(--vscode-focusBorder, #007fd4); background-clip: content-box; padding: 0 2px; box-sizing: border-box; }
+  body.skinning .skinSplit { display: block; }
+  #splitCar { left: var(--skin-car); }
+  #splitDock { left: calc(100% - var(--skin-dock)); }
   #skinPanel .head { display: flex; gap: 3px; align-items: center; }
   #skinPanel .head b { flex: 1; }
   #layerList { overflow-y: auto; min-height: 40px; max-height: 45vh; }
@@ -135,10 +148,11 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   #skinPlace input[type=number] { width: 70px; }
   #skinPlace input[type=range] { width: 110px; }
   #skinPlace input:disabled { opacity: .45; }
-  body.skinning #view { left: 0; width: 50%; }
-  body.skinning #hud { right: auto; left: 8px; top: 44px; max-width: calc(50% - 24px); }
-  #skinbar { position: absolute; left: calc(50% + 8px); right: 8px; top: 8px; display: none; gap: 6px; flex-wrap: wrap; align-items: center; }
+  body.skinning #hud { right: auto; left: 8px; top: calc(var(--skin-top) + 8px); max-width: calc(var(--skin-car) - 24px); }
+  /* the top bar spans the window; the Render | JBeam | Skin switch sits on its left end */
+  #skinbar { position: absolute; left: 0; right: 0; top: 0; min-height: 34px; box-sizing: border-box; padding: 4px 8px 4px 210px; display: none; gap: 6px; flex-wrap: wrap; align-items: center; background: var(--vscode-titleBar-activeBackground, #2d2d2d); border-bottom: 1px solid var(--vscode-panel-border, #444); }
   body.skinning #skinbar { display: flex; }
+  body.skinning #modeSwitch { left: 8px; top: 4px; z-index: 4; }
   #skinbar > * { background: var(--vscode-editorWidget-background, #252526); padding: 3px 6px; border-radius: 3px; user-select: none; }
   #skinbar input[type=range] { width: 70px; vertical-align: middle; }
   #boxsel { position: absolute; display: none; border: 1px dashed #fff; background: rgba(255,255,255,.08); pointer-events: none; z-index: 4; }
@@ -215,15 +229,18 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
 <canvas id="flatOverlay"></canvas>
 <canvas id="carOverlay"></canvas>
 <div id="skinTools" title="Tools (keys in brackets). Shift while drawing: square / circle; Shift after a shape keeps the tool.">
-  <button id="toolSelect" type="button" data-tool="select" title="Select and move (V). Shift+click adds. Handles: resize (Shift keeps proportions), rotate (Shift snaps to 15°), polygon/line points (double-click a point to remove it, an edge to add one).">Select</button>
-  <button id="toolRect" type="button" data-tool="rect" title="Rectangle (R): drag corner to corner">Rect</button>
-  <button id="toolEllipse" type="button" data-tool="ellipse" title="Ellipse (E): drag corner to corner">Ellipse</button>
-  <button id="toolPolygon" type="button" data-tool="polygon" title="Polygon (P): click points; click the first point, double-click or Enter to close; Backspace removes the last point">Polygon</button>
-  <button id="toolLine" type="button" data-tool="line" title="Line (L): drag from start to end">Line</button>
-  <button id="toolImage" type="button" title="Paste a picture with Ctrl+V (copied image or screenshot), or click to pick a PNG, JPEG or WebP file (I). It is copied into the project when you save.">Image…</button>
-  <button id="skinUndo" type="button" title="Undo (Ctrl+Z)">↶ Undo</button>
-  <button id="skinRedo" type="button" title="Redo (Ctrl+Y / Ctrl+Shift+Z)">↷ Redo</button>
+  <button id="toolSelect" type="button" data-tool="select" title="Select and move (V). Shift+click adds. Handles: resize (Shift keeps proportions), rotate (Shift snaps to 15°), polygon/line points (double-click a point to remove it, an edge to add one).">▸</button>
+  <button id="toolRect" type="button" data-tool="rect" title="Rectangle (R): drag corner to corner">▭</button>
+  <button id="toolEllipse" type="button" data-tool="ellipse" title="Ellipse (E): drag corner to corner">◯</button>
+  <button id="toolPolygon" type="button" data-tool="polygon" title="Polygon (P): click points; click the first point, double-click or Enter to close; Backspace removes the last point">⬠</button>
+  <button id="toolLine" type="button" data-tool="line" title="Line (L): drag from start to end">╱</button>
+  <button id="toolImage" type="button" title="Paste a picture with Ctrl+V (copied image or screenshot), or click to pick a PNG, JPEG or WebP file (I). It is copied into the project when you save.">🖼</button>
+  <hr>
+  <button id="skinUndo" type="button" title="Undo (Ctrl+Z)">↶</button>
+  <button id="skinRedo" type="button" title="Redo (Ctrl+Y / Ctrl+Shift+Z)">↷</button>
 </div>
+<div id="splitCar" class="skinSplit" title="Drag to resize the car and the skin; double-click: equal"></div>
+<div id="splitDock" class="skinSplit" title="Drag to resize the layers panel; double-click: default"></div>
 <div id="skinPanel">
   <div class="head"><b>Layers</b>
     <button id="layerUp" type="button" title="Raise the selected layers">▲</button>
