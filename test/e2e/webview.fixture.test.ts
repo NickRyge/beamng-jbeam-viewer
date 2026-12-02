@@ -2515,6 +2515,18 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(s.selection).toEqual([b]);
     expect(await listOrder()).toEqual([b, 'CARD', a, 'background']);
     expect(await h.page.locator('#styleTitle').innerText()).toContain('Style of');
+    // tuck the style away (▴ in its header): the layer stays selected; ▸ on its row opens it again
+    await h.page.click('#styleClose');
+    expect([(await skin()).selection, await cardOn()]).toEqual([[b], false]);
+    expect(await listOrder()).toEqual([b, a, 'background']);
+    expect(await h.page.locator(`.lrow[data-id="${b}"] .lshelf`).innerText()).toBe('▸');
+    await h.page.click(`.lrow[data-id="${b}"] .lshelf`);
+    expect(await listOrder()).toEqual([b, 'CARD', a, 'background']);
+    await h.page.click(`.lrow[data-id="${b}"] .lshelf`); // ▾ tucks it away too
+    expect(await cardOn()).toBe(false);
+    await h.page.click(`.lrow[data-id="${a}"]`); // a new selection opens again
+    expect(await listOrder()).toEqual([b, a, 'CARD', 'background']);
+    await h.page.click(`.lrow[data-id="${b}"]`);
     // effects: fade and repeat on b, then open a: b shows its effect lines under its row
     await h.page.click('#fadeOn');
     await h.page.click('#repOn');

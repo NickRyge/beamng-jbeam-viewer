@@ -120,6 +120,9 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   .lrow .lname, .lrow-bg .lname { flex: 1; overflow: hidden; text-overflow: ellipsis; }
   .lrow-bg .lname { font-style: italic; }
   .lrow .ltwist { width: 12px; text-align: center; opacity: .8; }
+  .lshelf { width: 16px; text-align: center; opacity: .8; cursor: pointer; flex: none; }
+  .lshelf:hover { opacity: 1; }
+  #styleClose { padding: 0 6px; }
   .lrow .lop { opacity: .6; font-size: 90%; }
   .lsw { width: 16px; height: 12px; border-radius: 2px; flex: none; border: 1px solid rgba(128,128,128,.6); font-size: 10px; line-height: 12px; text-align: center; box-sizing: border-box; }
   .lsw.icon { border: 0; }
@@ -275,7 +278,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   </div>
   <div id="layerList"></div>
   <div id="styleCard">
-    <div class="ch"><span id="styleSwatch" class="lsw"></span><span id="styleTitle" class="grow"></span></div>
+    <div class="ch"><span id="styleSwatch" class="lsw"></span><span id="styleTitle" class="grow"></span><button id="styleClose" type="button" title="Tuck the style away (the layer stays selected; ▸ on its row opens it again)">▴</button></div>
     <div id="styleNote"></div>
     <div class="ssec" id="skinBgProps"><div class="sb" style="padding-top:6px">
       <label title="Background material: colour">Colour <input type="color" id="skinColor" value="#ffffff"></label>

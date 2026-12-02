@@ -49,6 +49,8 @@ export class SkinPanel {
   /** set by a click on the Background row, so the selection change it makes does not unselect it again */
   private bgArm = false;
   private selKey = '';
+  /** The style card is tucked away (the selection stays); a new selection opens it again. */
+  private cardClosed = false;
   /** folded style sections (by data-sec), for the session */
   private readonly folded = new Set<string>();
   /** a section to scroll into view after the next render (an effect line was clicked) */
@@ -89,6 +91,7 @@ export class SkinPanel {
       widthRow: $<HTMLElement>(root, '#fillWidth').parentElement!,
     };
     this.menu = document.getElementById('layerMenu') ?? document.body.appendChild(document.createElement('div'));
+    $(root, '#styleClose').addEventListener('click', () => this.setCardClosed(true));
     // section headers fold their section (the on/off switch in a header does not)
     for (const sec of root.querySelectorAll<HTMLElement>('#styleCard .ssec[data-sec]')) {
       sec.querySelector('.sh')?.addEventListener('click', (e) => {
@@ -568,6 +571,7 @@ export class SkinPanel {
     const doc = this.host.doc();
     const key = this.tools.selection.join(',');
     if (key !== this.selKey && !this.bgArm) this.bgSelected = false;
+    if (key !== this.selKey || this.bgArm) this.cardClosed = false;
     this.selKey = key;
     this.bgArm = false;
     if (this.tools.selection.length) this.bgSelected = false;
@@ -585,7 +589,7 @@ export class SkinPanel {
       for (let i = layers.length - 1; i >= 0; i--) {
         const l = layers[i]!;
         rows.push(this.row(doc, l, depth));
-        if (anchor < 0 && (sel.has(l.id) || (l.type === 'group' && !l.open && holdsSel(l)))) anchor = rows.length - 1;
+        if (!this.cardClosed && anchor < 0 && (sel.has(l.id) || (l.type === 'group' && !l.open && holdsSel(l)))) anchor = rows.length - 1;
         else rows.push(...this.fxLines(l, depth));
         if (l.type === 'group' && l.open) addRows(l.children, depth + 1);
       }
@@ -598,7 +602,7 @@ export class SkinPanel {
       rows.push(empty);
     }
     rows.push(this.bgRow());
-    if (this.bgSelected) anchor = rows.length - 1;
+    if (this.bgSelected && !this.cardClosed) anchor = rows.length - 1;
     this.setRows(rows, anchor);
     this.renderPlacement(doc);
     const editable = this.tools.editable(doc);
@@ -651,6 +655,25 @@ export class SkinPanel {
     card.before(...rows.slice(0, anchor + 1));
     card.after(...rows.slice(anchor + 1));
     card.classList.toggle('on', anchor >= 0);
+  }
+
+  /** Tuck the style card away or bring it back (the selection stays). */
+  private setCardClosed(closed: boolean): void {
+    this.cardClosed = closed;
+    this.render();
+  }
+
+  /** The ▾ / ▸ on a selected row: tucks its style away or opens it again. */
+  private shelf(): HTMLElement {
+    const b = document.createElement('span');
+    b.className = 'lshelf';
+    b.textContent = this.cardClosed ? '▸' : '▾';
+    b.title = this.cardClosed ? 'Show the style' : 'Tuck the style away (stays selected)';
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.setCardClosed(!this.cardClosed);
+    });
+    return b;
   }
 
   /** Title, swatch and note of the card: Background, one layer, a group, or several layers. */
@@ -735,6 +758,7 @@ export class SkinPanel {
     name.className = 'lname';
     name.textContent = 'Background';
     r.append(pad, sw, name);
+    if (this.bgSelected) r.append(this.shelf());
     r.addEventListener('click', () => {
       this.bgSelected = true;
       this.bgArm = true;
@@ -919,6 +943,7 @@ export class SkinPanel {
       fx.title = 'Has effects (listed under the layer)';
       r.append(fx);
     }
+    const selected = this.tools.selection.includes(l.id);
     if (l.opacity < 1) {
       const op = document.createElement('span');
       op.className = 'lop';
@@ -926,8 +951,9 @@ export class SkinPanel {
       op.title = 'Opacity';
       r.append(op);
     }
+    if (selected) r.append(this.shelf());
     r.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0 || (e.target as HTMLElement).closest('.ltog, .ltwist, input')) return;
+      if (e.button !== 0 || (e.target as HTMLElement).closest('.ltog, .ltwist, .lshelf, input')) return;
       this.press = { id: l.id, x: e.clientX, y: e.clientY, dragging: false };
     });
     r.addEventListener('contextmenu', (e) => {
