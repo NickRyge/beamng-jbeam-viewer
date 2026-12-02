@@ -249,6 +249,7 @@ _Last updated: 2026-11-30_
 
 ## Next step: usability pass (user, 2026-11-30)
 "We have been storming ahead adding features… now we need to start fixing the product." Designs are picked from artifact mockups first, then built in small steps. Deterministic ("tried and true") over heuristics.
+- **Picks so far (user, 2026-12-02, tentative):** layout **B, rail and tabs** (tools on a left rail; dock tabs Layers / Style / Project) with style panel **A, inspector** (style as a dock tab, not a dialog). **You draw on the flat skin**; the 3D car is a secondary view for checking and rough shaping (and for low-effort users), so the skin gets the space. The part focus / mirror mock is not decided yet.
 1. **Layout:** the skin bar, tool strip and side panel overlap the views and each other; buttons are all over the place.
 2. **Layer style panel** (Photoshop "blending options"): fill, pattern (turn, tile size), fade, repeat, opacity in one tidy panel of its own; **copy / paste a layer's style** onto other layers.
 3. **Flip / mirror items** (horizontal / vertical) on the selection.
