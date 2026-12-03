@@ -1175,7 +1175,7 @@ export class MeshLayer {
    * the partner's edge. Refused only when no part of the car is near the spot (MIRROR_REACH), or when the spot
    * already shows on both sides of the car (both sides share it on the skin).
    */
-  skinMirror(partners: (mesh: string) => string[]): (uv: [number, number]) => { uv: [number, number]; part: string } | { error: string } {
+  skinMirror(partners: (mesh: string) => string[]): (uv: [number, number]) => { uv: [number, number]; part: string; from: string; exact: boolean } | { error: string } {
     type Tri = { p: THREE.Vector3[]; t: THREE.Vector2[]; mesh: string; box: THREE.Box3 };
     const tris: Tri[] = [];
     const vehicle = this.root.parent ?? this.root;
@@ -1244,15 +1244,15 @@ export class MeshLayer {
       }
       return d;
     };
-    /** where a UV shows on the car: every triangle holding it; else carried on from the nearest triangle within reach */
-    const spotsAt = (u: number, v: number): Array<{ at: THREE.Vector3; mesh: string }> => {
-      const out: Array<{ at: THREE.Vector3; mesh: string }> = [];
+    /** where a UV shows on the car: every triangle holding it (exact); else carried on from the nearest triangle within reach */
+    const spotsAt = (u: number, v: number): Array<{ at: THREE.Vector3; mesh: string; exact: boolean }> => {
+      const out: Array<{ at: THREE.Vector3; mesh: string; exact: boolean }> = [];
       for (const i of grid[cell(v) * N + cell(u)] ?? []) {
         const x = tris[i]!;
         const w = baryUv(x, u, v);
         if (!w || w.x < -1e-6 || w.y < -1e-6 || w.z < -1e-6) continue;
         const at = at3(x, w);
-        if (!out.some((s) => s.at.distanceTo(at) < 0.005)) out.push({ at, mesh: x.mesh });
+        if (!out.some((s) => s.at.distanceTo(at) < 0.005)) out.push({ at, mesh: x.mesh, exact: true });
       }
       if (out.length) return out;
       let best: { d: number; i: number } | undefined;
@@ -1269,7 +1269,7 @@ export class MeshLayer {
       if (!best) return out;
       const x = tris[best.i]!;
       const w = baryUv(x, u, v);
-      return w ? [{ at: at3(x, w), mesh: x.mesh }] : out;
+      return w ? [{ at: at3(x, w), mesh: x.mesh, exact: false }] : out;
     };
     return ([u0, v0]) => {
       const u = u0 - Math.floor(u0);
@@ -1301,7 +1301,9 @@ export class MeshLayer {
       const w = tri.getBarycoord(onPlane, new THREE.Vector3());
       if (!w) return { error: 'the part on the other side is degenerate here' };
       const x = best.x;
-      return { uv: [x.t[0]!.x * w.x + x.t[1]!.x * w.y + x.t[2]!.x * w.z, x.t[0]!.y * w.x + x.t[1]!.y * w.y + x.t[2]!.y * w.z], part: x.mesh };
+      // clean: on this side's skin, and the mirrored spot on the other side's skin (within 2 cm: cars are not quite symmetric)
+      const exact = src.exact && best.d < 0.02;
+      return { uv: [x.t[0]!.x * w.x + x.t[1]!.x * w.y + x.t[2]!.x * w.z, x.t[0]!.y * w.x + x.t[1]!.y * w.y + x.t[2]!.y * w.z], part: x.mesh, from: src.mesh, exact };
     };
   }
 

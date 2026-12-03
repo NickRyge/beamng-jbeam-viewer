@@ -11,9 +11,9 @@ const ids = () => {
   return () => `l${++n}`;
 };
 /** a car whose right side is the sheet's mirror image (x -> W - x) */
-const sym: MirrorMap = ([x, y]) => ({ at: [W - x, y], part: 'right' });
+const sym: MirrorMap = ([x, y]) => ({ at: [W - x, y], part: 'right', from: 'left', exact: true });
 /** a right side laid out turned 90° and at half size, like an awkward UV map (a reflection, as a mirror is): (x, y) -> (1400 + y/2, x/2) */
-const turned: MirrorMap = ([x, y]) => ({ at: [1400 + y / 2, x / 2], part: 'right' });
+const turned: MirrorMap = ([x, y]) => ({ at: [1400 + y / 2, x / 2], part: 'right', from: 'left', exact: true });
 const close = (a: number[], b: number[], eps = 1e-6) => a.length === b.length && a.every((x, i) => Math.abs(x - b[i]!) < eps);
 
 describe('skin mirror: partner part names', () => {
@@ -32,7 +32,7 @@ describe('skin mirror: partner part names', () => {
 });
 
 describe('skin mirror: layers through the car (item 6, M1)', () => {
-  it('maps polygon points one by one; a rectangle becomes a 4-point polygon', () => {
+  it('on one part a shape moves as one piece: polygon points mirrored, a rectangle stays a rectangle', () => {
     const p: SkinShape = { ...base, id: 'p', name: 'Stripe', type: 'shape', kind: 'polygon', rotation: 0, points: [[0.1, 0.1], [0.2, 0.1], [0.2, 0.3]], material: mat() };
     const m = mirrorLayer(p, sym, W, H, ids()) as SkinShape;
     expect(m.name).toBe('Stripe (mirror)');
@@ -40,8 +40,8 @@ describe('skin mirror: layers through the car (item 6, M1)', () => {
     expect(m.points!.map((q) => q.map((v) => Math.round(v * 1e6) / 1e6))).toEqual([[0.9, 0.1], [0.8, 0.1], [0.8, 0.3]]);
     const r: SkinShape = { ...base, id: 'r', name: 'R', type: 'shape', kind: 'rect', rotation: 0, box: { x: 0.25, y: 0.5, w: 0.1, h: 0.1 }, material: mat() };
     const mr = mirrorLayer(r, sym, W, H, ids()) as SkinShape;
-    expect([mr.kind, mr.box, mr.points!.length]).toEqual(['polygon', undefined, 4]);
-    expect(Math.min(...mr.points!.map((q) => q[0]))).toBeCloseTo(0.7);
+    expect(mr.kind).toBe('rect');
+    expect(close([mr.box!.x, mr.box!.y, mr.box!.w, mr.box!.h], [0.75, 0.5, 0.1, 0.1])).toBe(true);
   });
 
   it('an ellipse goes whole: mirrored centre, turned the other way', () => {
@@ -87,6 +87,28 @@ describe('skin mirror: layers through the car (item 6, M1)', () => {
     const g: SkinGroup = { ...base, id: 'g', name: 'Side', type: 'group', open: true, children: [a] };
     const m = mirrorLayer(g, sym, W, H, ids()) as SkinGroup;
     expect([m.name, m.children.length, m.children[0]!.id === 'a', m.children[0]!.name]).toEqual(['Side (mirror)', 1, false, 'A']);
+  });
+
+  it('stray spots near a part edge (carried on, thrown far) do not change the shape or lose its fade', () => {
+    const p: SkinShape = { ...base, id: 'p', name: 'Stripe', type: 'shape', kind: 'polygon', rotation: 0, points: [[0.1, 0.1], [0.3, 0.1], [0.3, 0.15], [0.1, 0.15]], material: mat() };
+    p.fade = { from: [0.12, 0.12], to: [0.28, 0.12], stops: [[0, 1], [1, 0]] };
+    // every spot left of x = 220 px (the shape starts at 200) is just off the part: carried on, and wildly wrong
+    const edgy: MirrorMap = ([x, y]) => (x < 220 ? { at: [x * 40, y * -30], part: 'right', from: 'left', exact: false } : { at: [W - x, y], part: 'right', from: 'left', exact: true });
+    const clean = mirrorLayer(p, sym, W, H, ids()) as SkinShape;
+    const m = mirrorLayer(p, edgy, W, H, ids()) as SkinShape;
+    expect(m.points!.flat().every((v, i) => Math.abs(v - clean.points!.flat()[i]!) < 1e-9)).toBe(true);
+    expect(close([...m.fade!.from, ...m.fade!.to], [0.88, 0.12, 0.72, 0.12])).toBe(true);
+  });
+
+  it('a shape spread over two parts goes corner by corner (a rectangle becomes a polygon)', () => {
+    // left of x = 1000 px is part A (onto A2), right of it part B (onto B2), each mirrored differently
+    const two: MirrorMap = ([x, y]) => (x < 1000 ? { at: [W - x, y], part: 'A2', from: 'A', exact: true } : { at: [W - x, y + 100], part: 'B2', from: 'B', exact: true });
+    const r: SkinShape = { ...base, id: 'r', name: 'R', type: 'shape', kind: 'rect', rotation: 0, box: { x: 0.5, y: 0.5, w: 0.2, h: 0.1 }, material: mat() };
+    const m = mirrorLayer(r, two, W, H, ids()) as SkinShape;
+    expect([m.kind, m.points!.length]).toEqual(['polygon', 4]);
+    // corners on B (right) moved down 100 px, corners on A not
+    const ys = m.points!.map((q) => Math.round(q[1] * H));
+    expect(new Set(ys)).toEqual(new Set([450, 550, 650]));
   });
 
   it('a spot off the car stops it with a reason', () => {

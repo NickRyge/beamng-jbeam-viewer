@@ -1354,7 +1354,7 @@ function mirrorMapFor(doc: SkinDoc): { map: MirrorMap; onto: Set<string> } {
     const r = look([x / W, y / H]);
     if ('error' in r) return r;
     onto.add(r.part);
-    return { at: [r.uv[0] * W, r.uv[1] * H], part: r.part };
+    return { at: [r.uv[0] * W, r.uv[1] * H], part: r.part, from: r.from, exact: r.exact };
   };
   return { map, onto };
 }
