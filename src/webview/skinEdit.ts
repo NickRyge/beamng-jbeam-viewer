@@ -9,6 +9,14 @@ import { SKIN_MAPS, type BuiltinTile, type DataMode, type SkinDoc, type SkinImag
 export type { SkinDoc, SkinMaterial } from '../skin/project';
 export { blankSkin } from '../skin/project';
 
+/**
+ * Live quality (U4): the width of the working canvases the car and the flat view show. Only the live preview:
+ * an export always draws at the project's export size. "native" is the export size itself.
+ */
+export const LIVE_QUALITY = { low: 1024, medium: 2048, high: 4096, native: 0 } as const;
+export type LiveQuality = keyof typeof LIVE_QUALITY;
+export const isLiveQuality = (v: unknown): v is LiveQuality => typeof v === 'string' && Object.hasOwn(LIVE_QUALITY, v);
+
 /** 0..1 -> 0..255 */
 const byte = (v: number) => Math.round(Math.min(1, Math.max(0, v)) * 255);
 
@@ -149,7 +157,20 @@ export class SkinRaster {
   /** A picture's alpha filled with one style (data maps, tinted colour), by `file|style`. */
   private readonly masks = new Map<string, HTMLCanvasElement>();
 
-  constructor(private readonly workWidth = 2048) {
+  /** Live quality; the next render() resizes the canvases (a full redraw). */
+  quality: LiveQuality = 'medium';
+  /** The largest texture the GPU takes (set by main.ts from the renderer). */
+  maxWidth = 16384;
+
+  /** The working canvases' width for a document: the quality's width, never above the export width or the GPU limit. */
+  liveWidth(doc: SkinDoc): number {
+    const q = LIVE_QUALITY[this.quality] || doc.width;
+    // the height follows the export's proportions and must fit too
+    const byHeight = Math.floor((this.maxWidth * doc.width) / doc.height);
+    return Math.max(1, Math.min(q, doc.width, this.maxWidth, byHeight));
+  }
+
+  constructor() {
     const tex = (c: HTMLCanvasElement) => {
       const t = new THREE.CanvasTexture(c);
       t.flipY = false; // canvas row 0 = v 0, like the skin PNGs
@@ -185,7 +206,7 @@ export class SkinRaster {
    */
   render(doc: SkinDoc): void {
     this.setBackground(doc.background);
-    const w = this.workWidth;
+    const w = this.liveWidth(doc);
     const h = Math.max(1, Math.round((w * doc.height) / doc.width));
     let full = false;
     if (this.color.width !== w || this.color.height !== h) {

@@ -2720,6 +2720,43 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(h.problems()).toEqual([]);
   }, 60_000);
 
+  it('Skin live quality (U4): the Live list sizes the live skin (low / medium / high / native, capped at the export size); not an edit; remembered', async () => {
+    type V = { __beamngViewer: { setMode(m: string): void } };
+    type Skin = { doc: { width: number; height: number }; live: { quality: string; size: [number, number] }; dirty: boolean; undo: number };
+    const skin = async () => ((await h.state()) as unknown as { skin: Skin }).skin;
+    const pick = async (q: string) => {
+      await h.page.selectOption('#skinQuality', q);
+      await h.nextFrames(2);
+    };
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    await h.send({ type: 'skin/result', action: 'new', ok: true, doc: null });
+    await h.nextFrames(2);
+    let s = await skin();
+    const { width: W, height: H } = s.doc;
+    expect(s.live).toEqual({ quality: 'medium', size: [Math.min(2048, W), Math.round((Math.min(2048, W) * H) / W)] });
+    // each option shows the size it gives
+    expect(await h.page.locator('#skinQuality option[value="low"]').innerText()).toBe(`low · 1024×${Math.round((1024 * H) / W)}`);
+    expect(await h.page.locator('#skinQuality option[value="native"]').innerText()).toBe(`native · ${W}×${H}`);
+    const undo = s.undo;
+    await pick('low');
+    s = await skin();
+    expect([s.live.size, s.dirty, s.undo]).toEqual([[1024, Math.round((1024 * H) / W)], false, undo]);
+    await pick('native');
+    expect((await skin()).live.size).toEqual([W, H]);
+    // remembered for the next session
+    expect(await h.page.evaluate(() => localStorage.getItem('beamngViewer.liveQuality'))).toBe('native');
+    // a smaller export size caps it: native follows, high never goes above the export
+    await h.page.selectOption('#skinSize', String(Math.min(...(await h.page.locator('#skinSize option').evaluateAll((os) => os.map((o) => Number((o as HTMLOptionElement).value)))))));
+    await h.nextFrames(2);
+    s = await skin();
+    expect(s.live.size).toEqual([s.doc.width, s.doc.height]);
+    await pick('high');
+    expect((await skin()).live.size[0]).toBe(Math.min(4096, (await skin()).doc.width));
+    await pick('medium');
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
+
   it('Skin presets (S5): built-ins and saved presets fill the selection and new shapes; save / delete go to the host; a picture tile comes along', async () => {
     type V = { __beamngViewer: { setMode(m: string): void; skinUvScreen(u: number, v: number): [number, number] } };
     type M = { color: string; metallic: number; pattern?: { tile: string; size: number } };

@@ -250,6 +250,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
 <div id="skinbar">
   <span title="Skin project file (.skin.json; default folder: <mod>/skins)"><button id="skinNew" type="button">New</button> <button id="skinOpen" type="button">Open…</button> <button id="skinSave" type="button">Save</button> <button id="skinSaveAs" type="button">Save as…</button></span>
   <span title="Write the colour, metallic and roughness PNGs into the project's folder (<project>/<name>/). Never over the current skin files.">Export <select id="skinSize"></select> <select id="skinData"><option value="red">data: red only</option><option value="grey">data: grey</option></select> <button id="skinExport" type="button" class="primary">Export PNG</button></span>
+  <label title="Live quality: the size of the skin the car and the flat view show while you edit. Higher is sharper but slower to redraw and uses more memory. Exports always use the export size.">Live <select id="skinQuality"><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="native">native</option></select></label>
   <label title="Which map the flat view shows">View <select id="skinChannel"><option value="0">colour</option><option value="1">metallic</option><option value="2">roughness</option></select></label>
   <label title="The skin UV layout of the meshes"><input type="checkbox" id="gLayout" checked> Layout</label>
   <label title="Darken where the game never shows a skin (the skin mask)"><input type="checkbox" id="gMask" checked> Mask</label>

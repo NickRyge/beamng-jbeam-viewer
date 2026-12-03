@@ -16,7 +16,7 @@ import {
 } from '../protocol/messages';
 import { EditWire, type EditSelection, type PickSet } from './editWire';
 import { TriangleLayer } from './triangles';
-import { blankSkin, SkinRaster, type SkinDoc } from './skinEdit';
+import { blankSkin, isLiveQuality, SkinRaster, type SkinDoc } from './skinEdit';
 import { effectiveFlags, EXPORT_WIDTHS, findLayer, imageFiles, insertLayers, LAYER_CLIP_MARK, outermost, parseLayerClip, type LayerClip, type SkinLayer, type SkinPreset } from '../skin/project';
 import { LocateMarkers } from './locate';
 import { SkinLayout } from './skinLayout';
@@ -90,6 +90,7 @@ const skinIn = {
   size: $<HTMLSelectElement>('skinSize'),
   data: $<HTMLSelectElement>('skinData'),
   exportBtn: $<HTMLButtonElement>('skinExport'),
+  quality: $<HTMLSelectElement>('skinQuality'),
 };
 const gmButtons = { translate: $<HTMLButtonElement>('gmMove'), rotate: $<HTMLButtonElement>('gmRotate'), scale: $<HTMLButtonElement>('gmScale') };
 const pivotSelect = $<HTMLSelectElement>('pivot');
@@ -696,6 +697,15 @@ function setMode(mode: 'render' | 'jbeam' | 'skin'): void {
 // ---------------------------------------------------------------- skin editor (docs/texture-editor-spec.md)
 let skinMode = false;
 const skinRaster = new SkinRaster();
+skinRaster.maxWidth = renderer.capabilities.maxTextureSize;
+/** local storage key of the live quality (a view setting, not part of the project) */
+const QUALITY_KEY = 'beamngViewer.liveQuality';
+try {
+  const q = localStorage.getItem(QUALITY_KEY);
+  if (isLiveQuality(q)) skinRaster.quality = q;
+} catch {
+  // no storage: the default
+}
 let skinDoc: SkinDoc | undefined;
 /** "Where is this?" (Ctrl+click on the car or the flat skin): markers on the car, and the last result for the HUD. */
 const carLocate = new LocateMarkers(true);
@@ -1019,6 +1029,18 @@ function syncSkinInputs(): void {
     }),
   );
   skinIn.size.value = String(skinDoc.width);
+  // live quality: each option with the size it gives for this project (capped at the export size and the GPU limit)
+  const doc = skinDoc;
+  const was = skinRaster.quality;
+  for (const o of skinIn.quality.options) {
+    if (!isLiveQuality(o.value)) continue;
+    skinRaster.quality = o.value;
+    const w = skinRaster.liveWidth(doc);
+    const text = `${o.value} · ${w}×${Math.max(1, Math.round((w * doc.height) / doc.width))}`;
+    if (o.textContent !== text) o.textContent = text;
+  }
+  skinRaster.quality = was;
+  skinIn.quality.value = was;
   skinIn.color.value = skinDoc.background.color;
   skinIn.metal.value = String(pct(skinDoc.background.metallic));
   skinIn.rough.value = String(pct(skinDoc.background.roughness));
@@ -1032,6 +1054,20 @@ for (const el2 of [skinIn.color, skinIn.metal, skinIn.rough]) {
   el2.addEventListener('change', () => skinHost.endLive(true));
 }
 skinIn.size.addEventListener('change', () => setSkinSize(Number(skinIn.size.value)));
+// live quality: redraw at the new size; not an edit (no undo step, the project stays as saved)
+skinIn.quality.addEventListener('change', () => {
+  const q = skinIn.quality.value;
+  if (!isLiveQuality(q) || q === skinRaster.quality) return;
+  skinRaster.quality = q;
+  try {
+    localStorage.setItem(QUALITY_KEY, q);
+  } catch {
+    // not remembered
+  }
+  skinRenderPending = true;
+  syncSkinInputs();
+  renderHud();
+});
 skinIn.newBtn.addEventListener('click', () => skinFileAction('new'));
 skinIn.open.addEventListener('click', () => skinFileAction('open'));
 skinIn.save.addEventListener('click', () => skinFileAction('save'));
@@ -2527,6 +2563,7 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
       tool: skinTools?.tool,
       perf: { ...perf },
       upload: skinRaster.lastUpload,
+      live: { quality: skinRaster.quality, size: [skinRaster.color.width, skinRaster.color.height] },
       uploads: { ...skinRaster.uploads },
       selection: skinTools?.selection ?? [],
       undo: skinUndo.length,

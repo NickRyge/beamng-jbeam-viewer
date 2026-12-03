@@ -86,6 +86,7 @@ src/
                             tracks the jbeam text cursor (cursorOf/postFocus/focusPart in extension.ts)
     groupEdit.ts            E3 math (pure): group transform about a pivot, mirror partners (l/r name, else -x), centre
     skinEdit.ts             shapePath (shape -> Path2D in image pixels); SkinRaster: draws a skin document per map (colour/metallic/roughness) into live CanvasTextures
+                            at the live quality's width (LIVE_QUALITY; capped at the export size and the GPU limit)
                             (flipY off: row 0 = v 0, like the skin PNGs), and at export size into PNGs (data maps red-only or grey);
                             image layers from decoded pictures (own colours, or the alpha filled with the material, cached);
                             patterns (tile coloured per map, CanvasPattern anchored at the image corner)
