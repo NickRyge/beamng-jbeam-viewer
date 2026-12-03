@@ -65,10 +65,9 @@ src/
   skin/style.ts             Layer style (pure): copy (fill, tint, line width, opacity, repeat, fade relative to the drawn
                             bounds), paste (fade mapped onto the target; onto a group the fill goes to its layers), clear
   skin/mirror.ts            Mirror a layer to the other side of the car (pure): partner part names (side tokens swapped),
-                            the mirrored copy from a pixel -> pixel map through the car: on one part a least-squares fit
-                            of clean samples moves the shape, fade and repeat as one piece (pictures read forwards);
-                            spread over parts, corner by corner;
-                            remirror: a linked mirror redone from its changed original (keeps its ids, name, flags).
+                            fitAffine (least-squares placement of a piece, with its misfit), similar (nearest turn + even
+                            size), mirrorLayer (an overlay placed by the piece under the layer's centre: same shape, fade,
+                            repeat; pictures read forwards), remirror (a linked mirror redone, keeping its ids, name, flags).
                             The link itself (mirror: {of, linked}) and linkedMirror / mirrorOf are in skin/project.ts
   skin/pattern.ts           Pattern tiles (pure): built-in tiles (prism, dots, lines, noise), stretch to 0..1, the
                             value a pattern paints per map (fill..pattern material)
@@ -109,8 +108,8 @@ src/
     skinLayout.ts           Skin mode layout: car | tool rail | flat skin | layers dock; the two draggable dividers
                             (CSS variables, car share kept as a fraction, remembered in local storage), top bar height
     locate.ts               Skin editor "where is this?" markers (blinking ring sprites, on top) for the car and the flat
-                            view; the lookups are MeshLayer.skinUvAt (car hit -> skin UV) and skinPointsAt (UV -> car spots); skinMirror
-                            (UV -> the partner part on the other side of the car -> its UV, for the skin mirror)
+                            view; the lookups are MeshLayer.skinUvAt (car hit -> skin UV) and skinPointsAt (UV -> car spots); skinMirrorPieces
+                            (the skin sheet's pieces, the piece at a UV, each piece's placement onto its partner piece)
     textures.ts             Host texture message -> three.js texture (shared by the car view and the flat view)
     triangles.ts            Collision/aero triangles: front face by type, back face magenta, outlines, picking
     editWire.ts             Edit-mode wire: focus / attachment / mesh-bound / cursor tiers drawn on top (round

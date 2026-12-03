@@ -1,22 +1,22 @@
 // Skin editor: mirror a layer to the other side of the car (usability pass item 6, docs/texture-editor-spec.md).
-// UV maps are rarely symmetrical, so a spot is mirrored through the car: skin spot -> spot on the car -> across
-// the car's middle (vehicle x -> -x) -> the nearest spot on the partner part -> its skin spot. The webview does
-// that lookup (meshes.ts); this file turns a layer into its mirrored copy given that lookup. Pure, no three.js.
-//
-// A shape on one part moves as one piece: many sample points in and around it are mirrored, the ones that land
-// cleanly (on this part, and on its partner on the other side) give a best-fit placement (move, turn, size,
-// flip), and the shape, its fade line and its repeat all go through that one placement. One stray spot (near a
-// part's edge, across a UV seam) can't tear it. Only a shape spread over several parts goes corner by corner.
-import type { SkinGroup, SkinLayer, SkinShape, UV } from './project';
-import { boxCentre, boxCorners, layerBox, type Px } from './transform';
+// UV maps are rarely symmetrical, so the mirror goes through the car, but per piece of the skin sheet, not per
+// point: each piece (UV island) gets one placement onto its partner piece on the other side of the car (worked
+// out once from its own vertices mirrored through the 3D model, meshes.ts). A layer is an overlay placed by the
+// piece under its centre: the same shape, moved, turned, sized evenly and flipped (user, 2026-12-03: "a simple
+// overlay, no shape change"). Its fade and repeat go through the same placement. Pure, no three.js.
+import type { SkinGroup, SkinLayer, UV } from './project';
+import { boxCorners, type Px } from './transform';
 
+/** A placement of the skin, in image pixels: q = M p + t (M row by row). */
+export interface Placement {
+  M: [[number, number], [number, number]];
+  t: Px;
+}
 /**
- * Where one pixel of the skin lands on the other side, or why it can't. `exact`: the spot lies on this side's
- * skin and lands on the other side's (not carried on past a part's edge); `from`: the part it was on.
+ * Where the skin around a pixel lands on the other side of the car: the placement of the piece it is on, the part
+ * it lands on and the one it is on, and how well the placement fits that piece (rms, pixels); or why it can't.
  */
-export type MirrorSpot = { at: Px; part: string; from?: string; exact?: boolean } | { error: string };
-/** Mirrors pixels of the skin (image pixels of the document) through the car. */
-export type MirrorMap = (p: Px) => MirrorSpot;
+export type MirrorPlace = (p: Px) => (Placement & { part: string; from: string; rms: number }) | { error: string };
 
 /** Name tokens that swap sides (a whole token between separators: "door_FL" -> "door_FR"; "Lightbar" stays). */
 const SIDE_TOKENS: Record<string, string> = {
@@ -42,73 +42,23 @@ export function partnerNames(name: string): string[] {
   return out;
 }
 
-const len = (a: Px) => Math.hypot(a[0], a[1]);
-const cross = (a: Px, b: Px) => a[0] * b[1] - a[1] * b[0];
-
-/** A failed mirror: what went wrong, for the status line. */
-export class MirrorError extends Error {}
-
-/** A placement of the skin: p -> at + M (p - from). */
-interface Fit {
-  from: Px;
-  at: Px;
-  /** columns: where the x and y axes go */
-  M: [Px, Px];
-}
-const apply = (f: Fit, p: Px): Px => {
-  const dx = p[0] - f.from[0];
-  const dy = p[1] - f.from[1];
-  return [f.at[0] + f.M[0][0] * dx + f.M[1][0] * dy, f.at[1] + f.M[0][1] * dx + f.M[1][1] * dy];
-};
-const lin = (f: Fit, v: Px): Px => [f.M[0][0] * v[0] + f.M[1][0] * v[1], f.M[0][1] * v[0] + f.M[1][1] * v[1]];
-
-/** Sample points per side of the grid over (and a little around) a shape. */
-const GRID = 6;
-/** A fit needs at least this share of the samples landing cleanly. */
-const MIN_CLEAN = 0.25;
-/** A second part with at least this share of the clean samples: the shape is spread over several parts. */
-const SPREAD = 0.15;
-
-/** The pixel box a layer covers (with a margin, so a thin line still has samples across it). */
-function sampleBox(pts: Px[]): [number, number, number, number] | undefined {
-  if (!pts.length) return undefined;
-  const xs = pts.map((p) => p[0]);
-  const ys = pts.map((p) => p[1]);
-  const b: [number, number, number, number] = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
-  const m = Math.max(4, 0.08 * Math.hypot(b[2] - b[0], b[3] - b[1]));
-  return [b[0] - m, b[1] - m, b[2] + m, b[3] + m];
-}
-
 /**
- * The best-fit placement of the skin around these points through the car: least squares over the samples that
- * land cleanly, all from one part onto one part. 'spread': the clean samples come from several parts (go corner
- * by corner); undefined: too few clean samples to tell.
+ * The least-squares placement q = M p + t taking points `from` to `to`, and how far off it is (rms). Undefined
+ * when the points don't span an area (fewer than 3, or all on one line).
  */
-function fitAround(pts: Px[], map: MirrorMap): Fit | 'spread' | undefined {
-  const b = sampleBox(pts);
-  if (!b) return undefined;
-  const samples: Px[] = [...pts];
-  for (let i = 0; i < GRID; i++) for (let j = 0; j < GRID; j++) samples.push([b[0] + ((b[2] - b[0]) * i) / (GRID - 1), b[1] + ((b[3] - b[1]) * j) / (GRID - 1)]);
-  const clean: Array<{ p: Px; q: Px; key: string; from: string }> = [];
-  for (const p of samples) {
-    const r = map(p);
-    if ('error' in r || !r.exact) continue;
-    clean.push({ p, q: r.at, key: `${r.from ?? ''}>${r.part}`, from: r.from ?? '' });
+export function fitAffine(from: Px[], to: Px[]): (Placement & { rms: number }) | undefined {
+  const n = Math.min(from.length, to.length);
+  if (n < 3) return undefined;
+  let mx = 0;
+  let my = 0;
+  let mu = 0;
+  let mv = 0;
+  for (let i = 0; i < n; i++) {
+    mx += from[i]![0] / n;
+    my += from[i]![1] / n;
+    mu += to[i]![0] / n;
+    mv += to[i]![1] / n;
   }
-  if (clean.length < 3 || clean.length < MIN_CLEAN * samples.length) return undefined;
-  // the part pair most samples share; another source part with a real share: spread over parts
-  const count = new Map<string, number>();
-  for (const c of clean) count.set(c.key, (count.get(c.key) ?? 0) + 1);
-  const top = [...count.entries()].sort((x, y) => y[1] - x[1])[0]![0];
-  const fromTop = clean.find((c) => c.key === top)!.from;
-  const others = clean.filter((c) => c.from !== fromTop).length;
-  if (others >= SPREAD * clean.length) return 'spread';
-  const use = clean.filter((c) => c.key === top);
-  if (use.length < 3) return undefined;
-  // least squares: q = at + M (p - from), with from = the samples' mean
-  const n = use.length;
-  const mp: Px = [use.reduce((a, c) => a + c.p[0], 0) / n, use.reduce((a, c) => a + c.p[1], 0) / n];
-  const mq: Px = [use.reduce((a, c) => a + c.q[0], 0) / n, use.reduce((a, c) => a + c.q[1], 0) / n];
   let sxx = 0;
   let sxy = 0;
   let syy = 0;
@@ -116,11 +66,11 @@ function fitAround(pts: Px[], map: MirrorMap): Fit | 'spread' | undefined {
   let syu = 0;
   let sxv = 0;
   let syv = 0;
-  for (const c of use) {
-    const x = c.p[0] - mp[0];
-    const y = c.p[1] - mp[1];
-    const u = c.q[0] - mq[0];
-    const v = c.q[1] - mq[1];
+  for (let i = 0; i < n; i++) {
+    const x = from[i]![0] - mx;
+    const y = from[i]![1] - my;
+    const u = to[i]![0] - mu;
+    const v = to[i]![1] - mv;
     sxx += x * x;
     sxy += x * y;
     syy += y * y;
@@ -130,34 +80,53 @@ function fitAround(pts: Px[], map: MirrorMap): Fit | 'spread' | undefined {
     syv += y * v;
   }
   const det = sxx * syy - sxy * sxy;
-  if (Math.abs(det) < 1e-9 * Math.max(1, sxx * syy)) return undefined;
-  // u = a x + b y, v = c x + d y
+  if (!(Math.abs(det) > 1e-12 * Math.max(1e-30, sxx * syy))) return undefined;
   const a = (sxu * syy - syu * sxy) / det;
-  const bb = (syu * sxx - sxu * sxy) / det;
+  const b = (syu * sxx - sxu * sxy) / det;
   const c = (sxv * syy - syv * sxy) / det;
   const d = (syv * sxx - sxv * sxy) / det;
-  return { from: mp, at: mq, M: [[a, c], [bb, d]] };
+  const M: Placement['M'] = [[a, b], [c, d]];
+  const t: Px = [mu - a * mx - b * my, mv - c * mx - d * my];
+  let e = 0;
+  for (let i = 0; i < n; i++) {
+    const p = from[i]!;
+    e += (M[0][0] * p[0] + M[0][1] * p[1] + t[0] - to[i]![0]) ** 2 + (M[1][0] * p[0] + M[1][1] * p[1] + t[1] - to[i]![1]) ** 2;
+  }
+  return { M, t, rms: Math.sqrt(e / n) };
 }
 
-function spot(map: MirrorMap, p: Px, what: string): Px {
-  const r = map(p);
-  if ('error' in r) throw new MirrorError(`${what}: ${r.error}`);
-  return r.at;
+/** A failed mirror: what went wrong, for the status line. */
+export class MirrorError extends Error {}
+
+const cross = (a: Px, b: Px) => a[0] * b[1] - a[1] * b[0];
+
+/** An overlay placement: q = at + S (p - anchor), S a turn + even size, maybe with a flip. */
+interface Overlay {
+  anchor: Px;
+  at: Px;
+  S: Placement['M'];
 }
+const apply = (o: Overlay, p: Px): Px => {
+  const dx = p[0] - o.anchor[0];
+  const dy = p[1] - o.anchor[1];
+  return [o.at[0] + o.S[0][0] * dx + o.S[0][1] * dy, o.at[1] + o.S[1][0] * dx + o.S[1][1] * dy];
+};
+const lin = (o: Overlay, v: Px): Px => [o.S[0][0] * v[0] + o.S[0][1] * v[1], o.S[1][0] * v[0] + o.S[1][1] * v[1]];
 
 /**
- * The local placement at one spot from two short steps (for a shape spread over several parts, where no single
- * fit holds). The step shrinks if it falls off the skin.
+ * The nearest turn + even size (+ flip where M flips) to a placement: the shape keeps its proportions. Exact
+ * when the partner piece is the same shape on the sheet, only moved, turned, scaled or mirrored.
  */
-function localFit(map: MirrorMap, p: Px, step: number, what: string): Fit {
-  const at = spot(map, p, what);
-  for (let d = step; d >= 0.25; d /= 2) {
-    const ra = map([p[0] + d, p[1]]);
-    const rb = map([p[0], p[1] + d]);
-    if ('error' in ra || 'error' in rb) continue;
-    return { from: p, at, M: [[(ra.at[0] - at[0]) / d, (ra.at[1] - at[1]) / d], [(rb.at[0] - at[0]) / d, (rb.at[1] - at[1]) / d]] };
+export function similar(M: Placement['M']): Placement['M'] {
+  const [[a, b], [c, d]] = M;
+  if (a * d - b * c >= 0) {
+    const p = (a + d) / 2;
+    const q = (c - b) / 2;
+    return [[p, -q], [q, p]];
   }
-  throw new MirrorError(`${what}: too close to the edge of a part to tell which way it turns`);
+  const p = (a - d) / 2;
+  const q = (c + b) / 2;
+  return [[p, q], [q, -p]];
 }
 
 /**
@@ -169,32 +138,6 @@ function decompose(X: Px, Y: Px): { rotation: number; flip: boolean } {
   return { rotation: Math.atan2(Y[1], Y[0]) - Math.PI / 2, flip: true };
 }
 
-/** The fade line and the repeat step through a placement. */
-function placeEffects(src: SkinLayer, out: SkinLayer, f: Fit, W: number, H: number): void {
-  if (src.fade) {
-    const a = apply(f, [src.fade.from[0] * W, src.fade.from[1] * H]);
-    const b = apply(f, [src.fade.to[0] * W, src.fade.to[1] * H]);
-    out.fade = { from: [a[0] / W, a[1] / H], to: [b[0] / W, b[1] / H], stops: structuredClone(src.fade.stops) };
-  }
-  if (src.repeat) {
-    const s = lin(f, [src.repeat.step[0] * W, src.repeat.step[1] * H]);
-    out.repeat = { count: src.repeat.count, step: [s[0] / W, s[1] / H] };
-  }
-}
-
-/**
- * The mirrored copy of a layer (new ids from nextId; named "<name> (mirror)"). On one part, a shape keeps its
- * kind and moves as one piece through the best-fit placement (rectangles and ellipses turned and sized per
- * axis; pictures sized evenly, reading forwards on the other side unless `pictures: 'mirrored'`). Spread over
- * several parts, polygons, lines and rectangles map corner by corner (a rectangle becomes a polygon) and
- * ellipses and pictures go by their centre. Groups mirror their layers. Throws MirrorError when it can't.
- */
-export function mirrorLayer(l: SkinLayer, map: MirrorMap, W: number, H: number, nextId: () => string, pictures: 'forwards' | 'mirrored' = 'forwards'): SkinLayer {
-  const out = mirrorInner(l, map, W, H, nextId, pictures);
-  out.name = `${l.name} (mirror)`;
-  return out;
-}
-
 /** A layer's outline in pixels (a box's corners, a shape's points; a group's layers'). */
 function outline(l: SkinLayer, W: number, H: number): Px[] {
   if (l.type === 'group') return l.children.flatMap((c) => outline(c, W, H));
@@ -202,90 +145,73 @@ function outline(l: SkinLayer, W: number, H: number): Px[] {
   return l.type === 'shape' && l.points ? l.points.map(([u, v]) => [u * W, v * H] as Px) : [];
 }
 
-function mirrorInner(l: SkinLayer, map: MirrorMap, W: number, H: number, nextId: () => string, pictures: 'forwards' | 'mirrored'): SkinLayer {
-  const what = `"${l.name}"`;
-  const toUv = ([x, y]: Px): UV => [x / W, y / H];
-  if (l.type === 'group') {
-    const children = l.children.map((c) => mirrorInner(c, map, W, H, nextId, pictures));
-    const { children: _, ...rest } = l;
-    const out: SkinGroup = { ...structuredClone(rest), id: nextId(), children };
-    delete out.fade;
-    delete out.repeat;
-    // the group's own effects: through the fit around the whole group, else the placement at its centre
-    if (l.fade || l.repeat) {
-      const fit = fitAround(outline(l, W, H), map);
-      const b = layerBox(l, W, H);
-      const f = fit && fit !== 'spread' ? fit : b ? localFit(map, boxCentre(b), 8, what) : undefined;
-      if (f) placeEffects(l, out, f, W, H);
-    }
-    return out;
-  }
-  const copy = structuredClone(l);
-  copy.id = nextId();
-  delete copy.fade;
-  delete copy.repeat;
+/**
+ * The mirrored copy of a layer (new ids from nextId; named "<name> (mirror)"): an overlay placed by the piece
+ * of the skin under the layer's centre. The same shape (kind, proportions), moved, turned, sized evenly and
+ * flipped where the piece is flipped; a picture reads forwards on the other side unless `pictures: 'mirrored'`.
+ * A group goes as one, its layers keeping their places in it. Throws MirrorError when it can't.
+ */
+export function mirrorLayer(l: SkinLayer, place: MirrorPlace, W: number, H: number, nextId: () => string, pictures: 'forwards' | 'mirrored' = 'forwards'): SkinLayer {
   const pts = outline(l, W, H);
-  const fit = fitAround(pts, map);
-  if (fit && fit !== 'spread') {
-    placeEffects(l, copy, fit, W, H);
-    if (copy.type === 'shape' && copy.points) {
-      copy.points = copy.points.map(([u, v]) => toUv(apply(fit, [u * W, v * H])));
-      if (copy.kind === 'line' && copy.width !== undefined) copy.width *= Math.sqrt(Math.abs(cross(fit.M[0], fit.M[1])));
-      return copy;
-    }
-    placeBox(l, copy, fit, W, H, pictures);
-    return copy;
-  }
-  // spread over several parts (or too few clean spots for a fit): corner by corner, boxes by their centre
-  if (l.type === 'shape' && (l.kind === 'polygon' || l.kind === 'line' || l.kind === 'rect')) {
-    const s = copy as SkinShape;
-    s.points = pts.map((p, i) => toUv(spot(map, p, `${what}, corner ${i + 1}`)));
-    if (l.kind === 'rect') {
-      s.kind = 'polygon';
-      delete s.box;
-    }
-    s.rotation = 0;
-    const c: Px = [pts.reduce((a, p) => a + p[0], 0) / pts.length, pts.reduce((a, p) => a + p[1], 0) / pts.length];
-    if (l.fade || l.repeat) placeEffects(l, copy, localFit(map, c, 8, what), W, H);
-    return copy;
-  }
-  const b = l.box!;
-  const f = localFit(map, [b.x * W, b.y * H], Math.max(1, Math.min(8, (Math.min(b.w * W, b.h * H) || 8) / 4)), what);
-  placeEffects(l, copy, f, W, H);
-  placeBox(l, copy, f, W, H, pictures);
-  return copy;
+  if (!pts.length) throw new MirrorError(`"${l.name}": nothing in it to mirror`);
+  const xs = pts.map((p) => p[0]);
+  const ys = pts.map((p) => p[1]);
+  const anchor: Px = [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2];
+  const r = place(anchor);
+  if ('error' in r) throw new MirrorError(`"${l.name}": ${r.error}`);
+  const at: Px = [r.M[0][0] * anchor[0] + r.M[0][1] * anchor[1] + r.t[0], r.M[1][0] * anchor[0] + r.M[1][1] * anchor[1] + r.t[1]];
+  const o: Overlay = { anchor, at, S: similar(r.M) };
+  const out = placeLayer(l, o, W, H, nextId, pictures);
+  out.name = `${l.name} (mirror)`;
+  return out;
 }
 
-/** A box layer (rectangle, ellipse, picture) through a placement: centre, turn, size; a picture's mirror flag. */
-function placeBox(l: SkinLayer, copy: SkinLayer, f: Fit, W: number, H: number, pictures: 'forwards' | 'mirrored'): void {
-  if (l.type === 'group' || !l.box || copy.type === 'group' || !copy.box) return;
-  const b = l.box;
-  const at = apply(f, [b.x * W, b.y * H]);
-  const ax: Px = [Math.cos(l.rotation), Math.sin(l.rotation)];
-  const ay: Px = [-Math.sin(l.rotation), Math.cos(l.rotation)];
-  // the picture's own axes (a mirrored picture's x axis points the other way)
-  const own = l.type === 'image' && l.flip ? -1 : 1;
-  const A = lin(f, [ax[0] * own, ax[1] * own]);
-  const B = lin(f, ay);
-  copy.box.x = at[0] / W;
-  copy.box.y = at[1] / H;
-  if (copy.type === 'image') {
-    // the mirror through the car reverses the picture; reading forwards reverses its x axis once more
-    const X: Px = pictures === 'forwards' ? [-A[0], -A[1]] : A;
-    const k = Math.sqrt(Math.abs(cross(A, B)));
-    const d = decompose(X, B);
-    copy.box.w = (b.w * W * k) / W;
-    copy.box.h = (b.h * H * k) / H;
-    copy.rotation = d.rotation;
-    if (d.flip) copy.flip = true;
-    else delete copy.flip;
-    return;
+function placeLayer(l: SkinLayer, o: Overlay, W: number, H: number, nextId: () => string, pictures: 'forwards' | 'mirrored'): SkinLayer {
+  const toUv = ([x, y]: Px): UV => [x / W, y / H];
+  const k = Math.sqrt(Math.abs(cross([o.S[0][0], o.S[1][0]], [o.S[0][1], o.S[1][1]])));
+  let out: SkinLayer;
+  if (l.type === 'group') {
+    const { children, ...rest } = l;
+    out = { ...structuredClone(rest), id: nextId(), children: children.map((c) => placeLayer(c, o, W, H, nextId, pictures)) } as SkinGroup;
+  } else {
+    out = structuredClone(l);
+    out.id = nextId();
+    if (out.type === 'shape' && out.points) {
+      out.points = out.points.map(([u, v]) => toUv(apply(o, [u * W, v * H])));
+      if (out.kind === 'line' && out.width !== undefined) out.width *= k;
+    } else if (l.box && out.box) {
+      const b = l.box;
+      const c = apply(o, [b.x * W, b.y * H]);
+      const ax: Px = [Math.cos(l.rotation), Math.sin(l.rotation)];
+      const ay: Px = [-Math.sin(l.rotation), Math.cos(l.rotation)];
+      // a picture's own x axis points the other way when it is mirrored
+      const own = l.type === 'image' && l.flip ? -1 : 1;
+      const A = lin(o, [ax[0] * own, ax[1] * own]);
+      const B = lin(o, ay);
+      // the mirror reverses a picture; reading forwards reverses its x axis once more
+      const X: Px = out.type === 'image' && pictures === 'forwards' ? [-A[0], -A[1]] : A;
+      const d = decompose(X, B);
+      out.box.x = c[0] / W;
+      out.box.y = c[1] / H;
+      out.box.w *= k;
+      out.box.h *= k;
+      out.rotation = d.rotation;
+      if (out.type === 'image') {
+        if (d.flip) out.flip = true;
+        else delete out.flip;
+      }
+    }
   }
-  // rectangles and ellipses: their own axes may stretch differently (a part laid out narrower on the sheet)
-  const d = decompose(A, B);
-  copy.box.w = (b.w * W * len(A)) / W;
-  copy.box.h = (b.h * H * len(B)) / H;
-  copy.rotation = d.rotation;
+  if (l.fade) {
+    const a = apply(o, [l.fade.from[0] * W, l.fade.from[1] * H]);
+    const b = apply(o, [l.fade.to[0] * W, l.fade.to[1] * H]);
+    out.fade = { from: toUv(a), to: toUv(b), stops: structuredClone(l.fade.stops) };
+  }
+  if (l.repeat) {
+    const s = lin(o, [l.repeat.step[0] * W, l.repeat.step[1] * H]);
+    out.repeat = { count: l.repeat.count, step: [s[0] / W, s[1] / H] };
+  }
+  return out;
 }
 
 /**
@@ -293,8 +219,8 @@ function placeBox(l: SkinLayer, copy: SkinLayer, f: Fit, W: number, H: number, p
  * also for the layers inside a mirrored group as long as the group has the same layers in the same order
  * (otherwise those get new ids from nextId). Throws MirrorError like mirrorLayer.
  */
-export function remirror(original: SkinLayer, old: SkinLayer, map: MirrorMap, W: number, H: number, nextId: () => string): SkinLayer {
-  const fresh = mirrorLayer(original, map, W, H, nextId, old.mirror?.mirrored ? 'mirrored' : 'forwards');
+export function remirror(original: SkinLayer, old: SkinLayer, place: MirrorPlace, W: number, H: number, nextId: () => string): SkinLayer {
+  const fresh = mirrorLayer(original, place, W, H, nextId, old.mirror?.mirrored ? 'mirrored' : 'forwards');
   const keep = (n: SkinLayer, o: SkinLayer) => {
     n.id = o.id;
     n.name = o.name;

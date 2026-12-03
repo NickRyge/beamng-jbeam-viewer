@@ -17,7 +17,7 @@ import {
 import { EditWire, type EditSelection, type PickSet } from './editWire';
 import { TriangleLayer } from './triangles';
 import { blankSkin, isLiveQuality, SkinRaster, type SkinDoc } from './skinEdit';
-import { MirrorError, mirrorLayer, partnerNames, remirror, type MirrorMap } from '../skin/mirror';
+import { MirrorError, mirrorLayer, partnerNames, remirror, type MirrorPlace } from '../skin/mirror';
 import { effectiveFlags, EXPORT_WIDTHS, findLayer, idMaker, imageFiles, insertLayers, mirrorOf, walkLayers, LAYER_CLIP_MARK, outermost, parseLayerClip, type LayerClip, type SkinLayer, type SkinPreset } from '../skin/project';
 import { LocateMarkers } from './locate';
 import { SkinLayout } from './skinLayout';
@@ -1311,13 +1311,13 @@ function mirrorSkinSelection(): void {
     return skinHost.note(l.mirror ? `${l.name} is a mirror already; mirror its original instead` : `${l.name} has a mirror already: ${m!.name} (selected)`);
   }
   const t0 = performance.now();
-  const { map, onto } = mirrorMapFor(doc);
+  const { place, onto, worst } = mirrorPlaceFor(doc);
   const W = doc.width;
   const H = doc.height;
   let made: SkinLayer[];
   try {
     const next = idMaker(doc);
-    made = ls.map((l) => mirrorLayer(l, map, W, H, next));
+    made = ls.map((l) => mirrorLayer(l, place, W, H, next));
   } catch (e) {
     if (e instanceof MirrorError) return skinHost.note(`Not mirrored: ${e.message}`);
     throw e;
@@ -1337,26 +1337,37 @@ function mirrorSkinSelection(): void {
   t.select(ids);
   const parts = [...onto];
   skinHost.note(
-    `Mirrored ${ls.length === 1 ? ls[0]!.name : `${ls.length} layers`} to the other side of the car, onto ${parts.slice(0, 3).join(', ')}${parts.length > 3 ? ', …' : ''} (${Math.round(performance.now() - t0)} ms)`,
+    `Mirrored ${ls.length === 1 ? ls[0]!.name : `${ls.length} layers`} to the other side of the car, onto ${parts.slice(0, 3).join(', ')}${parts.length > 3 ? ', …' : ''}` +
+      ` (placement fits the part within ${Math.max(1, Math.round(worst.px))} px, ${Math.round(performance.now() - t0)} ms)`,
   );
 }
 
-/** The car's skin triangles for the mirror, collected once (again after the car's meshes change). */
-let mirrorLook: ReturnType<MeshLayer['skinMirror']> | undefined;
+/** The car's skin pieces for the mirror, collected once (again after the car's meshes change); placements are kept. */
+let mirrorLook: ReturnType<MeshLayer['skinMirrorPieces']> | undefined;
 
-/** Mirror pixels of the document through the car (item 6); `onto` collects the parts it landed on. */
-function mirrorMapFor(doc: SkinDoc): { map: MirrorMap; onto: Set<string> } {
-  const look = (mirrorLook ??= meshes.skinMirror(partnerNames));
+/**
+ * The mirror placement of the piece of skin under a pixel (item 6), in image pixels; `onto` collects the parts
+ * it landed on, `worst` the largest misfit of a placement used (pixels).
+ */
+function mirrorPlaceFor(doc: SkinDoc): { place: MirrorPlace; onto: Set<string>; worst: { px: number } } {
+  const look = (mirrorLook ??= meshes.skinMirrorPieces(partnerNames));
   const W = doc.width;
   const H = doc.height;
   const onto = new Set<string>();
-  const map: MirrorMap = ([x, y]) => {
-    const r = look([x / W, y / H]);
+  const worst = { px: 0 };
+  const place: MirrorPlace = ([x, y]) => {
+    const piece = look.pieceAt(x / W, y / H);
+    if (piece === undefined) return { error: 'no part of the car is near this spot of the skin' };
+    const r = look.place(piece);
     if ('error' in r) return r;
     onto.add(r.part);
-    return { at: [r.uv[0] * W, r.uv[1] * H], part: r.part, from: r.from, exact: r.exact };
+    // UV placement -> pixel placement (the image is W x H)
+    const A = r.M;
+    const rms = r.rms * Math.max(W, H);
+    worst.px = Math.max(worst.px, rms);
+    return { M: [[A[0][0], (A[0][1] * W) / H], [(A[1][0] * H) / W, A[1][1]]], t: [r.t[0] * W, r.t[1] * H], part: r.part, from: r.from, rms };
   };
-  return { map, onto };
+  return { place, onto, worst };
 }
 
 /** Per linked mirror: its original (and picture setting) as last mirrored. A mirror without an entry is redone. */
@@ -1372,7 +1383,7 @@ const mirrorKey = (original: SkinLayer, mirror: SkinLayer) => `${JSON.stringify(
  * whether anything changed.
  */
 function followMirrors(doc: SkinDoc): boolean {
-  let lookup: MirrorMap | undefined;
+  let lookup: MirrorPlace | undefined;
   let changed = false;
   const W = doc.width;
   const H = doc.height;
@@ -1395,7 +1406,7 @@ function followMirrors(doc: SkinDoc): boolean {
     const key = mirrorKey(original, m);
     if (mirrorSeen.get(m.id) === key) continue;
     mirrorSeen.set(m.id, key);
-    lookup ??= mirrorMapFor(doc).map;
+    lookup ??= mirrorPlaceFor(doc).place;
     try {
       const fresh = remirror(original, m, lookup, W, H, idMaker(doc));
       const f = findLayer(doc, m.id);

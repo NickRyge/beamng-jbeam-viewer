@@ -1,6 +1,7 @@
 // Flexbody + prop meshes and light gizmos in the webview: geometry per mesh key, one unlit material
 // per slot, compressed textures, and per-PBR-layer inspection views.
 import * as THREE from 'three';
+import { fitAffine } from '../skin/mirror';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { makeTexture, textureCaps } from './textures';
 import type { SkinTextures } from './skinEdit';
@@ -308,6 +309,14 @@ export const isSkinMaterial = (def: MaterialMsg | null | undefined): boolean => 
 export const MIRROR_REACH = 0.05;
 /** Skin mirror: cells per side of its UV grid. */
 const MIRROR_GRID = 128;
+/** Skin mirror: vertices of a piece mirrored through the car to place it (evenly picked). */
+const MIRROR_SAMPLES = 300;
+
+/**
+ * Where a piece of the skin sheet lands on the other side of the car: q = M p + t (UV, M row by row), the part
+ * it lands on and the one it is on, and how well that one placement fits the piece (rms, UV); or why not.
+ */
+export type PiecePlacement = { M: [[number, number], [number, number]]; t: [number, number]; part: string; from: string; rms: number } | { error: string };
 
 export interface SkinPart {
   geometry: THREE.BufferGeometry;
@@ -1165,22 +1174,31 @@ export class MeshLayer {
   }
 
   /**
-   * Mirror skin spots through the car (skin editor item 6): a UV -> where it shows on the car -> across the car's
-   * middle (vehicle x -> -x) -> the nearest point on the partner part (by name: `partners(mesh)`; none found by
-   * name: any skin part, i.e. by shape) -> its UV. Collects the skin triangles once (with a UV grid); call the
-   * returned function per spot, as often as needed (a drag calls it every frame).
-   *
-   * A spot just outside a part on the skin (a corner past a door's edge, in the gap between UV pieces) is carried
-   * along from the nearest part, as if the part went on; on the other side the same, so the corner lands just past
-   * the partner's edge. Refused only when no part of the car is near the spot (MIRROR_REACH), or when the spot
-   * already shows on both sides of the car (both sides share it on the skin).
+   * The skin mirror's view of the car (skin editor item 6): the pieces of the skin sheet (UV islands: skin
+   * triangles joined by shared vertices, the same spot on the car and on the sheet), which piece a UV is on, and
+   * per piece where it lands on the other side of the car: its own vertices mirrored through the car (vehicle
+   * x -> -x) onto the nearest skin of the partner part (by name: `partners(mesh)`; none by name: any skin part),
+   * and one best-fit placement (UV -> UV) onto the piece most of them hit. Placements are worked out the first
+   * time a piece is asked for, then kept; collect this again when the car's meshes change.
    */
-  skinMirror(partners: (mesh: string) => string[]): (uv: [number, number]) => { uv: [number, number]; part: string; from: string; exact: boolean } | { error: string } {
-    type Tri = { p: THREE.Vector3[]; t: THREE.Vector2[]; mesh: string; box: THREE.Box3 };
+  skinMirrorPieces(partners: (mesh: string) => string[]): {
+    pieceAt(u: number, v: number): number | undefined;
+    place(piece: number): PiecePlacement;
+  } {
+    type Tri = { p: THREE.Vector3[]; t: THREE.Vector2[]; mesh: string; v: number[]; box: THREE.Box3 };
     const tris: Tri[] = [];
+    const vertPos: THREE.Vector3[] = [];
+    const vertUv: THREE.Vector2[] = [];
+    const vertKey = new Map<string, number>();
+    const parent: number[] = [];
+    const root = (i: number): number => {
+      while (parent[i] !== i) i = parent[i] = parent[parent[i]!]!;
+      return i;
+    };
     const vehicle = this.root.parent ?? this.root;
     vehicle.updateWorldMatrix(true, false);
     const toVehicle = new THREE.Matrix4().copy(vehicle.matrixWorld).invert();
+    let instance = 0;
     for (const { obj, inst } of this.objects) {
       if (!(obj instanceof THREE.Mesh) || inst.kind === 'light' || !obj.visible) continue;
       const g = obj.geometry as THREE.BufferGeometry;
@@ -1192,6 +1210,7 @@ export class MeshLayer {
       obj.updateWorldMatrix(true, false);
       // vehicle space: x is left/right
       const m = new THREE.Matrix4().multiplyMatrices(toVehicle, obj.matrixWorld);
+      instance++;
       g.groups.forEach((grp, gi) => {
         if (!isSkinMaterial(this.materialDefs[this.slotKey(slots[grp.materialIndex ?? gi] ?? '', inst)])) return;
         for (let i = grp.start; i + 2 < grp.start + grp.count; i += 3) {
@@ -1202,10 +1221,43 @@ export class MeshLayer {
           const tu = Math.floor((raw[0]!.x + raw[1]!.x + raw[2]!.x) / 3);
           const tv = Math.floor((raw[0]!.y + raw[1]!.y + raw[2]!.y) / 3);
           const t = raw.map((q) => new THREE.Vector2(q.x - tu, q.y - tv));
-          tris.push({ p, t, mesh: inst.mesh, box: new THREE.Box3().setFromPoints(p) });
+          // one vertex per spot on the car and on the sheet (meshes split vertices for normals; those join again)
+          const v = p.map((q, k) => {
+            const key = `${instance}|${Math.round(t[k]!.x * 1e5)}|${Math.round(t[k]!.y * 1e5)}|${Math.round(q.x * 1e4)}|${Math.round(q.y * 1e4)}|${Math.round(q.z * 1e4)}`;
+            let id = vertKey.get(key);
+            if (id === undefined) {
+              id = vertPos.length;
+              vertKey.set(key, id);
+              vertPos.push(q);
+              vertUv.push(t[k]!);
+              parent.push(id);
+            }
+            return id;
+          });
+          parent[root(v[1]!)] = root(v[0]!);
+          parent[root(v[2]!)] = root(v[0]!);
+          tris.push({ p, t, mesh: inst.mesh, v, box: new THREE.Box3().setFromPoints(p) });
         }
       });
     }
+    // pieces: compact ids per joined set of vertices
+    const pieceOfRoot = new Map<number, number>();
+    const pieceVerts: number[][] = [];
+    const pieceMesh: string[] = [];
+    const triPiece = tris.map((x) => {
+      const r = root(x.v[0]!);
+      let id = pieceOfRoot.get(r);
+      if (id === undefined) {
+        id = pieceVerts.length;
+        pieceOfRoot.set(r, id);
+        pieceVerts.push([]);
+        pieceMesh.push(x.mesh);
+      }
+      return id;
+    });
+    const vertPiece = new Map<number, number>();
+    tris.forEach((x, i) => x.v.forEach((v) => vertPiece.set(v, triPiece[i]!)));
+    for (const [v, piece] of vertPiece) pieceVerts[piece]!.push(v);
     // UV grid: the triangles touching each cell
     const N = MIRROR_GRID;
     const grid: number[][] = Array.from({ length: N * N }, () => []);
@@ -1215,20 +1267,97 @@ export class MeshLayer {
       const ys = x.t.map((q) => q.y);
       for (let cy = cell(Math.min(...ys)); cy <= cell(Math.max(...ys)); cy++) for (let cx = cell(Math.min(...xs)); cx <= cell(Math.max(...xs)); cx++) grid[cy * N + cx]!.push(i);
     });
-    const meshNames = new Set(tris.map((x) => x.mesh));
-    const byMesh = new Map<string, number[]>();
-    tris.forEach((x, i) => (byMesh.get(x.mesh) ?? byMesh.set(x.mesh, []).get(x.mesh)!).push(i));
-    const a3 = new THREE.Vector3();
-    const b3 = new THREE.Vector3();
-    const c3 = new THREE.Vector3();
-    const q3 = new THREE.Vector3();
+    // 3D grid for the nearest skin to a mirrored spot
+    const all = new THREE.Box3();
+    for (const x of tris) all.union(x.box);
+    const size = all.getSize(new THREE.Vector3());
+    const cs = Math.max(size.x, size.y, size.z, 1e-3) / 48;
+    const g3 = new Map<string, number[]>();
+    const c3 = (v: number, o: number) => Math.floor((v - o) / cs);
+    tris.forEach((x, i) => {
+      for (let a = c3(x.box.min.x, all.min.x); a <= c3(x.box.max.x, all.min.x); a++)
+        for (let b = c3(x.box.min.y, all.min.y); b <= c3(x.box.max.y, all.min.y); b++)
+          for (let c = c3(x.box.min.z, all.min.z); c <= c3(x.box.max.z, all.min.z); c++) {
+            const k = `${a}|${b}|${c}`;
+            (g3.get(k) ?? g3.set(k, []).get(k)!).push(i);
+          }
+    });
+    const reach = Math.ceil(Math.max(size.x, size.y, size.z) / cs) + 2;
     const tri = new THREE.Triangle();
     const near = new THREE.Vector3();
-    /** barycentric weights of a UV point in a triangle's UV (outside it: some negative) */
-    const baryUv = (x: Tri, u: number, v: number): THREE.Vector3 | null =>
-      THREE.Triangle.getBarycoord(q3.set(u, v, 0), a3.set(x.t[0]!.x, x.t[0]!.y, 0), b3.set(x.t[1]!.x, x.t[1]!.y, 0), c3.set(x.t[2]!.x, x.t[2]!.y, 0), new THREE.Vector3());
-    const at3 = (x: Tri, w: THREE.Vector3) => new THREE.Vector3().addScaledVector(x.p[0]!, w.x).addScaledVector(x.p[1]!, w.y).addScaledVector(x.p[2]!, w.z);
-    /** distance in UV from a point to a triangle (0 inside) */
+    /** the nearest skin triangle (of these meshes) to a point: shells of 3D cells outward until nothing nearer can be left */
+    const nearest = (q: THREE.Vector3, allowed: Set<string> | undefined): { i: number; at: THREE.Vector3; d: number } | undefined => {
+      const ca = c3(q.x, all.min.x);
+      const cb = c3(q.y, all.min.y);
+      const cc = c3(q.z, all.min.z);
+      let best: { i: number; at: THREE.Vector3; d: number } | undefined;
+      const seen = new Set<number>();
+      for (let r = 0; r <= reach; r++) {
+        for (let a = ca - r; a <= ca + r; a++)
+          for (let b = cb - r; b <= cb + r; b++)
+            for (let c = cc - r; c <= cc + r; c++) {
+              if (Math.max(Math.abs(a - ca), Math.abs(b - cb), Math.abs(c - cc)) !== r) continue;
+              for (const i of g3.get(`${a}|${b}|${c}`) ?? []) {
+                if (seen.has(i)) continue;
+                seen.add(i);
+                const x = tris[i]!;
+                if (allowed && !allowed.has(x.mesh)) continue;
+                if (best && x.box.distanceToPoint(q) >= best.d) continue;
+                tri.set(x.p[0]!, x.p[1]!, x.p[2]!);
+                tri.closestPointToPoint(q, near);
+                const d = near.distanceTo(q);
+                if (!best || d < best.d) best = { i, at: near.clone(), d };
+              }
+            }
+        // every cell within r of q's cell is done: nothing unseen is nearer than r cells
+        if (best && best.d <= r * cs) break;
+      }
+      return best;
+    };
+    const meshNames = new Set(tris.map((x) => x.mesh));
+    const placed = new Map<number, PiecePlacement>();
+    const place = (piece: number): PiecePlacement => {
+      const done = placed.get(piece);
+      if (done) return done;
+      const verts = pieceVerts[piece] ?? [];
+      const mesh = pieceMesh[piece] ?? '';
+      const named = partners(mesh).filter((n) => meshNames.has(n));
+      const allowed = named.length ? new Set(named) : undefined;
+      // up to MIRROR_SAMPLES of the piece's vertices, evenly picked
+      const step = Math.max(1, Math.floor(verts.length / MIRROR_SAMPLES));
+      const hits: Array<{ from: THREE.Vector2; to: THREE.Vector2; piece: number }> = [];
+      for (let k = 0; k < verts.length; k += step) {
+        const v = verts[k]!;
+        const q = vertPos[v]!;
+        const goal = new THREE.Vector3(-q.x, q.y, q.z);
+        const n = nearest(goal, allowed);
+        if (!n) continue;
+        const x = tris[n.i]!;
+        tri.set(x.p[0]!, x.p[1]!, x.p[2]!);
+        const w = tri.getBarycoord(n.at, new THREE.Vector3());
+        if (!w) continue;
+        const to = new THREE.Vector2(x.t[0]!.x * w.x + x.t[1]!.x * w.y + x.t[2]!.x * w.z, x.t[0]!.y * w.x + x.t[1]!.y * w.y + x.t[2]!.y * w.z);
+        hits.push({ from: vertUv[v]!, to, piece: triPiece[n.i]! });
+      }
+      // onto the piece most of them hit
+      const count = new Map<number, number>();
+      for (const h of hits) count.set(h.piece, (count.get(h.piece) ?? 0) + 1);
+      const target = [...count.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+      const use = hits.filter((h) => h.piece === target);
+      let out: PiecePlacement;
+      if (target === undefined || use.length < 3) out = { error: `no skin on ${named.join(' / ') || 'the other side of the car'} for this part (${mesh})` };
+      else {
+        const fit = fitAffine(use.map((h) => [h.from.x, h.from.y]), use.map((h) => [h.to.x, h.to.y]));
+        if (!fit) out = { error: `this piece of ${mesh} is too thin to place its mirror` };
+        else if (Math.abs(fit.M[0][0] - 1) + Math.abs(fit.M[1][1] - 1) + Math.abs(fit.M[0][1]) + Math.abs(fit.M[1][0]) < 0.02 && Math.hypot(fit.t[0], fit.t[1]) < 0.002)
+          out = { error: 'both sides of the car share this piece of the skin, so it shows on both sides already' };
+        else out = { ...fit, part: pieceMesh[target]!, from: mesh };
+      }
+      placed.set(piece, out);
+      return out;
+    };
+    const baryUv = (x: Tri, u: number, v: number) =>
+      THREE.Triangle.getBarycoord(new THREE.Vector3(u, v, 0), new THREE.Vector3(x.t[0]!.x, x.t[0]!.y, 0), new THREE.Vector3(x.t[1]!.x, x.t[1]!.y, 0), new THREE.Vector3(x.t[2]!.x, x.t[2]!.y, 0), new THREE.Vector3());
     const distUv = (x: Tri, u: number, v: number): number => {
       const w = baryUv(x, u, v);
       if (w && w.x >= -1e-9 && w.y >= -1e-9 && w.z >= -1e-9) return 0;
@@ -1244,67 +1373,26 @@ export class MeshLayer {
       }
       return d;
     };
-    /** where a UV shows on the car: every triangle holding it (exact); else carried on from the nearest triangle within reach */
-    const spotsAt = (u: number, v: number): Array<{ at: THREE.Vector3; mesh: string; exact: boolean }> => {
-      const out: Array<{ at: THREE.Vector3; mesh: string; exact: boolean }> = [];
-      for (const i of grid[cell(v) * N + cell(u)] ?? []) {
-        const x = tris[i]!;
-        const w = baryUv(x, u, v);
-        if (!w || w.x < -1e-6 || w.y < -1e-6 || w.z < -1e-6) continue;
-        const at = at3(x, w);
-        if (!out.some((s) => s.at.distanceTo(at) < 0.005)) out.push({ at, mesh: x.mesh, exact: true });
-      }
-      if (out.length) return out;
+    /** the piece holding a UV; else the nearest piece within MIRROR_REACH */
+    const pieceAt = (u: number, v: number): number | undefined => {
       let best: { d: number; i: number } | undefined;
       const r = Math.ceil(MIRROR_REACH * N);
-      for (let cy = cell(v) - r; cy <= cell(v) + r; cy++) {
-        for (let cx = cell(u) - r; cx <= cell(u) + r; cx++) {
-          if (cx < 0 || cy < 0 || cx >= N || cy >= N) continue;
-          for (const i of grid[cy * N + cx]!) {
-            const d = distUv(tris[i]!, u, v);
-            if (d <= MIRROR_REACH && (!best || d < best.d)) best = { d, i };
+      for (let dr = 0; dr <= r; dr++) {
+        for (let cy = cell(v) - dr; cy <= cell(v) + dr; cy++) {
+          for (let cx = cell(u) - dr; cx <= cell(u) + dr; cx++) {
+            if (cx < 0 || cy < 0 || cx >= N || cy >= N || Math.max(Math.abs(cx - cell(u)), Math.abs(cy - cell(v))) !== dr) continue;
+            for (const i of grid[cy * N + cx]!) {
+              const d = distUv(tris[i]!, u, v);
+              if (d <= MIRROR_REACH && (!best || d < best.d)) best = { d, i };
+              if (d === 0) return triPiece[i];
+            }
           }
         }
+        if (best && best.d <= dr / N) break;
       }
-      if (!best) return out;
-      const x = tris[best.i]!;
-      const w = baryUv(x, u, v);
-      return w ? [{ at: at3(x, w), mesh: x.mesh, exact: false }] : out;
+      return best && triPiece[best.i];
     };
-    return ([u0, v0]) => {
-      const u = u0 - Math.floor(u0);
-      const v = v0 - Math.floor(v0);
-      const spots = spotsAt(u, v);
-      if (!spots.length) return { error: 'no part of the car is near this spot of the skin' };
-      // a spot that already shows on both sides (both sides share this part of the skin): nothing to mirror
-      const mirrored = (p: THREE.Vector3) => new THREE.Vector3(-p.x, p.y, p.z);
-      if (spots.some((a) => Math.abs(a.at.x) > 0.01 && spots.some((b) => b !== a && b.at.distanceTo(mirrored(a.at)) < 0.02)))
-        return { error: 'this spot already shows on both sides of the car (both sides share it on the skin)' };
-      const src = spots[0]!;
-      const goal = mirrored(src.at);
-      const named = partners(src.mesh).filter((n) => meshNames.has(n));
-      const pool = named.length ? named.flatMap((n) => byMesh.get(n)!) : tris.map((_, i) => i);
-      let best: { d: number; x: Tri } | undefined;
-      for (const i of pool) {
-        const x = tris[i]!;
-        if (best && x.box.distanceToPoint(goal) >= best.d) continue;
-        tri.set(x.p[0]!, x.p[1]!, x.p[2]!);
-        tri.closestPointToPoint(goal, near);
-        const d = near.distanceTo(goal);
-        if (!best || d < best.d) best = { d, x };
-      }
-      if (!best) return { error: `no skin on ${named.join(' / ') || 'the other side'}` };
-      // the goal's place in the nearest triangle's plane: past its edge the UV goes on past the edge too
-      tri.set(best.x.p[0]!, best.x.p[1]!, best.x.p[2]!);
-      const plane = tri.getPlane(new THREE.Plane());
-      const onPlane = plane.projectPoint(goal, new THREE.Vector3());
-      const w = tri.getBarycoord(onPlane, new THREE.Vector3());
-      if (!w) return { error: 'the part on the other side is degenerate here' };
-      const x = best.x;
-      // clean: on this side's skin, and the mirrored spot on the other side's skin (within 2 cm: cars are not quite symmetric)
-      const exact = src.exact && best.d < 0.02;
-      return { uv: [x.t[0]!.x * w.x + x.t[1]!.x * w.y + x.t[2]!.x * w.z, x.t[0]!.y * w.x + x.t[1]!.y * w.y + x.t[2]!.y * w.z], part: x.mesh, from: src.mesh, exact };
-    };
+    return { pieceAt, place };
   }
 
   /** Visible pickable objects (light groups are picked through their sphere). */
