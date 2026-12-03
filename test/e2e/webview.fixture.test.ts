@@ -2475,7 +2475,7 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(h.problems()).toEqual([]);
   }, 60_000);
 
-  it('Skin layer style (U2): the selected layer opens its style under its row; effect lines; Background row; groups; folds; pattern switch; right-click is a menu only', async () => {
+  it('Skin layer style (U2): the style pane under the list shows the selection without moving the list; folds and resizes; effect lines; Background row; groups; section folds; pattern switch; right-click is a menu only', async () => {
     type V = { __beamngViewer: { setMode(m: string): void; skinUvScreen(u: number, v: number): [number, number] } };
     type L = { id: string; type: string; visible: boolean; fade?: unknown; repeat?: unknown; material?: { pattern?: { tile: string } }; children?: L[] };
     type Skin = { doc: { layers: L[]; background: { color: string } }; selection: string[] };
@@ -2488,23 +2488,27 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
       await h.page.mouse.up();
       await h.nextFrames(1);
     };
-    /** the ids/classes of the list's children in order, the card as "CARD" */
+    /** the ids/classes of the list's children in order */
     const listOrder = () =>
       h.page.evaluate(() =>
         [...document.getElementById('layerList')!.children]
           .filter((e) => (e as HTMLElement).offsetParent !== null)
-          .map((e) => (e.id === 'styleCard' ? 'CARD' : e.classList.contains('fxl') ? `fx:${(e as HTMLElement).dataset.sec}` : ((e as HTMLElement).dataset.id ?? e.className))),
+          .map((e) => (e.classList.contains('fxl') ? `fx:${(e as HTMLElement).dataset.sec}` : ((e as HTMLElement).dataset.id ?? e.className))),
       );
-    const cardOn = () => h.page.locator('#styleCard').evaluate((el) => el.classList.contains('on'));
+    /** the pane shows a style: not folded, and something is selected */
+    const cardOn = () => h.page.locator('#styleCard').evaluate((el) => !el.classList.contains('closed') && !el.classList.contains('none'));
+    const folded = () => h.page.locator('#styleCard').evaluate((el) => el.classList.contains('closed'));
+    const rowY = async (sel: string) => (await h.page.locator(sel).boundingBox())!.y;
     await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
     await h.send({ type: 'skin/result', action: 'new', ok: true, doc: null });
     await h.page.click('#skinFit');
     await h.nextFrames(1);
     // the HUD is one short status line unless Info is on
     expect(await h.page.locator('#hud').innerText()).not.toContain('Flat view:');
-    // empty project: only the Background row, no card
+    // empty project: only the Background row; the pane says nothing is selected
     expect(await listOrder()).toEqual(['muted', 'background']);
     expect(await cardOn()).toBe(false);
+    expect(await h.page.locator('#styleNote').innerText()).toContain('Nothing selected');
     // two rectangles: the new one is selected and open, its style right under its row
     for (const [a, b] of [[[0.2, 0.3], [0.3, 0.4]], [[0.5, 0.3], [0.6, 0.4]]] as const) {
       await h.page.keyboard.press('r');
@@ -2513,20 +2517,32 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     let s = await skin();
     const [a, b] = s.doc.layers.map((l) => l.id) as [string, string];
     expect(s.selection).toEqual([b]);
-    expect(await listOrder()).toEqual([b, 'CARD', a, 'background']);
-    expect(await h.page.locator('#styleTitle').innerText()).toContain('Style of');
-    // tuck the style away (▴ in its header): the layer stays selected; ▸ on its row opens it again
-    await h.page.click('#styleClose');
-    expect([(await skin()).selection, await cardOn()]).toEqual([[b], false]);
     expect(await listOrder()).toEqual([b, a, 'background']);
-    expect(await h.page.locator(`.lrow[data-id="${b}"] .lshelf`).innerText()).toBe('▸');
-    await h.page.click(`.lrow[data-id="${b}"] .lshelf`);
-    expect(await listOrder()).toEqual([b, 'CARD', a, 'background']);
-    await h.page.click(`.lrow[data-id="${b}"] .lshelf`); // ▾ tucks it away too
-    expect(await cardOn()).toBe(false);
-    await h.page.click(`.lrow[data-id="${a}"]`); // a new selection opens again
-    expect(await listOrder()).toEqual([b, a, 'CARD', 'background']);
+    expect([await cardOn(), await h.page.locator('#styleTitle').innerText()]).toEqual([true, expect.stringContaining('Style of')]);
+    // selecting never moves the list (the style is in the pane under it)
+    const yBg = await rowY('.lrow-bg');
+    await h.page.click(`.lrow[data-id="${a}"]`);
+    expect(await rowY('.lrow-bg')).toBe(yBg);
+    // the pane header folds the pane (the selection stays); it stays folded for the next selection
+    await h.page.click('#styleTitle');
+    expect([(await skin()).selection, await folded()]).toEqual([[a], true]);
+    expect(await h.page.locator('#styleClose').innerText()).toBe('▴');
     await h.page.click(`.lrow[data-id="${b}"]`);
+    expect([await folded(), await h.page.locator('#styleTitle').innerText()]).toEqual([true, expect.stringContaining('Style of')]);
+    expect(await h.page.evaluate(() => localStorage.getItem('beamngViewer.stylePane'))).toContain('"closed":true');
+    await h.page.click('#styleClose'); // the arrow opens it too
+    expect(await cardOn()).toBe(true);
+    // the line above the pane resizes it; double-click: the default
+    const pane = async () => (await h.page.locator('#styleCard').boundingBox())!.height;
+    const h0 = await pane();
+    const sp = (await h.page.locator('#paneSplit').boundingBox())!;
+    await h.page.mouse.move(sp.x + 50, sp.y + 2);
+    await h.page.mouse.down();
+    await h.page.mouse.move(sp.x + 50, sp.y - 98, { steps: 4 });
+    await h.page.mouse.up();
+    expect(Math.round((await pane()) - h0)).toBe(100);
+    await h.page.dblclick('#paneSplit');
+    expect(await pane()).toBe(h0);
     // effects: fade and repeat on b, then open a: b shows its effect lines under its row
     await h.page.click('#fadeOn');
     await h.page.click('#repOn');
@@ -2537,15 +2553,16 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(lb.material!.pattern!.tile).toBeTruthy(); // the tile used last (prism film in a fresh page)
     expect(await h.page.locator('#secPattern').evaluate((el) => el.classList.contains('off'))).toBe(false);
     await h.page.click(`.lrow[data-id="${a}"]`);
-    expect(await listOrder()).toEqual([b, 'fx:pattern', 'fx:fade', 'fx:repeat', a, 'CARD', 'background']);
+    expect(await listOrder()).toEqual([b, 'fx:pattern', 'fx:fade', 'fx:repeat', a, 'background']);
     expect(await h.page.locator(`.lrow[data-id="${b}"] .lfx`).count()).toBe(1);
     // fold the Fill section; it stays folded for the next layer; the header switch does not fold
     await h.page.click('#skinProps .sh');
     expect(await h.page.locator('#fillColor').isVisible()).toBe(false);
-    // an effect line opens that layer at that setting
+    // an effect line selects that layer and opens the pane (even a folded one) at that setting
+    await h.page.click('#styleTitle');
     await h.page.click(`.fxl[data-id="${b}"][data-sec="repeat"]`);
-    expect((await skin()).selection).toEqual([b]);
-    expect(await listOrder()).toEqual([b, 'CARD', a, 'background']);
+    expect([(await skin()).selection, await folded()]).toEqual([[b], false]);
+    expect(await listOrder()).toEqual([b, 'fx:pattern', 'fx:fade', 'fx:repeat', a, 'background']);
     expect(await h.page.locator('#repCount').isVisible()).toBe(true);
     expect(await h.page.locator('#fillColor').isVisible()).toBe(false);
     await h.page.click('#skinProps .sh');
@@ -2559,7 +2576,7 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.page.click(`.lrow[data-id="${a}"]`, { button: 'right' });
     expect((await skin()).selection).toEqual([b]);
     expect(await h.page.locator('#layerMenu').isVisible()).toBe(true);
-    expect(await listOrder()).toEqual([b, 'CARD', a, 'background']);
+    expect(await listOrder()).toEqual([b, 'fx:fade', 'fx:repeat', a, 'background']);
     await h.page.click('#layerMenu [data-item="Hide"]');
     s = await skin();
     expect(s.doc.layers.find((l) => l.id === a)!.visible).toBe(false);
@@ -2579,7 +2596,8 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     // Background: an ordinary row; its card holds the background material
     await h.page.click('.lrow-bg');
     expect((await skin()).selection).toEqual([]);
-    expect(await listOrder()).toEqual([b, 'fx:fade', 'fx:repeat', 'background', 'CARD']);
+    expect(await listOrder()).toEqual([b, 'fx:fade', 'fx:repeat', 'background']);
+    expect(await h.page.locator('#styleTitle').innerText()).toBe('Background');
     expect(await h.page.locator('#skinColor').isVisible()).toBe(true);
     expect(await h.page.locator('#fillColor').isVisible()).toBe(false);
     await h.page.locator('#skinColor').evaluate((el: HTMLInputElement) => {
@@ -2590,7 +2608,7 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(await h.page.locator('.lrow-bg .lsw').evaluate((el) => getComputedStyle(el).backgroundColor)).toBe('rgb(0, 255, 0)');
     // selecting a layer closes the Background
     await h.page.click(`.lrow[data-id="${b}"]`);
-    expect(await listOrder()).toEqual([b, 'CARD', 'background']);
+    expect(await h.page.locator('#styleTitle').innerText()).toContain('Style of');
 
     // a group: its card says it acts on the set; the card sits under the group row, above its layers
     await h.page.keyboard.press('r');
@@ -2602,7 +2620,7 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(g.type).toBe('group');
     expect(s.selection).toEqual([g.id]);
     const [c1, c2] = [g.children![1]!.id, g.children![0]!.id];
-    expect(await listOrder()).toEqual([g.id, 'CARD', c1, c2, 'fx:fade', 'fx:repeat', 'background']);
+    expect(await listOrder()).toEqual([g.id, c1, c2, 'fx:fade', 'fx:repeat', 'background']);
     expect(await h.page.locator('#styleTitle').innerText()).toContain('Style of group');
     expect(await h.page.locator('#styleNote').innerText()).toContain('as one');
     // a layer inside: "in <group>"

@@ -93,8 +93,8 @@ src/
                             (resize/rotate/point/scale), selection edits (nudge/delete/duplicate/group/ungroup), overlay
                             (outlines, handles, polygon guide); edits via ToolHost
     skinPanel.ts            Skin editor layers dock: the list (visibility, lock, rename, restack, fold, drag rows to reorder/nest,
-                            group/ungroup, effect lines, Background row, right-click menu) with the style card moved under the
-                            selected row (fill, pattern, fade, repeat, opacity, placement in export pixels; image tint)
+                            group/ungroup, effect lines, Background row, right-click menu) and the style pane under it
+                            (fill, pattern, fade, repeat, opacity, placement in export pixels; image tint; fold, resize)
     skinLayout.ts           Skin mode layout: car | tool rail | flat skin | layers dock; the two draggable dividers
                             (CSS variables, car share kept as a fraction, remembered in local storage), top bar height
     locate.ts               Skin editor "where is this?" markers (blinking ring sprites, on top) for the car and the flat

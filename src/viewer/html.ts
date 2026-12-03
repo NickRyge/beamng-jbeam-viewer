@@ -120,8 +120,6 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   .lrow .lname, .lrow-bg .lname { flex: 1; overflow: hidden; text-overflow: ellipsis; }
   .lrow-bg .lname { font-style: italic; }
   .lrow .ltwist { width: 12px; text-align: center; opacity: .8; }
-  .lshelf { width: 16px; text-align: center; opacity: .8; cursor: pointer; flex: none; }
-  .lshelf:hover { opacity: 1; }
   #styleClose { padding: 0 6px; }
   .lrow .lop { opacity: .6; font-size: 90%; }
   .lsw { width: 16px; height: 12px; border-radius: 2px; flex: none; border: 1px solid rgba(128,128,128,.6); font-size: 10px; line-height: 12px; text-align: center; box-sizing: border-box; }
@@ -136,10 +134,16 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   .lrow.drop-into { outline: 1px solid var(--vscode-focusBorder, #007fd4); outline-offset: -1px; }
   #layerList.dragging .lrow { cursor: grabbing; }
   .lrow input.lname { font: inherit; color: inherit; background: var(--vscode-input-background, #3c3c3c); border: 1px solid var(--vscode-focusBorder, #007fd4); padding: 0 2px; }
-  /* the style card: opens in the list right under the selected layer, with the same blue edge */
-  #styleCard { display: none; margin: 0 0 6px; border-left: 3px solid var(--vscode-focusBorder, #3ea6ff); background: var(--vscode-editor-background, #1e1e1e); }
-  #styleCard.on { display: block; }
-  #styleCard .ch { display: flex; gap: 6px; align-items: center; padding: 5px 6px; border-bottom: 1px solid var(--vscode-panel-border, #444); }
+  /* the style pane under the list (Figma-like): the selection's style; its header folds it; the line above resizes it */
+  #paneSplit { flex: none; height: 5px; cursor: row-resize; border-top: 1px solid var(--vscode-panel-border, #444); }
+  #paneSplit:hover { background: var(--vscode-focusBorder, #3ea6ff); }
+  #styleCard { display: flex; flex-direction: column; flex: none; height: var(--pane-h, 340px); overflow-y: auto; background: var(--vscode-sideBar-background, #252526); }
+  #styleCard .ch { display: flex; gap: 6px; align-items: center; padding: 5px 6px; border-bottom: 1px solid var(--vscode-panel-border, #444); position: sticky; top: 0; z-index: 1; min-height: 22px; cursor: pointer; background: var(--vscode-sideBarSectionHeader-background, #2d2d30); }
+  #styleCard .ch:hover { background: var(--vscode-list-hoverBackground, #37373d); }
+  #styleCard.closed { height: auto; overflow: hidden; }
+  #styleCard.closed > :not(.ch), #styleCard.none .ssec { display: none !important; }
+  #styleCard.closed .ch { border-bottom: 0; }
+  #styleCard.none #styleNote { display: block; padding: 10px 8px; }
   #styleCard .ch .grow { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #styleNote { padding: 2px 6px 4px; opacity: .7; font-size: 11px; white-space: normal; }
   #styleNote:empty { display: none; }
@@ -277,8 +281,9 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
     <button id="layerUngroup" type="button" title="Ungroup the selected groups (Shift+G)">Ungroup</button>
   </div>
   <div id="layerList"></div>
+  <div id="paneSplit" title="Drag to resize the style pane; double-click: default size"></div>
   <div id="styleCard">
-    <div class="ch"><span id="styleSwatch" class="lsw"></span><span id="styleTitle" class="grow"></span><button id="styleClose" type="button" title="Tuck the style away (the layer stays selected; ▸ on its row opens it again)">▴</button></div>
+    <div class="ch" title="Click to fold or open the style pane"><span id="styleSwatch" class="lsw"></span><span id="styleTitle" class="grow"></span><button id="styleClose" type="button" title="Fold the style pane (it stays folded)">▾</button></div>
     <div id="styleNote"></div>
     <div class="ssec" id="skinBgProps"><div class="sb" style="padding-top:6px">
       <label title="Background material: colour">Colour <input type="color" id="skinColor" value="#ffffff"></label>

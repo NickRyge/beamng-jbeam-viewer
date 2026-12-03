@@ -1674,7 +1674,7 @@ function skinHud(): string[] {
   lines.push('Flat view: wheel = zoom, right/middle drag (or Alt+drag) = pan. Ctrl+click the car or the flat skin: the same spot blinks in both.');
   lines.push(`On the car: click a layer to select it (Shift adds), drag it along the body; drag elsewhere turns the camera; arrows nudge.${onCarToggle.checked ? ` Edit on car: ${carHandleDrawn.length} handle(s) shown on the car, drag them like on the flat skin.` : ' Tick "Edit on car" to get the handles on the car.'}`);
   if (skinTools) {
-    lines.push('Layers: click a layer to open its style under it; right-click for its menu; the lines under a layer are its effects (click one to jump there). Background is the bottom row.');
+    lines.push('Layers: click a layer to see its style in the pane below the list (click the pane header to fold it, drag the line above it to resize); right-click a row for its menu; the lines under a layer are its effects (click one to jump there). Background is the bottom row.');
     lines.push('Images: Ctrl+V pastes a picture from the clipboard (or I / the picture tool picks a file); corner handles keep its proportions (Shift frees them); "Tint" paints the fill colour through it.');
     lines.push('Ctrl+C / Ctrl+X / Ctrl+V copy, cut and paste layers (also into another project); Ctrl+A selects all; Ctrl+D duplicates.');
     lines.push('Repeat: switch it on in the layer\'s style; set the count, drag the teal handle on the second copy for the spacing. A fade on it covers the whole row.');

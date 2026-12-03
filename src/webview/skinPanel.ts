@@ -1,7 +1,8 @@
 // Skin editor layers dock (docs/texture-editor-spec.md section 3, usability pass U2): the layers list (top layer
-// first; groups fold, rows drag to reorder or nest, Background at the bottom) with the selection's style card
-// opened right under the selected row: fill, pattern, fade, repeat, opacity, placement. Effects show as lines
-// under each layer (like Photoshop's fx lines); right-click a row for its menu (it does not open the layer).
+// first; groups fold, rows drag to reorder or nest, Background at the bottom) and under it the style pane of the
+// selection (fill, pattern, fade, repeat, opacity, placement), like Figma's right panel: selecting never moves
+// the list; the pane folds from its header and stays as it was left. Effects show as lines under each layer
+// (like Photoshop's fx lines); right-click a row for its menu (it does not select the layer).
 // Edits go through the tool host (undo). New shapes take the last fill used.
 import { BUILTIN_PRESETS, effectiveFlags, findLayer, formatStops, moveLayers, outermost, parseStops, type DropPlace, type SkinDoc, type SkinImage, type SkinLayer, type SkinLeaf, type SkinMaterial, type SkinPattern, type SkinPreset } from '../skin/project';
 import { boxCentre, extentBox, layerBox, layersBox, placement, setPlacement, translateLayer } from '../skin/transform';
@@ -11,6 +12,11 @@ import type { SkinTools, ToolHost } from './skinTools';
 const pct = (v: number) => Math.round(v * 1000) / 10;
 
 const $ = <T extends HTMLElement>(root: HTMLElement, sel: string) => root.querySelector<T>(sel)!;
+
+/** local storage key of the style pane (height, folded) */
+const PANE_KEY = 'beamngViewer.stylePane';
+/** smallest style pane height (px) */
+const PANE_MIN = 90;
 
 export class SkinPanel {
   private readonly list: HTMLElement;
@@ -41,7 +47,7 @@ export class SkinPanel {
   /** Whether an image layer's picture is missing (not found when the project was opened). */
   pictureMissing: (file: string) => boolean = () => false;
   private readonly place: { box: HTMLElement; label: HTMLElement; x: HTMLInputElement; y: HTMLInputElement; w: HTMLInputElement; h: HTMLInputElement; rot: HTMLInputElement; opacity: HTMLInputElement; opacityVal: HTMLElement };
-  /** The style card: moved into the list under the selected row (never detached, so a field keeps its focus). */
+  /** The style pane under the list (header: what it shows; click it to fold). */
   private readonly card: { box: HTMLElement; title: HTMLElement; note: HTMLElement; swatch: HTMLElement; patOn: HTMLInputElement; patSec: HTMLElement; widthRow: HTMLElement };
   private readonly menu: HTMLElement;
   /** The Background row is selected (no layer is). */
@@ -49,7 +55,7 @@ export class SkinPanel {
   /** set by a click on the Background row, so the selection change it makes does not unselect it again */
   private bgArm = false;
   private selKey = '';
-  /** The style card is tucked away (the selection stays); a new selection opens it again. */
+  /** The style pane is folded to its header; it stays so (also across sessions) until opened again. */
   private cardClosed = false;
   /** folded style sections (by data-sec), for the session */
   private readonly folded = new Set<string>();
@@ -91,7 +97,10 @@ export class SkinPanel {
       widthRow: $<HTMLElement>(root, '#fillWidth').parentElement!,
     };
     this.menu = document.getElementById('layerMenu') ?? document.body.appendChild(document.createElement('div'));
-    $(root, '#styleClose').addEventListener('click', () => this.setCardClosed(true));
+    // the whole pane header folds / opens the pane (the button in it is only the visible arrow)
+    $(root, '#styleCard .ch').addEventListener('click', () => this.setCardClosed(!this.cardClosed));
+    this.loadPane();
+    this.paneDivider($(root, '#paneSplit'));
     // section headers fold their section (the on/off switch in a header does not)
     for (const sec of root.querySelectorAll<HTMLElement>('#styleCard .ssec[data-sec]')) {
       sec.querySelector('.sh')?.addEventListener('click', (e) => {
@@ -571,26 +580,20 @@ export class SkinPanel {
     const doc = this.host.doc();
     const key = this.tools.selection.join(',');
     if (key !== this.selKey && !this.bgArm) this.bgSelected = false;
-    if (key !== this.selKey || this.bgArm) this.cardClosed = false;
     this.selKey = key;
     this.bgArm = false;
     if (this.tools.selection.length) this.bgSelected = false;
     this.place.box.classList.toggle('on', false);
     if (!doc) {
-      this.setRows([], -1);
+      this.setRows([]);
       return;
     }
-    const sel = new Set(this.tools.selection);
-    const holdsSel = (l: SkinLayer): boolean => l.type === 'group' && l.children.some((c) => sel.has(c.id) || holdsSel(c));
     const rows: HTMLElement[] = [];
-    // the card goes under the first selected row (or the folded group holding the selection)
-    let anchor = -1;
     const addRows = (layers: SkinLayer[], depth: number) => {
       for (let i = layers.length - 1; i >= 0; i--) {
         const l = layers[i]!;
         rows.push(this.row(doc, l, depth));
-        if (!this.cardClosed && anchor < 0 && (sel.has(l.id) || (l.type === 'group' && !l.open && holdsSel(l)))) anchor = rows.length - 1;
-        else rows.push(...this.fxLines(l, depth));
+        rows.push(...this.fxLines(l, depth));
         if (l.type === 'group' && l.open) addRows(l.children, depth + 1);
       }
     };
@@ -602,8 +605,7 @@ export class SkinPanel {
       rows.push(empty);
     }
     rows.push(this.bgRow());
-    if (this.bgSelected && !this.cardClosed) anchor = rows.length - 1;
-    this.setRows(rows, anchor);
+    this.setRows(rows);
     this.renderPlacement(doc);
     const editable = this.tools.editable(doc);
     $<HTMLButtonElement>(this.root, '#layerGroup').disabled = !this.tools.canGroup(doc);
@@ -644,36 +646,72 @@ export class SkinPanel {
     }
   }
 
-  /**
-   * Put the rows in the list with the card right after rows[anchor] (anchor -1: no card). The card is never
-   * taken out of the document, so a field being typed in or dragged keeps its focus while the rows rebuild.
-   */
-  private setRows(rows: HTMLElement[], anchor: number): void {
+  /** Put the rows in the list; the style pane under it shows the selection (or says nothing is selected). */
+  private setRows(rows: HTMLElement[]): void {
+    this.list.replaceChildren(...rows);
     const card = this.card.box;
-    for (const c of [...this.list.children]) if (c !== card) c.remove();
-    if (card.parentElement !== this.list) this.list.append(card);
-    card.before(...rows.slice(0, anchor + 1));
-    card.after(...rows.slice(anchor + 1));
-    card.classList.toggle('on', anchor >= 0);
+    card.classList.toggle('none', !this.bgSelected && !this.tools.selection.length);
+    card.classList.toggle('closed', this.cardClosed);
+    const btn = $(this.root, '#styleClose');
+    btn.textContent = this.cardClosed ? '▴' : '▾';
+    btn.title = this.cardClosed ? 'Open the style pane' : 'Fold the style pane (it stays folded)';
   }
 
-  /** Tuck the style card away or bring it back (the selection stays). */
+  /** Fold or open the style pane (the selection stays); remembered. */
   private setCardClosed(closed: boolean): void {
     this.cardClosed = closed;
+    this.savePane();
     this.render();
   }
 
-  /** The ▾ / ▸ on a selected row: tucks its style away or opens it again. */
-  private shelf(): HTMLElement {
-    const b = document.createElement('span');
-    b.className = 'lshelf';
-    b.textContent = this.cardClosed ? '▸' : '▾';
-    b.title = this.cardClosed ? 'Show the style' : 'Tuck the style away (stays selected)';
-    b.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.setCardClosed(!this.cardClosed);
+  /** Style pane height (px; undefined: the default) and fold, remembered by the webview's local storage. */
+  private paneHeight: number | undefined;
+  private loadPane(): void {
+    try {
+      const s = JSON.parse(localStorage.getItem(PANE_KEY) ?? 'null') as { h?: number; closed?: boolean } | null;
+      if (typeof s?.h === 'number') this.setPaneHeight(s.h);
+      this.cardClosed = s?.closed === true;
+    } catch {
+      // no storage: defaults
+    }
+  }
+  private savePane(): void {
+    try {
+      localStorage.setItem(PANE_KEY, JSON.stringify({ h: this.paneHeight, closed: this.cardClosed }));
+    } catch {
+      // no storage: not remembered
+    }
+  }
+  private setPaneHeight(h: number | undefined): void {
+    const room = this.root.clientHeight;
+    const max = room > 0 ? Math.max(PANE_MIN, room - 120) : Infinity;
+    this.paneHeight = h === undefined ? undefined : Math.round(Math.min(max, Math.max(PANE_MIN, h)));
+    if (this.paneHeight === undefined) this.root.style.removeProperty('--pane-h');
+    else this.root.style.setProperty('--pane-h', `${this.paneHeight}px`);
+  }
+
+  /** The line between the list and the style pane: drag to resize (a folded pane opens), double-click: default. */
+  private paneDivider(split: HTMLElement): void {
+    let start: { y: number; h: number } | undefined;
+    split.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      if (this.cardClosed) this.setCardClosed(false);
+      start = { y: e.clientY, h: this.card.box.offsetHeight };
+      split.setPointerCapture(e.pointerId);
+      e.preventDefault();
     });
-    return b;
+    split.addEventListener('pointermove', (e) => start && this.setPaneHeight(start.h - (e.clientY - start.y)));
+    const end = () => {
+      if (!start) return;
+      start = undefined;
+      this.savePane();
+    };
+    split.addEventListener('pointerup', end);
+    split.addEventListener('pointercancel', end);
+    split.addEventListener('dblclick', () => {
+      this.setPaneHeight(undefined);
+      this.savePane();
+    });
   }
 
   /** Title, swatch and note of the card: Background, one layer, a group, or several layers. */
@@ -688,6 +726,12 @@ export class SkinPanel {
       return;
     }
     const ls = this.tools.selection.map((id) => findLayer(doc, id)).filter((f) => !!f);
+    if (!ls.length) {
+      c.title.replaceChildren('Style');
+      c.note.textContent = 'Nothing selected: click a layer, or Background, to see its style here.';
+      this.swatch(c.swatch, undefined);
+      return;
+    }
     const one = ls.length === 1 ? ls[0]! : undefined;
     c.note.textContent = '';
     if (!one) {
@@ -758,7 +802,6 @@ export class SkinPanel {
     name.className = 'lname';
     name.textContent = 'Background';
     r.append(pad, sw, name);
-    if (this.bgSelected) r.append(this.shelf());
     r.addEventListener('click', () => {
       this.bgSelected = true;
       this.bgArm = true;
@@ -785,6 +828,8 @@ export class SkinPanel {
       d.title = `Open ${l.name} at ${label}`;
       d.addEventListener('click', () => {
         this.folded.delete(sec);
+        this.cardClosed = false;
+        this.savePane();
         this.focusSec = sec;
         this.tools.select([l.id]);
         this.render();
@@ -943,7 +988,6 @@ export class SkinPanel {
       fx.title = 'Has effects (listed under the layer)';
       r.append(fx);
     }
-    const selected = this.tools.selection.includes(l.id);
     if (l.opacity < 1) {
       const op = document.createElement('span');
       op.className = 'lop';
@@ -951,9 +995,8 @@ export class SkinPanel {
       op.title = 'Opacity';
       r.append(op);
     }
-    if (selected) r.append(this.shelf());
     r.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0 || (e.target as HTMLElement).closest('.ltog, .ltwist, .lshelf, input')) return;
+      if (e.button !== 0 || (e.target as HTMLElement).closest('.ltog, .ltwist, input')) return;
       this.press = { id: l.id, x: e.clientX, y: e.clientY, dragging: false };
     });
     r.addEventListener('contextmenu', (e) => {
