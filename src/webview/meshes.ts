@@ -1159,6 +1159,93 @@ export class MeshLayer {
     return out;
   }
 
+  /**
+   * Mirror skin spots through the car (skin editor item 6): a UV -> where it shows on the car -> across the car's
+   * middle (vehicle x -> -x) -> the nearest point on the partner part (by name: `partners(mesh)`; none found by
+   * name: any skin part, i.e. by shape) -> its UV. Collects the skin triangles once; call the returned function
+   * per spot. Errors say why a spot can't be mirrored (not on the car, shown on both sides already, nothing there).
+   */
+  skinMirror(partners: (mesh: string) => string[]): (uv: [number, number]) => { uv: [number, number]; part: string } | { error: string } {
+    type Tri = { p: THREE.Vector3[]; t: THREE.Vector2[]; mesh: string; box: THREE.Box3 };
+    const tris: Tri[] = [];
+    const vehicle = this.root.parent ?? this.root;
+    vehicle.updateWorldMatrix(true, false);
+    const toVehicle = new THREE.Matrix4().copy(vehicle.matrixWorld).invert();
+    for (const { obj, inst } of this.objects) {
+      if (!(obj instanceof THREE.Mesh) || inst.kind === 'light' || !obj.visible) continue;
+      const g = obj.geometry as THREE.BufferGeometry;
+      const slots = g.userData.slots as string[] | undefined;
+      const uvB = g.getAttribute('uvB') as THREE.BufferAttribute | undefined;
+      const index = g.getIndex();
+      if (!slots || !uvB || !index) continue;
+      const pos = g.getAttribute('position') as THREE.BufferAttribute;
+      obj.updateWorldMatrix(true, false);
+      // vehicle space: x is left/right
+      const m = new THREE.Matrix4().multiplyMatrices(toVehicle, obj.matrixWorld);
+      g.groups.forEach((grp, gi) => {
+        if (!isSkinMaterial(this.materialDefs[this.slotKey(slots[grp.materialIndex ?? gi] ?? '', inst)])) return;
+        for (let i = grp.start; i + 2 < grp.start + grp.count; i += 3) {
+          const ids = [index.getX(i), index.getX(i + 1), index.getX(i + 2)];
+          const p = ids.map((k) => new THREE.Vector3().fromBufferAttribute(pos, k).applyMatrix4(m));
+          const t = ids.map((k) => new THREE.Vector2(uvB.getX(k), uvB.getY(k)));
+          tris.push({ p, t, mesh: inst.mesh, box: new THREE.Box3().setFromPoints(p) });
+        }
+      });
+    }
+    const meshNames = new Set(tris.map((x) => x.mesh));
+    const bary = new THREE.Vector3();
+    const q = new THREE.Vector3();
+    const tri = new THREE.Triangle();
+    const near = new THREE.Vector3();
+    const uvOf = (x: Tri, w: THREE.Vector3): [number, number] => {
+      const u = x.t[0]!.x * w.x + x.t[1]!.x * w.y + x.t[2]!.x * w.z;
+      const v = x.t[0]!.y * w.x + x.t[1]!.y * w.y + x.t[2]!.y * w.z;
+      return [u - Math.floor(u), v - Math.floor(v)];
+    };
+    return ([u, v]) => {
+      // where this UV shows on the car (vehicle space), on which part
+      const spots: Array<{ at: THREE.Vector3; mesh: string }> = [];
+      for (const x of tris) {
+        const tu = Math.floor((x.t[0]!.x + x.t[1]!.x + x.t[2]!.x) / 3);
+        const tv = Math.floor((x.t[0]!.y + x.t[1]!.y + x.t[2]!.y) / 3);
+        const pu = u + tu;
+        const pv = v + tv;
+        if (Math.min(x.t[0]!.x, x.t[1]!.x, x.t[2]!.x) > pu || Math.max(x.t[0]!.x, x.t[1]!.x, x.t[2]!.x) < pu) continue;
+        if (Math.min(x.t[0]!.y, x.t[1]!.y, x.t[2]!.y) > pv || Math.max(x.t[0]!.y, x.t[1]!.y, x.t[2]!.y) < pv) continue;
+        const a = new THREE.Vector3(x.t[0]!.x, x.t[0]!.y, 0);
+        const b = new THREE.Vector3(x.t[1]!.x, x.t[1]!.y, 0);
+        const c = new THREE.Vector3(x.t[2]!.x, x.t[2]!.y, 0);
+        if (!THREE.Triangle.getBarycoord(q.set(pu, pv, 0), a, b, c, bary) || bary.x < -1e-6 || bary.y < -1e-6 || bary.z < -1e-6) continue;
+        const at = new THREE.Vector3().addScaledVector(x.p[0]!, bary.x).addScaledVector(x.p[1]!, bary.y).addScaledVector(x.p[2]!, bary.z);
+        if (!spots.some((s) => s.at.distanceTo(at) < 0.005)) spots.push({ at, mesh: x.mesh });
+      }
+      if (!spots.length) return { error: 'no part of the car shows this spot of the skin' };
+      // a spot that already shows on both sides (both sides share this part of the skin): nothing to mirror
+      const mirrored = (p: THREE.Vector3) => new THREE.Vector3(-p.x, p.y, p.z);
+      if (spots.some((a) => Math.abs(a.at.x) > 0.01 && spots.some((b) => b !== a && b.at.distanceTo(mirrored(a.at)) < 0.02)))
+        return { error: 'this spot already shows on both sides of the car (both sides share it on the skin)' };
+      const src = spots[0]!;
+      const goal = mirrored(src.at);
+      const named = partners(src.mesh).filter((n) => meshNames.has(n));
+      const allowed = named.length ? new Set(named) : undefined;
+      let best: { d: number; x: Tri; w: THREE.Vector3 } | undefined;
+      for (const x of tris) {
+        if (allowed && !allowed.has(x.mesh)) continue;
+        if (best && x.box.distanceToPoint(goal) >= best.d) continue;
+        tri.set(x.p[0]!, x.p[1]!, x.p[2]!);
+        tri.closestPointToPoint(goal, near);
+        const d = near.distanceTo(goal);
+        if (best && d >= best.d) continue;
+        const w = tri.getBarycoord(near, new THREE.Vector3());
+        if (w) best = { d, x, w };
+      }
+      if (!best) return { error: `no skin on ${named.join(' / ') || 'the other side'}` };
+      // a part that doesn't reach the mirrored spot (an asymmetric car, a missing partner)
+      if (best.d > 0.05) return { error: `nothing on the other side here (the nearest skin, ${best.x.mesh}, is ${Math.round(best.d * 100)} cm away)` };
+      return { uv: uvOf(best.x, best.w), part: best.x.mesh };
+    };
+  }
+
   /** Visible pickable objects (light groups are picked through their sphere). */
   pickables(includeContext = false): THREE.Object3D[] {
     const out: THREE.Object3D[] = [];

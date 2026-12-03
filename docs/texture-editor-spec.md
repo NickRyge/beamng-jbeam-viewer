@@ -60,6 +60,7 @@ Repeat   { count, offset (UV), along a line }                e.g. one tick drawn
 - **Symmetry (later, off by default):** "mirror this element to the other side of the car", through the 3D model, because the two sides are separate areas on the skin UV.
 
 ## 4. Export
+- **Mirror to the other side of the car** (item 6): through the 3D model, since UV maps are rarely symmetrical (skin spot → car → across the middle → partner part → skin spot); right-click a layer or Shift+M; linked copies, pictures read forwards, a seam warning, part pairs by name then shape (see status.md).
 - **Live quality** (U4): the live preview draws at low 1024 / medium 2048 / high 4096 / native (export) width, picked in the top bar; exports are never affected.
 - **PNG** now: colour RGBA; metallic and roughness as **red channel only** (like the current files) or greyscale; size picked by the user (e.g. 2048×1024 … 8192×4096 for a 2:1 skin).
 - Written into the project's folder (`<mod>/skins/<name>/`) as `<name>.png`, `<name>_metallic.png`, `<name>_roughness.png`, **never over the current skin files** (the host refuses any target a material of the vehicle uses). A project that was never saved is saved first, since the export folder sits next to it. Pointing the skin material at the new files is a separate, explicit step (with the new-skin scaffolding).

@@ -17,7 +17,8 @@ import {
 import { EditWire, type EditSelection, type PickSet } from './editWire';
 import { TriangleLayer } from './triangles';
 import { blankSkin, isLiveQuality, SkinRaster, type SkinDoc } from './skinEdit';
-import { effectiveFlags, EXPORT_WIDTHS, findLayer, imageFiles, insertLayers, LAYER_CLIP_MARK, outermost, parseLayerClip, type LayerClip, type SkinLayer, type SkinPreset } from '../skin/project';
+import { MirrorError, mirrorLayer, partnerNames, type MirrorMap } from '../skin/mirror';
+import { effectiveFlags, EXPORT_WIDTHS, findLayer, idMaker, imageFiles, insertLayers, LAYER_CLIP_MARK, outermost, parseLayerClip, type LayerClip, type SkinLayer, type SkinPreset } from '../skin/project';
 import { LocateMarkers } from './locate';
 import { SkinLayout } from './skinLayout';
 import { SkinPanel } from './skinPanel';
@@ -890,6 +891,10 @@ function skinKey(e: KeyboardEvent): boolean {
     skinFileAction('image');
     return true;
   }
+  if (e.shiftKey && key === 'm') {
+    mirrorSkinSelection();
+    return true;
+  }
   if (e.shiftKey && (key === 'h' || key === 'v')) {
     t.flipSelection(key);
     return true;
@@ -931,6 +936,7 @@ function enterSkin(): void {
     skinTools = new SkinTools(skinView, flatCanvas, flatOverlay, skinHost);
     skinPanel = new SkinPanel($('skinPanel'), skinTools, skinHost);
     skinPanel.pictureMissing = (file) => !skinRaster.hasPicture(file);
+    skinPanel.onMirror = () => mirrorSkinSelection();
     skinPanel.setPresets(savedPresets);
     skinPanel.onSavePreset = (name, material) => {
       const tileFile = material.pattern && !material.pattern.tile.startsWith('builtin:') ? material.pattern.tile : undefined;
@@ -1277,6 +1283,51 @@ function locateFromFlat(uv: [number, number]): void {
     ? `📍 Skin ${fmtUv(uv)}: ${spots.length} spot(s) on the car (${meshNames.slice(0, 4).join(', ')}${meshNames.length > 4 ? ', …' : ''}) · Esc clears`
     : `📍 Skin ${fmtUv(uv)}: no part of the car shows this point of the skin.`;
   renderHud();
+}
+
+/**
+ * Shift+M / the row menu: the selected layers mirrored to the other side of the car, through the 3D model
+ * (docs/texture-editor-spec.md, item 6 step M1). The copies go right above their originals and become the selection.
+ */
+function mirrorSkinSelection(): void {
+  const doc = skinDoc;
+  const t = skinTools;
+  if (!doc || !t) return;
+  const ls = t.editable(doc);
+  if (!ls.length) return skinHost.note('Mirror: select a layer first');
+  const t0 = performance.now();
+  const look = meshes.skinMirror(partnerNames);
+  const W = doc.width;
+  const H = doc.height;
+  const onto = new Set<string>();
+  const map: MirrorMap = ([x, y]) => {
+    const r = look([x / W, y / H]);
+    if ('error' in r) return r;
+    onto.add(r.part);
+    return { at: [r.uv[0] * W, r.uv[1] * H], part: r.part };
+  };
+  let made: SkinLayer[];
+  try {
+    const next = idMaker(doc);
+    made = ls.map((l) => mirrorLayer(l, map, W, H, next));
+  } catch (e) {
+    if (e instanceof MirrorError) return skinHost.note(`Not mirrored: ${e.message}`);
+    throw e;
+  }
+  const ids: string[] = [];
+  skinHost.edit((d) =>
+    made.forEach((m, i) => {
+      const f = findLayer(d, ls[i]!.id);
+      if (!f) return;
+      f.list.splice(f.index + 1, 0, m);
+      ids.push(m.id);
+    }),
+  );
+  t.select(ids);
+  const parts = [...onto];
+  skinHost.note(
+    `Mirrored ${ls.length === 1 ? ls[0]!.name : `${ls.length} layers`} to the other side of the car, onto ${parts.slice(0, 3).join(', ')}${parts.length > 3 ? ', …' : ''} (${Math.round(performance.now() - t0)} ms)`,
+  );
 }
 
 function clearLocate(): void {
@@ -1735,7 +1786,7 @@ function skinHud(): string[] {
     lines.push('Repeat: switch it on in the layer\'s style; set the count, drag the teal handle on the second copy for the spacing. A fade on it covers the whole row.');
     lines.push('Fade: switch it on in the layer\'s style; drag the orange handles (filled = start) and type opacity stops (position %:opacity %).');
     lines.push('Groups: G groups the selection, Shift+G ungroups. A click selects the whole group; double-click selects inside it. Drag rows in the layers list to reorder or nest.');
-    lines.push('Flip: Shift+H left/right, Shift+V upside down (in place). Style: Ctrl+Alt+C copies the style of the selected layer, Ctrl+Alt+V pastes it onto the selection.');
+    lines.push('Flip: Shift+H left/right, Shift+V upside down (in place). Mirror to the other side of the car: Shift+M (or right-click a layer). Style: Ctrl+Alt+C copies the style of the selected layer, Ctrl+Alt+V pastes it onto the selection.');
   }
   return lines;
 }

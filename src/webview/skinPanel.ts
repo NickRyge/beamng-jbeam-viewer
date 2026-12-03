@@ -44,6 +44,8 @@ export class SkinPanel {
   onUsePreset: (preset: SkinPreset) => void = (p) => this.useMaterial(p.material);
   /** "picture: paste / file" picked in the pattern list: main.ts gets the picture, then calls usePatternTile. */
   onPatternPicture: (via: 'paste' | 'file') => void = () => {};
+  /** Mirror the selection to the other side of the car (main.ts: it needs the 3D model). */
+  onMirror: () => void = () => {};
   /** Whether an image layer's picture is missing (not found when the project was opened). */
   pictureMissing: (file: string) => boolean = () => false;
   private readonly place: { box: HTMLElement; label: HTMLElement; x: HTMLInputElement; y: HTMLInputElement; w: HTMLInputElement; h: HTMLInputElement; rot: HTMLInputElement; opacity: HTMLInputElement; opacityVal: HTMLElement };
@@ -894,6 +896,7 @@ export class SkinPanel {
       0,
       ['Flip horizontal', 'Shift+H', () => this.withSelection(ids, () => this.tools.flipSelection('h'), true)],
       ['Flip vertical', 'Shift+V', () => this.withSelection(ids, () => this.tools.flipSelection('v'), true)],
+      ['Mirror to other side', 'Shift+M', () => this.withSelection(ids, () => this.onMirror(), false)],
       0,
       ['Raise', '', () => this.withSelection(ids, () => this.restack(1), true)],
       ['Lower', '', () => this.withSelection(ids, () => this.restack(-1), true)],

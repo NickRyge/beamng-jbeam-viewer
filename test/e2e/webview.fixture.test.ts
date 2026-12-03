@@ -2757,6 +2757,46 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(h.problems()).toEqual([]);
   }, 60_000);
 
+  it('Skin mirror (item 6, M1): right-click Mirror to other side and Shift+M go through the car; nothing on the other side says so and adds nothing', async () => {
+    type V = { __beamngViewer: { setMode(m: string): void; skinUvScreen(u: number, v: number): [number, number] } };
+    type Skin = { doc: { layers: Array<{ id: string; name: string }> }; selection: string[]; note: string; undo: number };
+    const skin = async () => ((await h.state()) as unknown as { skin: Skin }).skin;
+    const at = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinUvScreen(a!, b!), [u, v]);
+    for (const m of MESSAGES) await h.send(m);
+    await h.nextFrames(2);
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    await h.send({ type: 'skin/result', action: 'new', ok: true, doc: null });
+    await h.page.click('#skinFit');
+    await h.nextFrames(1);
+    // nothing selected: a note
+    await h.page.keyboard.press('Shift+M');
+    expect((await skin()).note).toContain('select a layer first');
+    // a rectangle inside the fixture's skin triangle (the skinned cube at x = 1, nothing at x = -1)
+    await h.page.keyboard.press('r');
+    const [x0, y0] = await at(0.3, 0.3);
+    const [x1, y1] = await at(0.4, 0.4);
+    await h.page.mouse.move(x0, y0);
+    await h.page.mouse.down();
+    await h.page.mouse.move(x1, y1, { steps: 4 });
+    await h.page.mouse.up();
+    await h.nextFrames(1);
+    let s = await skin();
+    const id = s.doc.layers[0]!.id;
+    const undo = s.undo;
+    await h.page.keyboard.press('Shift+M');
+    s = await skin();
+    expect(s.note).toContain('Not mirrored');
+    expect(s.note).toContain('nothing on the other side');
+    expect([s.doc.layers.length, s.undo, s.selection]).toEqual([1, undo, [id]]);
+    // the row menu has it too
+    await h.page.click(`.lrow[data-id="${id}"]`, { button: 'right' });
+    await h.page.click('#layerMenu [data-item="Mirror to other side"]');
+    s = await skin();
+    expect([s.note, s.doc.layers.length]).toEqual([expect.stringContaining('Not mirrored'), 1]);
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
+
   it('Skin presets (S5): built-ins and saved presets fill the selection and new shapes; save / delete go to the host; a picture tile comes along', async () => {
     type V = { __beamngViewer: { setMode(m: string): void; skinUvScreen(u: number, v: number): [number, number] } };
     type M = { color: string; metallic: number; pattern?: { tile: string; size: number } };
