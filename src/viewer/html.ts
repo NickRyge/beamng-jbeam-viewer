@@ -172,6 +172,15 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   #patternProps { display: none; }
   #patternProps.on { display: flex; flex-direction: column; gap: 3px; }
   #skinImage { display: none; }
+  #secMirror { display: none; }
+  #secMirror.on { display: block; }
+  #secMirror b { font-weight: 600; }
+  #mirNote { opacity: .75; font-size: 11px; white-space: normal; }
+  #mirNote.bad { color: var(--vscode-errorForeground, #f48771); opacity: 1; }
+  /* a linked mirror: its style follows the original (only the Mirror section can be used) */
+  #styleCard.follows .ssec:not(#secMirror) { opacity: .5; pointer-events: none; }
+  .lrow .mtag { font-size: 10px; opacity: .85; white-space: nowrap; color: var(--vscode-charts-green, #5eead4); }
+  .lrow .mtag.bad { color: var(--vscode-errorForeground, #f48771); }
   #skinImage.on { display: flex; flex-direction: column; gap: 3px; }
   /* right-click menu on a layer row (it does not open the layer) */
   #layerMenu { position: fixed; display: none; z-index: 10; min-width: 170px; padding: 4px; background: var(--vscode-menu-background, #252526); color: var(--vscode-menu-foreground, #ccc); border: 1px solid var(--vscode-menu-border, #454545); border-radius: 4px; box-shadow: 0 4px 14px rgba(0,0,0,.5); }
@@ -292,6 +301,15 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <div id="styleCard">
     <div class="ch" title="Click to fold or open the style pane"><span id="styleSwatch" class="lsw"></span><span id="styleTitle" class="grow"></span><span id="styleActs"><button id="styleCopy" type="button" title="Copy this layer's style: fill, pattern, fade, repeat, opacity (Ctrl+Alt+C)">Copy</button><button id="stylePaste" type="button" title="Paste the copied style onto the selected layers (Ctrl+Alt+V)">Paste</button><button id="styleClear" type="button" title="Take the effects off: pattern, fade, repeat; opacity back to 100 % (the colours stay)">Clear</button></span><button id="styleClose" type="button" title="Fold the style pane (it stays folded)">▾</button></div>
     <div id="styleNote"></div>
+    <div class="ssec" id="secMirror" data-sec="mirror" title="A copy mirrored to the other side of the car (right-click a layer → Mirror to other side, or Shift+M)">
+      <div class="sh"><span class="tw">▾</span><span class="st">Mirror</span></div>
+      <div class="sb">
+        <label id="mirLinkRow" title="Linked: the mirror follows its original (place, size, colour, effects) and can't be changed on its own. Unlinked: an ordinary layer you can change; linking again puts it back where the original says."><span><input type="checkbox" id="mirLinked"> Linked to <b id="mirOf"></b></span></label>
+        <div id="mirNote"></div>
+        <label id="mirReadsRow" title="Pictures read forwards on the other side of the car; or keep them truly mirrored">Picture <select id="mirReads"><option value="forwards">reads forwards</option><option value="mirrored">mirrored</option></select></label>
+        <button id="mirGo" type="button"></button>
+      </div>
+    </div>
     <div class="ssec" id="skinBgProps"><div class="sb" style="padding-top:6px">
       <label title="Background material: colour">Colour <input type="color" id="skinColor" value="#ffffff"></label>
       <label title="Background metallic (0 = paint, 1 = metal)">Metal <input type="range" id="skinMetal" min="0" max="100" step="0.1" value="0"></label>

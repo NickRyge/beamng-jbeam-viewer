@@ -9,6 +9,7 @@ import {
   findLayer,
   groupLayers,
   idMaker,
+  linkedMirror,
   newLayerId,
   outermost,
   ungroupLayers,
@@ -315,7 +316,7 @@ export class SkinTools {
     const orig = new Map<string, string>();
     for (const id of this.selection) {
       const f = findLayer(doc, id);
-      if (f && !effectiveFlags(doc, id).locked) orig.set(id, JSON.stringify(f.layer));
+      if (f && !effectiveFlags(doc, id).locked && !linkedMirror(doc, id)) orig.set(id, JSON.stringify(f.layer));
     }
     return orig;
   }
@@ -383,6 +384,8 @@ export class SkinTools {
     }
     if (d.kind === 'move') {
       if (!d.moved && !far) return;
+      // a drag of linked mirrors only: they follow their originals
+      if (!d.moved && !d.orig.size) this.followsNote(this.host.doc()!);
       d.moved = true;
       this.applyMove(d.orig, uv[0] - d.start[0], uv[1] - d.start[1]);
       return;
@@ -762,16 +765,36 @@ export class SkinTools {
     this.select(doc.layers.filter((l) => l.visible && !l.locked).map((l) => l.id));
   }
 
-  /** Selected layers that can be changed (not locked), outermost only (a layer inside a selected group moves with it). */
-  editable(doc: SkinDoc): SkinLayer[] {
+  /**
+   * Selected layers that can be changed (not locked, not following an original as a linked mirror), outermost
+   * only (a layer inside a selected group moves with it). `view`: linked mirrors too (the style pane shows them).
+   */
+  editable(doc: SkinDoc, view = false): SkinLayer[] {
+    return outermost(doc, this.selection)
+      .map((id) => findLayer(doc, id)!.layer)
+      .filter((l) => !effectiveFlags(doc, l.id).locked && (view || !linkedMirror(doc, l.id)));
+  }
+
+  /** Selected layers that can be deleted, duplicated or grouped: linked mirrors too (only their shape and style are locked). */
+  arrangeable(doc: SkinDoc): SkinLayer[] {
     return outermost(doc, this.selection)
       .map((id) => findLayer(doc, id)!.layer)
       .filter((l) => !effectiveFlags(doc, l.id).locked);
   }
 
+  /** The selection is only linked mirrors: say why nothing changes. Returns whether it said so. */
+  followsNote(doc: SkinDoc): boolean {
+    if (!this.selection.length || this.editable(doc).length) return false;
+    const m = this.selection.map((id) => linkedMirror(doc, id)).find((x) => !!x);
+    if (!m) return false;
+    const o = m.mirror && findLayer(doc, m.mirror.of)?.layer;
+    this.host.note(`Linked: ${m.name} follows ${o?.name ?? 'its original'}. Change the original, or unlink the mirror in its style to change it on its own.`);
+    return true;
+  }
+
   /** Whether G would do something: not on nothing, and not on a single group (that would only wrap it again). */
   canGroup(doc: SkinDoc): boolean {
-    const ls = this.editable(doc);
+    const ls = this.arrangeable(doc);
     return ls.length > 1 || (ls.length === 1 && ls[0]!.type !== 'group');
   }
 
@@ -779,7 +802,7 @@ export class SkinTools {
   groupSelection(): void {
     const doc = this.host.doc();
     if (!doc || !this.canGroup(doc)) return;
-    const ids = this.editable(doc).map((l) => l.id);
+    const ids = this.arrangeable(doc).map((l) => l.id);
     let id: string | undefined;
     this.host.edit((d) => (id = groupLayers(d, ids, newLayerId(d))));
     if (id) this.select([id]);
@@ -788,7 +811,7 @@ export class SkinTools {
   /** Shift+G: the selected groups are replaced by their children, which become the selection. */
   ungroupSelection(): void {
     const doc = this.host.doc();
-    const ids = doc ? this.editable(doc).map((l) => l.id) : [];
+    const ids = doc ? this.arrangeable(doc).map((l) => l.id) : [];
     if (!doc || !ids.some((id) => findLayer(doc, id)?.layer.type === 'group')) return;
     let out: string[] = [];
     this.host.edit((d) => (out = ungroupLayers(d, ids)));
@@ -799,6 +822,7 @@ export class SkinTools {
   flipSelection(axis: 'h' | 'v'): void {
     const doc = this.host.doc();
     const n = doc ? this.editable(doc).length : 0;
+    if (doc && this.followsNote(doc)) return;
     if (!doc || !n) return this.host.note('Flip: select a layer first');
     this.host.edit((d) => flipLayers(this.editable(d), axis, d.width, d.height));
     this.host.note(`Flipped ${n === 1 ? this.editable(doc)[0]!.name : `${n} layers`} ${axis === 'h' ? 'left/right' : 'upside down'}`);
@@ -821,6 +845,7 @@ export class SkinTools {
     const s = this.styleClip;
     const n = doc ? this.editable(doc).length : 0;
     if (!s) return this.host.note('Paste style: copy a style first (Ctrl+Alt+C)');
+    if (doc && this.followsNote(doc)) return;
     if (!doc || !n) return this.host.note('Paste style: select the layers to paste onto');
     this.host.edit((d) => this.editable(d).forEach((l) => pasteStyle(l, s, d.width, d.height)));
     this.host.note(`Pasted the style of ${s.name} onto ${n === 1 ? this.editable(doc)[0]!.name : `${n} layers`}`);
@@ -829,6 +854,7 @@ export class SkinTools {
   clearStyleOfSelection(): void {
     const doc = this.host.doc();
     const n = doc ? this.editable(doc).length : 0;
+    if (doc && this.followsNote(doc)) return;
     if (!doc || !n) return this.host.note('Clear style: select a layer first');
     this.host.edit((d) => this.editable(d).forEach((l) => clearStyle(l)));
     this.host.note(`Cleared the effects of ${n === 1 ? this.editable(doc)[0]!.name : `${n} layers`} (pattern, fade, repeat, opacity)`);
@@ -836,6 +862,7 @@ export class SkinTools {
 
   nudge(du: number, dv: number): void {
     const doc = this.host.doc();
+    if (doc && this.followsNote(doc)) return;
     if (!doc || !this.editable(doc).length) return;
     this.host.edit((d) => {
       for (const l of this.editable(d)) moveLayer(l, du, dv);
@@ -844,9 +871,9 @@ export class SkinTools {
 
   deleteSelection(): void {
     const doc = this.host.doc();
-    if (!doc || !this.editable(doc).length) return;
+    if (!doc || !this.arrangeable(doc).length) return;
     this.host.edit((d) => {
-      for (const l of this.editable(d)) {
+      for (const l of this.arrangeable(d)) {
         const f = findLayer(d, l.id);
         if (f) f.list.splice(f.index, 1);
       }

@@ -2797,6 +2797,60 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(h.problems()).toEqual([]);
   }, 60_000);
 
+  it('Skin mirror (item 6, M2): a linked mirror is tagged, locked and follows its original (or says it cannot); unlink frees it; deleting the original keeps the mirror as a layer; undo', async () => {
+    type V = { __beamngViewer: { setMode(m: string): void } };
+    type L = { id: string; name: string; points?: number[][]; mirror?: { of: string; linked: boolean } };
+    type Skin = { doc: { layers: L[] }; selection: string[]; note: string };
+    const skin = async () => ((await h.state()) as unknown as { skin: Skin }).skin;
+    const layer = async (id: string) => (await skin()).doc.layers.find((l) => l.id === id);
+    const tag = (id: string) => h.page.locator(`.lrow[data-id="${id}"] .mtag`).innerText();
+    const mat = { color: '#000714', metallic: 0, roughness: 0.5 };
+    const shape = (id: string, name: string, x: number, extra = {}) => ({ id, name, visible: true, locked: false, opacity: 1, type: 'shape', kind: 'polygon', rotation: 0, points: [[x, 0.3], [x + 0.1, 0.3], [x + 0.1, 0.4]], material: mat, ...extra });
+    const doc = { version: 1, name: 'mirrors', vehicle: 'car', width: 2048, height: 1024, background: { color: '#ffffff', metallic: 0, roughness: 0.5 }, layers: [shape('a', 'Stripe', 0.3), shape('m', 'Stripe (mirror)', 0.6, { mirror: { of: 'a', linked: true } })] };
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    await h.send({ type: 'skin/result', action: 'open', ok: true, doc: doc as never, path: 'C:/x/mirrors.skin.json' });
+    await h.nextFrames(1);
+    // the list tags both; opening does not redo the mirror (the car may not even be there)
+    expect([await tag('a'), await tag('m')]).toEqual(['⇋ mirrored', '⇋ linked']);
+    expect((await layer('m'))!.points![0]).toEqual([0.6, 0.3]);
+    // the mirror: its Mirror section, the rest of the style greyed out; arrow keys say it is linked and change nothing
+    await h.page.click('.lrow[data-id="m"]');
+    expect(await h.page.locator('#secMirror').isVisible()).toBe(true);
+    expect(await h.page.locator('#mirLinked').isChecked()).toBe(true);
+    expect(await h.page.locator('#mirOf').innerText()).toBe('Stripe');
+    expect(await h.page.locator('#styleCard').evaluate((el) => el.classList.contains('follows'))).toBe(true);
+    await h.page.keyboard.press('ArrowRight');
+    expect((await skin()).note).toContain('Linked: Stripe (mirror) follows Stripe');
+    expect((await layer('m'))!.points![0]).toEqual([0.6, 0.3]);
+    // "Select the original"; the original's section offers the way back
+    await h.page.click('#mirGo');
+    expect((await skin()).selection).toEqual(['a']);
+    expect(await h.page.locator('#mirGo').innerText()).toBe('Select the mirror');
+    expect(await h.page.locator('#styleCard').evaluate((el) => el.classList.contains('follows'))).toBe(false);
+    // moving the original: the mirror tries to follow; no car here, so it stays and says why
+    await h.page.keyboard.press('ArrowRight');
+    expect((await layer('a'))!.points![0]![0]).toBeGreaterThan(0.3);
+    expect((await layer('m'))!.points![0]).toEqual([0.6, 0.3]);
+    expect(await tag('m')).toBe("⚠ can't follow");
+    expect((await skin()).note).toContain("can't follow Stripe");
+    // unlink: an ordinary layer that moves on its own
+    await h.page.click('.lrow[data-id="m"]');
+    expect(await h.page.locator('#mirNote').innerText()).toContain("Can't follow");
+    await h.page.locator('#mirLinked').uncheck();
+    expect((await layer('m'))!.mirror).toEqual({ of: 'a', linked: false });
+    expect(await tag('m')).toBe('⇋ own');
+    await h.page.keyboard.press('ArrowRight');
+    expect((await layer('m'))!.points![0]![0]).toBeGreaterThan(0.6);
+    // deleting the original keeps the mirror, without its link; undo brings both back
+    await h.page.click('.lrow[data-id="a"]');
+    await h.page.keyboard.press('Delete');
+    expect((await skin()).doc.layers.map((l) => [l.id, l.mirror])).toEqual([['m', undefined]]);
+    await h.page.keyboard.press('Control+z');
+    expect((await layer('m'))!.mirror).toEqual({ of: 'a', linked: false });
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
+
   it('Skin presets (S5): built-ins and saved presets fill the selection and new shapes; save / delete go to the host; a picture tile comes along', async () => {
     type V = { __beamngViewer: { setMode(m: string): void; skinUvScreen(u: number, v: number): [number, number] } };
     type M = { color: string; metallic: number; pattern?: { tile: string; size: number } };

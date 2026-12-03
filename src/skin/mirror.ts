@@ -160,3 +160,24 @@ function mirrorInner(l: SkinLayer, map: MirrorMap, W: number, H: number, nextId:
   mirrorEffects(l, copy, map, c, W, H, what);
   return copy;
 }
+
+/**
+ * A linked mirror redone from its (changed) original. It keeps its own ids, name, visibility, lock and link,
+ * also for the layers inside a mirrored group as long as the group has the same layers in the same order
+ * (otherwise those get new ids from nextId). Throws MirrorError like mirrorLayer.
+ */
+export function remirror(original: SkinLayer, old: SkinLayer, map: MirrorMap, W: number, H: number, nextId: () => string): SkinLayer {
+  const fresh = mirrorLayer(original, map, W, H, nextId, old.mirror?.mirrored ? 'mirrored' : 'forwards');
+  const keep = (n: SkinLayer, o: SkinLayer) => {
+    n.id = o.id;
+    n.name = o.name;
+    n.visible = o.visible;
+    n.locked = o.locked;
+    if (n.type === 'group' && o.type === 'group') n.open = o.open;
+    if (n.type === 'group' && o.type === 'group' && n.children.length === o.children.length && n.children.every((c, i) => c.type === o.children[i]!.type))
+      n.children.forEach((c, i) => keep(c, o.children[i]!));
+  };
+  keep(fresh, old);
+  if (old.mirror) fresh.mirror = { ...old.mirror };
+  return fresh;
+}

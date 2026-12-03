@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { MirrorError, mirrorLayer, partnerNames, type MirrorMap } from '../src/skin/mirror';
-import type { SkinGroup, SkinImage, SkinShape } from '../src/skin/project';
+import { MirrorError, mirrorLayer, partnerNames, remirror, type MirrorMap } from '../src/skin/mirror';
+import { cloneLayer, linkedMirror, mirrorOf, parseSkinDoc, serializeSkinDoc, type SkinDoc, type SkinGroup, type SkinImage, type SkinLayer, type SkinShape } from '../src/skin/project';
 
 const W = 2000;
 const H = 1000;
@@ -94,5 +94,64 @@ describe('skin mirror: layers through the car (item 6, M1)', () => {
     const p: SkinShape = { ...base, id: 'p', name: 'Wide', type: 'shape', kind: 'polygon', rotation: 0, points: [[0.1, 0.1], [0.6, 0.1], [0.2, 0.3]], material: mat() };
     expect(() => mirrorLayer(p, half, W, H, ids())).toThrow(MirrorError);
     expect(() => mirrorLayer(p, half, W, H, ids())).toThrow('"Wide", corner 2: no part of the car shows this spot of the skin');
+  });
+});
+
+describe('skin mirror: linked mirrors (item 6, M2)', () => {
+  const doc = (layers: SkinLayer[]): SkinDoc => ({ version: 1, name: 't', vehicle: 'v', width: W, height: H, background: mat(), layers });
+  const poly = (id: string, x = 0.1): SkinShape => ({ ...base, id, name: id, type: 'shape', kind: 'polygon', rotation: 0, points: [[x, 0.1], [x + 0.1, 0.1], [x + 0.1, 0.2]], material: mat() });
+
+  it('the link is saved and read back; a bad link is refused with where it is', () => {
+    const m = { ...poly('m', 0.8), mirror: { of: 'a', linked: true } };
+    const text = serializeSkinDoc(doc([poly('a'), m]));
+    const back = parseSkinDoc(text);
+    expect('doc' in back && back.doc.layers[1]!.mirror).toEqual({ of: 'a', linked: true });
+    const bad = parseSkinDoc(text.replace('"linked": true', '"linked": "yes"'));
+    expect('error' in bad && bad.error).toContain('layers[1].mirror');
+  });
+
+  it('a copy of a mirror is an ordinary layer', () => {
+    let n = 0;
+    const c = cloneLayer({ ...poly('m'), mirror: { of: 'a', linked: true } }, () => `c${++n}`);
+    expect(c.mirror).toBeUndefined();
+  });
+
+  it('finds the linked mirror a layer belongs to, and the mirror of an original', () => {
+    const inner = poly('in');
+    const g: SkinGroup = { ...base, id: 'g', name: 'G (mirror)', type: 'group', open: true, children: [inner], mirror: { of: 'og', linked: true } };
+    const og: SkinGroup = { ...base, id: 'og', name: 'G', type: 'group', open: true, children: [poly('x')] };
+    const d = doc([og, g]);
+    expect(linkedMirror(d, 'in')?.id).toBe('g');
+    expect(linkedMirror(d, 'x')).toBeUndefined();
+    expect(mirrorOf(d, 'og')?.id).toBe('g');
+    g.mirror!.linked = false;
+    expect(linkedMirror(d, 'in')).toBeUndefined();
+  });
+
+  it('redone from a changed original, a mirror keeps its ids, name, visibility and link', () => {
+    const a = poly('a');
+    const old = { ...mirrorLayer(a, sym, W, H, ids()), id: 'm', name: 'Mine', visible: false, mirror: { of: 'a', linked: true } };
+    a.points = a.points!.map(([u, v]) => [u + 0.05, v]);
+    const fresh = remirror(a, old, sym, W, H, ids()) as SkinShape;
+    expect([fresh.id, fresh.name, fresh.visible, fresh.mirror]).toEqual(['m', 'Mine', false, { of: 'a', linked: true }]);
+    expect(fresh.points![0]![0]).toBeCloseTo(0.85);
+  });
+
+  it("a mirrored group keeps its layers' ids while they match, and its own fold", () => {
+    const og: SkinGroup = { ...base, id: 'og', name: 'G', type: 'group', open: true, children: [poly('x'), poly('y', 0.3)] };
+    const old = { ...(mirrorLayer(og, sym, W, H, ids()) as SkinGroup), id: 'g', open: false, mirror: { of: 'og', linked: true } };
+    const kids = old.children.map((c) => c.id);
+    const fresh = remirror(og, old, sym, W, H, ids()) as SkinGroup;
+    expect([fresh.open, fresh.children.map((c) => c.id)]).toEqual([false, kids]);
+    // a layer added to the original: new ids for the children
+    og.children.push(poly('z', 0.5));
+    const grown = remirror(og, old, sym, W, H, ids()) as SkinGroup;
+    expect(grown.children.length).toBe(3);
+  });
+
+  it('pictures follow the mirror\'s own setting (reads forwards / mirrored)', () => {
+    const pic: SkinImage = { ...base, id: 'i', name: 'Logo', type: 'image', file: 'logo.png', size: [200, 100], box: { x: 0.2, y: 0.4, w: 0.1, h: 0.1 }, rotation: 0, tint: false, material: mat() };
+    const old = { ...mirrorLayer(pic, sym, W, H, ids()), id: 'm', mirror: { of: 'i', linked: true, mirrored: true } };
+    expect((remirror(pic, old, sym, W, H, ids()) as SkinImage).flip).toBe(true);
   });
 });

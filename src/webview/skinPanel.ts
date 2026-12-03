@@ -4,7 +4,7 @@
 // the list; the pane folds from its header and stays as it was left. Effects show as lines under each layer
 // (like Photoshop's fx lines); right-click a row for its menu (it does not select the layer).
 // Edits go through the tool host (undo). New shapes take the last fill used.
-import { BUILTIN_PRESETS, effectiveFlags, findLayer, formatStops, moveLayers, outermost, parseStops, type DropPlace, type SkinDoc, type SkinImage, type SkinLayer, type SkinLeaf, type SkinMaterial, type SkinPattern, type SkinPreset } from '../skin/project';
+import { BUILTIN_PRESETS, effectiveFlags, findLayer, formatStops, linkedMirror, mirrorOf, moveLayers, outermost, walkLayers, parseStops, type DropPlace, type SkinDoc, type SkinImage, type SkinLayer, type SkinLeaf, type SkinMaterial, type SkinPattern, type SkinPreset } from '../skin/project';
 import { boxCentre, extentBox, layerBox, layersBox, placement, setPlacement, translateLayer } from '../skin/transform';
 import type { SkinTools, ToolHost } from './skinTools';
 
@@ -46,6 +46,13 @@ export class SkinPanel {
   onPatternPicture: (via: 'paste' | 'file') => void = () => {};
   /** Mirror the selection to the other side of the car (main.ts: it needs the 3D model). */
   onMirror: () => void = () => {};
+  /** Why a linked mirror couldn't follow its original the last time (main.ts), if it couldn't. */
+  mirrorTrouble: (id: string) => string | undefined = () => undefined;
+  /** While the panel draws itself: the selection includes linked mirrors (shown, but their style can't be changed). */
+  private viewing = false;
+  private readonly mir: { box: HTMLElement; linked: HTMLInputElement; linkRow: HTMLElement; of: HTMLElement; note: HTMLElement; reads: HTMLSelectElement; readsRow: HTMLElement; go: HTMLButtonElement };
+  /** The layer the Mirror section's "Select ..." button goes to. */
+  private mirGoTo: string | undefined;
   /** Whether an image layer's picture is missing (not found when the project was opened). */
   pictureMissing: (file: string) => boolean = () => false;
   private readonly place: { box: HTMLElement; label: HTMLElement; x: HTMLInputElement; y: HTMLInputElement; w: HTMLInputElement; h: HTMLInputElement; rot: HTMLInputElement; opacity: HTMLInputElement; opacityVal: HTMLElement };
@@ -99,6 +106,34 @@ export class SkinPanel {
       widthRow: $<HTMLElement>(root, '#fillWidth').parentElement!,
     };
     this.menu = document.getElementById('layerMenu') ?? document.body.appendChild(document.createElement('div'));
+    this.mir = {
+      box: $(root, '#secMirror'),
+      linked: $(root, '#mirLinked'),
+      linkRow: $(root, '#mirLinkRow'),
+      of: $(root, '#mirOf'),
+      note: $(root, '#mirNote'),
+      reads: $(root, '#mirReads'),
+      readsRow: $(root, '#mirReadsRow'),
+      go: $(root, '#mirGo'),
+    };
+    // the mirror's link and picture switch (main.ts redoes a linked mirror after the edit)
+    const mirrorEdit = (fn: (m: NonNullable<SkinLayer['mirror']>) => void) => {
+      const doc = this.host.doc();
+      const id = doc && this.mirrorShown(doc)?.id;
+      if (!id) return;
+      this.host.edit((d) => {
+        const m = findLayer(d, id)?.layer.mirror;
+        if (m) fn(m);
+      });
+    };
+    this.mir.linked.addEventListener('change', () => mirrorEdit((m) => (m.linked = this.mir.linked.checked)));
+    this.mir.reads.addEventListener('change', () =>
+      mirrorEdit((m) => {
+        if (this.mir.reads.value === 'mirrored') m.mirrored = true;
+        else delete m.mirrored;
+      }),
+    );
+    this.mir.go.addEventListener('click', () => this.mirGoTo && this.tools.select([this.mirGoTo]));
     // the whole pane header folds / opens the pane (the button in it is only the visible arrow)
     $(root, '#styleCard .ch').addEventListener('click', () => this.setCardClosed(!this.cardClosed));
     this.loadPane();
@@ -136,7 +171,7 @@ export class SkinPanel {
     this.fade.stops.addEventListener('keydown', (e) => e.key === 'Enter' && this.applyStops());
     $(root, '#fadeFlip').addEventListener('click', () =>
       this.host.edit((d) =>
-        this.tools.editable(d).forEach((l) => {
+        this.sel(d).forEach((l) => {
           if (l.fade) [l.fade.from, l.fade.to] = [l.fade.to, l.fade.from];
         }),
       ),
@@ -222,7 +257,7 @@ export class SkinPanel {
   private filled(doc: SkinDoc): SkinLeaf[] {
     const out: SkinLeaf[] = [];
     const add = (l: SkinLayer) => (l.type === 'group' ? l.children.forEach(add) : out.push(l));
-    for (const l of this.tools.editable(doc)) add(l);
+    for (const l of this.sel(doc)) add(l);
     return out;
   }
 
@@ -336,9 +371,9 @@ export class SkinPanel {
   private applyPlacement(key: 'x' | 'y' | 'w' | 'h' | 'rot'): void {
     const doc = this.host.doc();
     const value = Number(this.place[key].value);
-    if (!doc || !Number.isFinite(value) || !this.tools.editable(doc).length) return;
+    if (!doc || !Number.isFinite(value) || !this.sel(doc).length) return;
     this.host.edit((d) => {
-      const ls = this.tools.editable(d);
+      const ls = this.sel(d);
       if (ls.length === 1) return setPlacement(ls[0]!, key, value, d.width, d.height);
       const b = layersBox(ls, d.width, d.height);
       if (!b || (key !== 'x' && key !== 'y')) return;
@@ -352,16 +387,16 @@ export class SkinPanel {
     const v = Number(this.place.opacity.value) / 100;
     this.place.opacityVal.textContent = `${Math.round(v * 100)}%`;
     const doc = this.host.doc();
-    if (!doc || !this.tools.editable(doc).length) return;
+    if (!doc || !this.sel(doc).length) return;
     if (done) return this.host.endLive(true);
     this.host.live((d) => {
-      for (const l of this.tools.editable(d)) l.opacity = v;
+      for (const l of this.sel(d)) l.opacity = v;
     });
   }
 
   /** The placement fields from the selection (fields being typed in are left alone). */
   private renderPlacement(doc: SkinDoc): void {
-    const ls = this.tools.editable(doc);
+    const ls = this.sel(doc);
     const p = this.place;
     p.box.classList.toggle('on', ls.length > 0);
     if (!ls.length) return;
@@ -394,7 +429,7 @@ export class SkinPanel {
   /** Repeat on: 5 copies, each one and a half widths of the layer further right. */
   private toggleRepeat(on: boolean): void {
     this.host.edit((d) => {
-      for (const l of this.tools.editable(d)) {
+      for (const l of this.sel(d)) {
         if (!on) {
           delete l.repeat;
           continue;
@@ -410,20 +445,20 @@ export class SkinPanel {
   /** Typed count / step for the selected repeated layers. */
   private applyRepeat(): void {
     const doc = this.host.doc();
-    if (!doc || !this.tools.editable(doc).some((l) => l.repeat)) return;
+    if (!doc || !this.sel(doc).some((l) => l.repeat)) return;
     const count = Math.round(Number(this.rep.count.value));
     const x = Number(this.rep.x.value);
     const y = Number(this.rep.y.value);
     if (!(count >= 1 && count <= 1000) || !Number.isFinite(x) || !Number.isFinite(y)) return this.render();
     this.host.edit((d) =>
-      this.tools.editable(d).forEach((l) => {
+      this.sel(d).forEach((l) => {
         if (l.repeat) l.repeat = { count, step: [x / d.width, y / d.height] };
       }),
     );
   }
 
   private renderRepeat(doc: SkinDoc): void {
-    const ls = this.tools.editable(doc);
+    const ls = this.sel(doc);
     this.rep.box.classList.toggle('on', ls.length > 0);
     const r = ls.find((l) => l.repeat)?.repeat;
     this.rep.on.checked = !!r;
@@ -442,7 +477,7 @@ export class SkinPanel {
   private toggleFade(on: boolean): void {
     const stops = parseStops(this.fade.stops.value) ?? [[0, 1], [1, 0]];
     this.host.edit((d) => {
-      for (const l of this.tools.editable(d)) {
+      for (const l of this.sel(d)) {
         if (!on) {
           delete l.fade;
           continue;
@@ -464,17 +499,17 @@ export class SkinPanel {
     this.fade.stops.classList.toggle('bad', !stops);
     if (!stops) return;
     const doc = this.host.doc();
-    if (!doc || !this.tools.editable(doc).some((l) => l.fade)) return;
-    if (this.tools.editable(doc).every((l) => !l.fade || formatStops(l.fade.stops) === formatStops(stops))) return;
+    if (!doc || !this.sel(doc).some((l) => l.fade)) return;
+    if (this.sel(doc).every((l) => !l.fade || formatStops(l.fade.stops) === formatStops(stops))) return;
     this.host.edit((d) =>
-      this.tools.editable(d).forEach((l) => {
+      this.sel(d).forEach((l) => {
         if (l.fade) l.fade.stops = stops.map((s) => [...s] as [number, number]);
       }),
     );
   }
 
   private renderFade(doc: SkinDoc): void {
-    const ls = this.tools.editable(doc);
+    const ls = this.sel(doc);
     this.fade.box.classList.toggle('on', ls.length > 0);
     const f = ls.find((l) => l.fade)?.fade;
     this.fade.on.checked = !!f;
@@ -489,7 +524,7 @@ export class SkinPanel {
 
   /** Selected image layers (editable). */
   private images(doc: SkinDoc): SkinImage[] {
-    return this.tools.editable(doc).filter((l): l is SkinImage => l.type === 'image');
+    return this.sel(doc).filter((l): l is SkinImage => l.type === 'image');
   }
 
   /** The image section: shown when images are selected; tint state of the first. */
@@ -590,6 +625,68 @@ export class SkinPanel {
 
   /** Rebuild the list (with the style card under the selected row) from the document and the selection. */
   render(): void {
+    this.viewing = true;
+    try {
+      this.renderNow();
+    } finally {
+      this.viewing = false;
+    }
+  }
+
+  /** The selected layers the panel works on: editable ones; while drawing itself, linked mirrors too. */
+  private sel(doc: SkinDoc): SkinLayer[] {
+    return this.tools.editable(doc, this.viewing);
+  }
+
+  /** The mirror the Mirror section is about: the one selected layer, or the linked mirror it is inside. */
+  private mirrorShown(doc: SkinDoc): SkinLayer | undefined {
+    if (this.tools.selection.length !== 1) return undefined;
+    const l = findLayer(doc, this.tools.selection[0]!)?.layer;
+    if (!l) return undefined;
+    return l.mirror ? l : linkedMirror(doc, l.id);
+  }
+
+  /** The Mirror section: a mirror's link, picture switch and original; an original's mirror. */
+  private renderMirror(doc: SkinDoc): void {
+    const x = this.mir;
+    const one = this.tools.selection.length === 1 ? findLayer(doc, this.tools.selection[0]!)?.layer : undefined;
+    const m = this.mirrorShown(doc);
+    const made = !m && one ? mirrorOf(doc, one.id) : undefined;
+    x.box.classList.toggle('on', !this.bgSelected && !!(m || made));
+    this.mirGoTo = undefined;
+    x.go.style.display = '';
+    if (made) {
+      x.linkRow.style.display = 'none';
+      x.readsRow.style.display = 'none';
+      x.note.classList.remove('bad');
+      x.note.textContent = `Mirrored to the other side of the car as ${made.name}${made.mirror?.linked ? ' (linked: it follows this layer)' : ' (unlinked)'}.`;
+      x.go.textContent = 'Select the mirror';
+      this.mirGoTo = made.id;
+      return;
+    }
+    if (!m?.mirror) return;
+    const orig = findLayer(doc, m.mirror.of)?.layer;
+    x.linkRow.style.display = '';
+    x.linked.checked = m.mirror.linked;
+    x.of.textContent = orig?.name ?? '(deleted)';
+    const trouble = m.mirror.linked ? this.mirrorTrouble(m.id) : undefined;
+    x.note.classList.toggle('bad', !!trouble);
+    x.note.textContent = trouble
+      ? `⚠ Can't follow: ${trouble}. It stays where it was.`
+      : m.mirror.linked
+        ? `Follows ${orig?.name ?? 'its original'}: change the original, or unlink to change this one on its own.`
+        : 'On its own. Linking again puts it back where the original says.';
+    const pictures = [...walkLayers([m])].some((w) => w.layer.type === 'image');
+    x.readsRow.style.display = pictures ? '' : 'none';
+    x.reads.value = m.mirror.mirrored ? 'mirrored' : 'forwards';
+    x.reads.disabled = !m.mirror.linked;
+    x.go.textContent = 'Select the original';
+    x.go.style.display = orig ? '' : 'none';
+    this.mirGoTo = orig?.id;
+  }
+
+  /** Rebuild the list and the style pane from the document and the selection. */
+  private renderNow(): void {
     const doc = this.host.doc();
     const key = this.tools.selection.join(',');
     if (key !== this.selKey && !this.bgArm) this.bgSelected = false;
@@ -620,7 +717,7 @@ export class SkinPanel {
     rows.push(this.bgRow());
     this.setRows(rows);
     this.renderPlacement(doc);
-    const editable = this.tools.editable(doc);
+    const editable = this.sel(doc);
     $<HTMLButtonElement>(this.root, '#layerGroup').disabled = !this.tools.canGroup(doc);
     $<HTMLButtonElement>(this.root, '#layerUngroup').disabled = !editable.some((l) => l.type === 'group');
     this.renderCard(doc);
@@ -731,6 +828,9 @@ export class SkinPanel {
   private renderCard(doc: SkinDoc): void {
     const c = this.card;
     c.box.classList.toggle('bg', this.bgSelected);
+    // only linked mirrors selected: their style is shown, but follows the original
+    c.box.classList.toggle('follows', !this.bgSelected && this.tools.selection.length > 0 && !this.tools.editable(doc).length && this.tools.selection.some((id) => !!linkedMirror(doc, id)));
+    this.renderMirror(doc);
     const b = (t: string) => Object.assign(document.createElement('b'), { textContent: t });
     if (this.bgSelected) {
       c.title.replaceChildren(b('Background'));
@@ -1008,6 +1108,19 @@ export class SkinPanel {
       });
       r.append(name);
     }
+    // mirrors: linked / own / can't follow; an original: mirrored
+    const tag = document.createElement('span');
+    tag.className = 'mtag';
+    if (l.mirror) {
+      const bad = l.mirror.linked && this.mirrorTrouble(l.id);
+      tag.textContent = bad ? "⚠ can't follow" : l.mirror.linked ? '⇋ linked' : '⇋ own';
+      tag.title = bad || (l.mirror.linked ? 'A mirror that follows its original' : 'A mirror, unlinked: changed on its own');
+      tag.classList.toggle('bad', !!bad);
+    } else if (mirrorOf(doc, l.id)) {
+      tag.textContent = '⇋ mirrored';
+      tag.title = 'This layer has a mirror on the other side of the car';
+    }
+    if (tag.textContent) r.append(tag);
     if (l.fade || l.repeat || (l.type !== 'group' && l.material.pattern)) {
       const fx = document.createElement('span');
       fx.className = 'lfx';

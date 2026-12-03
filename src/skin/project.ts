@@ -49,6 +49,20 @@ interface LayerBase {
   fade?: SkinFade;
   /** Draws the layer `count` times, each copy `step` further on (one tick drawn once, repeated along the row). */
   repeat?: SkinRepeat;
+  /** This layer is a copy mirrored to the other side of the car (item 6). */
+  mirror?: SkinMirrorLink;
+}
+
+/**
+ * A mirrored copy's link to its original. Linked: it follows the original (redone through the car after each
+ * change; its own place and style are locked). Its shape is saved too, so it opens and exports without the car.
+ */
+export interface SkinMirrorLink {
+  /** the original's id */
+  of: string;
+  linked: boolean;
+  /** pictures stay mirrored instead of reading forwards */
+  mirrored?: boolean;
 }
 
 /** Copies of a layer along a line: copy i is moved by i * step (UV). A fade on the layer covers all copies once. */
@@ -287,6 +301,19 @@ export function effectiveFlags(doc: SkinDoc, id: string): { visible: boolean; lo
   return { visible: path.every((l) => l.visible), locked: path.some((l) => l.locked) };
 }
 
+/** The linked mirror a layer belongs to (itself, or a group above it), if any: such a layer follows its original. */
+export function linkedMirror(doc: SkinDoc, id: string): SkinLayer | undefined {
+  const f = findLayer(doc, id);
+  if (f?.layer.mirror?.linked) return f.layer;
+  return ancestors(doc, id)?.find((g) => g.mirror?.linked);
+}
+
+/** The mirror made from a layer, if it has one. */
+export function mirrorOf(doc: SkinDoc, id: string): SkinLayer | undefined {
+  for (const { layer } of walkLayers(doc.layers)) if (layer.mirror?.of === id) return layer;
+  return undefined;
+}
+
 /** The groups above a layer, outermost first (empty for a top-level layer; undefined if it isn't there). */
 export function ancestors(doc: SkinDoc, id: string): SkinGroup[] | undefined {
   const path: SkinGroup[] = [];
@@ -491,6 +518,8 @@ export function cloneLayer(l: SkinLayer, nextId: () => string, files: Record<str
   const c = JSON.parse(JSON.stringify(l)) as SkinLayer;
   const fix = (x: SkinLayer) => {
     x.id = nextId();
+    // a copy of a mirror is an ordinary layer (the original has one mirror)
+    delete x.mirror;
     if (x.type === 'image' && files[x.file]) x.file = files[x.file]!;
     if (x.type === 'group') x.children.forEach(fix);
   };
@@ -554,6 +583,11 @@ function layer(v: unknown, where: string, ids: Set<string>): SkinLayer | string 
     locked: o.locked === true,
     opacity: unit(o.opacity) ? o.opacity : 1,
   };
+  if (o.mirror !== undefined) {
+    const m = o.mirror as Record<string, unknown>;
+    if (!m || typeof m !== 'object' || typeof m.of !== 'string' || !m.of || typeof m.linked !== 'boolean') return `${where}.mirror: expected {of: "<layer id>", linked: true|false}`;
+    base.mirror = { of: m.of, linked: m.linked, ...(m.mirrored === true ? { mirrored: true } : {}) };
+  }
   if (o.repeat !== undefined) {
     const r = o.repeat as Record<string, unknown>;
     if (!r || typeof r !== 'object' || typeof r.count !== 'number' || !Number.isInteger(r.count) || r.count < 1 || r.count > 1000 || !isUV(r.step))

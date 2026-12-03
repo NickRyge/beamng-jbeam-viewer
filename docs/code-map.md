@@ -66,7 +66,9 @@ src/
                             bounds), paste (fade mapped onto the target; onto a group the fill goes to its layers), clear
   skin/mirror.ts            Mirror a layer to the other side of the car (pure): partner part names (side tokens swapped),
                             the mirrored copy from a pixel -> pixel map through the car (points one by one; ellipses and
-                            pictures whole, turned and sized by the local map, pictures reading forwards; fade, repeat)
+                            pictures whole, turned and sized by the local map, pictures reading forwards; fade, repeat);
+                            remirror: a linked mirror redone from its changed original (keeps its ids, name, flags).
+                            The link itself (mirror: {of, linked}) and linkedMirror / mirrorOf are in skin/project.ts
   skin/pattern.ts           Pattern tiles (pure): built-in tiles (prism, dots, lines, noise), stretch to 0..1, the
                             value a pattern paints per map (fill..pattern material)
   skin/transform.ts         Skin geometry in document pixels (pure): extent with repeats, resize a box by a handle, rotate/scale layers about a

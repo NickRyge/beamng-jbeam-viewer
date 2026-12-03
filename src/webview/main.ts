@@ -17,8 +17,8 @@ import {
 import { EditWire, type EditSelection, type PickSet } from './editWire';
 import { TriangleLayer } from './triangles';
 import { blankSkin, isLiveQuality, SkinRaster, type SkinDoc } from './skinEdit';
-import { MirrorError, mirrorLayer, partnerNames, type MirrorMap } from '../skin/mirror';
-import { effectiveFlags, EXPORT_WIDTHS, findLayer, idMaker, imageFiles, insertLayers, LAYER_CLIP_MARK, outermost, parseLayerClip, type LayerClip, type SkinLayer, type SkinPreset } from '../skin/project';
+import { MirrorError, mirrorLayer, partnerNames, remirror, type MirrorMap } from '../skin/mirror';
+import { effectiveFlags, EXPORT_WIDTHS, findLayer, idMaker, imageFiles, insertLayers, mirrorOf, walkLayers, LAYER_CLIP_MARK, outermost, parseLayerClip, type LayerClip, type SkinLayer, type SkinPreset } from '../skin/project';
 import { LocateMarkers } from './locate';
 import { SkinLayout } from './skinLayout';
 import { SkinPanel } from './skinPanel';
@@ -767,6 +767,7 @@ function undoSkin(redo = false): void {
   if (!snap) return;
   to.push(skinSnapshot(skinDoc));
   Object.assign(skinDoc, JSON.parse(snap) as Partial<SkinDoc>);
+  syncMirrors(skinDoc);
   skinChanged();
 }
 
@@ -784,6 +785,7 @@ const skinHost: ToolHost = {
     skinHost.endLive(true);
     pushSkinUndo(skinSnapshot(skinDoc));
     fn(skinDoc);
+    followMirrors(skinDoc);
     skinChanged();
   },
   live: (fn) => {
@@ -796,8 +798,11 @@ const skinHost: ToolHost = {
     const before = skinLiveBefore;
     if (before === undefined || !skinDoc) return;
     skinLiveBefore = undefined;
-    if (keep) pushSkinUndo(before);
-    else {
+    if (keep) {
+      pushSkinUndo(before);
+      // a drag of an original: its linked mirror catches up when the drag ends (one undo step with it)
+      if (followMirrors(skinDoc)) skinChanged();
+    } else {
       Object.assign(skinDoc, JSON.parse(before) as Partial<SkinDoc>);
       skinChanged();
     }
@@ -937,6 +942,7 @@ function enterSkin(): void {
     skinPanel = new SkinPanel($('skinPanel'), skinTools, skinHost);
     skinPanel.pictureMissing = (file) => !skinRaster.hasPicture(file);
     skinPanel.onMirror = () => mirrorSkinSelection();
+    skinPanel.mirrorTrouble = (id) => mirrorTrouble.get(id);
     skinPanel.setPresets(savedPresets);
     skinPanel.onSavePreset = (name, material) => {
       const tileFile = material.pattern && !material.pattern.tile.startsWith('builtin:') ? material.pattern.tile : undefined;
@@ -1293,19 +1299,21 @@ function mirrorSkinSelection(): void {
   const doc = skinDoc;
   const t = skinTools;
   if (!doc || !t) return;
-  const ls = t.editable(doc);
-  if (!ls.length) return skinHost.note('Mirror: select a layer first');
+  if (t.followsNote(doc)) return;
+  const all = t.editable(doc);
+  if (!all.length) return skinHost.note('Mirror: select a layer first');
+  // a mirror isn't mirrored again, and a layer has one mirror
+  const ls = all.filter((l) => !l.mirror && !mirrorOf(doc, l.id));
+  if (!ls.length) {
+    const l = all[0]!;
+    const m = l.mirror ? undefined : mirrorOf(doc, l.id);
+    if (m) t.select([m.id]);
+    return skinHost.note(l.mirror ? `${l.name} is a mirror already; mirror its original instead` : `${l.name} has a mirror already: ${m!.name} (selected)`);
+  }
   const t0 = performance.now();
-  const look = meshes.skinMirror(partnerNames);
+  const { map, onto } = mirrorMapFor(doc);
   const W = doc.width;
   const H = doc.height;
-  const onto = new Set<string>();
-  const map: MirrorMap = ([x, y]) => {
-    const r = look([x / W, y / H]);
-    if ('error' in r) return r;
-    onto.add(r.part);
-    return { at: [r.uv[0] * W, r.uv[1] * H], part: r.part };
-  };
   let made: SkinLayer[];
   try {
     const next = idMaker(doc);
@@ -1319,8 +1327,11 @@ function mirrorSkinSelection(): void {
     made.forEach((m, i) => {
       const f = findLayer(d, ls[i]!.id);
       if (!f) return;
+      m.mirror = { of: f.layer.id, linked: true };
       f.list.splice(f.index + 1, 0, m);
       ids.push(m.id);
+      // just made from the original as it is: nothing to redo after this edit
+      mirrorSeen.set(m.id, mirrorKey(f.layer, m));
     }),
   );
   t.select(ids);
@@ -1328,6 +1339,83 @@ function mirrorSkinSelection(): void {
   skinHost.note(
     `Mirrored ${ls.length === 1 ? ls[0]!.name : `${ls.length} layers`} to the other side of the car, onto ${parts.slice(0, 3).join(', ')}${parts.length > 3 ? ', …' : ''} (${Math.round(performance.now() - t0)} ms)`,
   );
+}
+
+/** Mirror pixels of the document through the car (item 6); `onto` collects the parts it landed on. */
+function mirrorMapFor(doc: SkinDoc): { map: MirrorMap; onto: Set<string> } {
+  const look = meshes.skinMirror(partnerNames);
+  const W = doc.width;
+  const H = doc.height;
+  const onto = new Set<string>();
+  const map: MirrorMap = ([x, y]) => {
+    const r = look([x / W, y / H]);
+    if ('error' in r) return r;
+    onto.add(r.part);
+    return { at: [r.uv[0] * W, r.uv[1] * H], part: r.part };
+  };
+  return { map, onto };
+}
+
+/** Per linked mirror: its original (and picture setting) as last mirrored. A mirror without an entry is redone. */
+const mirrorSeen = new Map<string, string>();
+/** Per linked mirror: why it couldn't follow its original the last time. */
+const mirrorTrouble = new Map<string, string>();
+const mirrorKey = (original: SkinLayer, mirror: SkinLayer) => `${JSON.stringify(original)}|${mirror.mirror?.mirrored ? 'mirrored' : 'forwards'}`;
+
+/**
+ * Linked mirrors follow their originals: each one whose original (or picture setting) changed since it was last
+ * mirrored is redone through the car. A mirror whose original is gone becomes an ordinary layer. One that can't
+ * follow (its original moved off the car, onto a shared spot, ...) stays where it was and says why. Returns
+ * whether anything changed.
+ */
+function followMirrors(doc: SkinDoc): boolean {
+  let lookup: MirrorMap | undefined;
+  let changed = false;
+  const W = doc.width;
+  const H = doc.height;
+  for (const { layer: m } of [...walkLayers(doc.layers)]) {
+    if (!m.mirror) continue;
+    const original = findLayer(doc, m.mirror.of)?.layer;
+    if (!original) {
+      delete m.mirror;
+      mirrorSeen.delete(m.id);
+      mirrorTrouble.delete(m.id);
+      changed = true;
+      continue;
+    }
+    if (!m.mirror.linked) {
+      // unlinked: linking again redoes it
+      mirrorSeen.delete(m.id);
+      mirrorTrouble.delete(m.id);
+      continue;
+    }
+    const key = mirrorKey(original, m);
+    if (mirrorSeen.get(m.id) === key) continue;
+    mirrorSeen.set(m.id, key);
+    lookup ??= mirrorMapFor(doc).map;
+    try {
+      const fresh = remirror(original, m, lookup, W, H, idMaker(doc));
+      const f = findLayer(doc, m.id);
+      if (f) f.list[f.index] = fresh;
+      mirrorTrouble.delete(m.id);
+      changed = true;
+    } catch (e) {
+      if (!(e instanceof MirrorError)) throw e;
+      if (mirrorTrouble.get(m.id) !== e.message) skinNote = `⚠ ${m.name} can't follow ${original.name}: ${e.message}. It stays where it was.`;
+      mirrorTrouble.set(m.id, e.message);
+    }
+  }
+  return changed;
+}
+
+/** After open / undo / redo: the mirrors are as saved; take them as up to date (the car may not even be there). */
+function syncMirrors(doc: SkinDoc): void {
+  mirrorSeen.clear();
+  mirrorTrouble.clear();
+  for (const { layer: m } of walkLayers(doc.layers)) {
+    const original = m.mirror?.linked && findLayer(doc, m.mirror.of)?.layer;
+    if (original) mirrorSeen.set(m.id, mirrorKey(original, m));
+  }
 }
 
 function clearLocate(): void {
@@ -1625,6 +1713,7 @@ function onSkinResult(r: Extract<HostToWebview, { type: 'skin/result' }>): void 
     case 'new':
     case 'open':
       skinDoc = r.doc ?? newSkinDoc();
+      syncMirrors(skinDoc);
       skinPath = r.path;
       skinRaster.clearPictures();
       skinPictureBytes.clear();
