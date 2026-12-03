@@ -2630,6 +2630,96 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(h.problems()).toEqual([]);
   }, 60_000);
 
+  it('Skin style and flip (U3): copy / paste / clear style (pane buttons, Ctrl+Alt+C/V, row menu); flip H / V (Shift+H/V, rail, Placement) in place; undo', async () => {
+    type V = { __beamngViewer: { setMode(m: string): void; skinUvScreen(u: number, v: number): [number, number] } };
+    type L = { id: string; opacity: number; rotation: number; box: { x: number; y: number }; material: { color: string } };
+    type Skin = { doc: { layers: L[] }; selection: string[] };
+    const skin = async () => ((await h.state()) as unknown as { skin: Skin }).skin;
+    const layer = async (id: string) => (await skin()).doc.layers.find((l) => l.id === id)!;
+    const at = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinUvScreen(a!, b!), [u, v]);
+    const drag = async ([x0, y0]: [number, number], [x1, y1]: [number, number]) => {
+      await h.page.mouse.move(x0, y0);
+      await h.page.mouse.down();
+      await h.page.mouse.move(x1, y1, { steps: 6 });
+      await h.page.mouse.up();
+      await h.nextFrames(1);
+    };
+    const setInput = (sel: string, value: string) =>
+      h.page.locator(sel).evaluate((el: HTMLInputElement, v) => {
+        el.value = v;
+        el.dispatchEvent(new Event('input'));
+        el.dispatchEvent(new Event('change'));
+      }, value);
+    const hud = () => h.page.locator('#hud').innerText();
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    await h.send({ type: 'skin/result', action: 'new', ok: true, doc: null });
+    await h.page.click('#skinFit');
+    await h.nextFrames(1);
+    for (const [a, b] of [[[0.2, 0.3], [0.3, 0.4]], [[0.5, 0.3], [0.6, 0.4]]] as const) {
+      await h.page.keyboard.press('r');
+      await drag(await at(a[0], a[1]), await at(b[0], b[1]));
+    }
+    const [a, b] = (await skin()).doc.layers.map((l) => l.id) as [string, string];
+    // b: red, 40 % opacity; Paste is greyed out until a style is copied
+    await setInput('#fillColor', '#ff0000');
+    await setInput('#propOpacity', '40');
+    expect(await h.page.locator('#stylePaste').isDisabled()).toBe(true);
+    await h.page.click('#styleCopy');
+    expect(await hud()).toContain('Copied the style of');
+    expect(await h.page.locator('#styleCard').evaluate((el) => el.classList.contains('closed'))).toBe(false); // the button does not fold the pane
+    // a: Ctrl+Alt+V pastes it
+    await h.page.click(`.lrow[data-id="${a}"]`);
+    expect(await h.page.locator('#stylePaste').isDisabled()).toBe(false);
+    await h.page.keyboard.press('Control+Alt+V');
+    expect(await layer(a)).toMatchObject({ opacity: 0.4, material: { color: '#ff0000' } });
+    expect(await hud()).toContain('Pasted the style');
+    // undo takes the paste back
+    await h.page.keyboard.press('Control+z');
+    expect((await layer(a)).opacity).toBe(1);
+    // the row menu: Paste style, then Clear style on the row (the selection stays)
+    await h.page.click(`.lrow[data-id="${a}"]`, { button: 'right' });
+    await h.page.click('#layerMenu [data-item="Paste style"]');
+    expect((await layer(a)).opacity).toBe(0.4);
+    await h.page.click(`.lrow[data-id="${b}"]`);
+    await h.page.click(`.lrow[data-id="${a}"]`, { button: 'right' });
+    await h.page.click('#layerMenu [data-item="Clear style"]');
+    expect(await layer(a)).toMatchObject({ opacity: 1, material: { color: '#ff0000' } });
+    expect((await skin()).selection).toEqual([b]);
+    // Ctrl+Alt+C copies the selected layer (a, now cleared) and the pane button pastes onto b
+    await h.page.click(`.lrow[data-id="${a}"]`);
+    await h.page.keyboard.press('Control+Alt+C');
+    await h.page.click(`.lrow[data-id="${b}"]`);
+    await h.page.click('#stylePaste');
+    expect((await layer(b)).opacity).toBe(1);
+
+    // flip: turn b by 30°, Shift+H turns it the other way in place; the rail and Placement buttons do the same
+    await setInput('#propRot', '30');
+    const x0 = (await layer(b)).box.x;
+    await h.page.keyboard.press('Shift+H');
+    let l = await layer(b);
+    expect([(l.rotation * 180) / Math.PI, l.box.x]).toEqual([expect.closeTo(-30, 6), expect.closeTo(x0, 9)]);
+    expect(await hud()).toContain('Flipped');
+    expect(Number(await h.page.locator('#propRot').inputValue())).toBeCloseTo(-30, 3);
+    await h.page.click('#skinFlipV');
+    expect(((await layer(b)).rotation * 180) / Math.PI).toBeCloseTo(30, 6);
+    await h.page.click('#placeFlipH');
+    await h.page.keyboard.press('Shift+V');
+    expect(((await layer(b)).rotation * 180) / Math.PI).toBeCloseTo(30, 6);
+    // flip from the row menu, then undo
+    await h.page.click(`.lrow[data-id="${b}"]`, { button: 'right' });
+    await h.page.click('#layerMenu [data-item="Flip horizontal"]');
+    expect(((await layer(b)).rotation * 180) / Math.PI).toBeCloseTo(-30, 6);
+    await h.page.keyboard.press('Control+z');
+    l = await layer(b);
+    expect((l.rotation * 180) / Math.PI).toBeCloseTo(30, 6);
+    // nothing selected: a note, no change
+    await h.page.keyboard.press('Escape');
+    await h.page.keyboard.press('Shift+H');
+    expect(await hud()).toContain('select a layer first');
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
+
   it('Skin presets (S5): built-ins and saved presets fill the selection and new shapes; save / delete go to the host; a picture tile comes along', async () => {
     type V = { __beamngViewer: { setMode(m: string): void; skinUvScreen(u: number, v: number): [number, number] } };
     type M = { color: string; metallic: number; pattern?: { tile: string; size: number } };

@@ -793,6 +793,10 @@ const skinHost: ToolHost = {
   },
   newMaterial: () => structuredClone(skinPanel?.defaults ?? { color: '#000714', metallic: 0.08, roughness: 0.48 }),
   lineWidth: () => (skinPanel?.lineWidthPx ?? 16) / (skinDoc?.height ?? 4096),
+  note: (text) => {
+    skinNote = text;
+    renderHud();
+  },
   changed: () => {
     skinPanel?.render();
     for (const b of document.querySelectorAll<HTMLButtonElement>('#skinTools [data-tool]')) b.classList.toggle('on', b.dataset.tool === skinTools?.tool);
@@ -800,6 +804,8 @@ const skinHost: ToolHost = {
   },
 };
 for (const b of document.querySelectorAll<HTMLButtonElement>('#skinTools [data-tool]')) b.addEventListener('click', () => skinTools?.setTool(b.dataset.tool as SkinTool));
+$<HTMLButtonElement>('skinFlipH').addEventListener('click', () => skinTools?.flipSelection('h'));
+$<HTMLButtonElement>('skinFlipV').addEventListener('click', () => skinTools?.flipSelection('v'));
 $<HTMLButtonElement>('skinUndo').addEventListener('click', () => undoSkin());
 $<HTMLButtonElement>('skinRedo').addEventListener('click', () => undoSkin(true));
 
@@ -809,6 +815,15 @@ function skinKey(e: KeyboardEvent): boolean {
   if (!t) return false;
   const ctrl = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
+  // the layer's style (U3): Ctrl+Alt, as Ctrl+C / Ctrl+V copy and paste whole layers
+  if (ctrl && e.altKey && key === 'c') {
+    t.copyStyleOfSelection();
+    return true;
+  }
+  if (ctrl && e.altKey && key === 'v') {
+    t.pasteStyleOnSelection();
+    return true;
+  }
   if (ctrl && key === 'z') {
     undoSkin(e.shiftKey);
     return true;
@@ -863,6 +878,10 @@ function skinKey(e: KeyboardEvent): boolean {
   }
   if (key === 'i') {
     skinFileAction('image');
+    return true;
+  }
+  if (e.shiftKey && (key === 'h' || key === 'v')) {
+    t.flipSelection(key);
     return true;
   }
   if (key === 'g') {
@@ -1680,6 +1699,7 @@ function skinHud(): string[] {
     lines.push('Repeat: switch it on in the layer\'s style; set the count, drag the teal handle on the second copy for the spacing. A fade on it covers the whole row.');
     lines.push('Fade: switch it on in the layer\'s style; drag the orange handles (filled = start) and type opacity stops (position %:opacity %).');
     lines.push('Groups: G groups the selection, Shift+G ungroups. A click selects the whole group; double-click selects inside it. Drag rows in the layers list to reorder or nest.');
+    lines.push('Flip: Shift+H left/right, Shift+V upside down (in place). Style: Ctrl+Alt+C copies the style of the selected layer, Ctrl+Alt+V pastes it onto the selection.');
   }
   return lines;
 }

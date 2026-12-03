@@ -130,6 +130,57 @@ export function scaleLayer(l: SkinLayer, sx: number, sy: number, pivot: Px, W: n
   if (l.kind === 'line' && l.width !== undefined && sx === sy) l.width *= Math.abs(sx);
 }
 
+/**
+ * Mirror a layer across a line through a pixel pivot: 'h' flips left/right (a vertical line), 'v' upside down.
+ * Points and box centres mirror; a box's rotation turns the other way; a picture also toggles its own mirror
+ * (a vertical flip of a picture is a left/right mirror plus a half turn). The fade line and the repeat step
+ * mirror with the layer. Pattern tiles stay anchored to the image (the film runs on seamlessly).
+ */
+export function flipLayer(l: SkinLayer, axis: 'h' | 'v', pivot: Px, W: number, H: number): void {
+  const at = ([x, y]: Px): Px => (axis === 'h' ? [2 * pivot[0] - x, y] : [x, 2 * pivot[1] - y]);
+  mapFade(l, at, W, H);
+  if (l.repeat) l.repeat.step = axis === 'h' ? [-l.repeat.step[0], l.repeat.step[1]] : [l.repeat.step[0], -l.repeat.step[1]];
+  if (l.type === 'group') return l.children.forEach((c) => flipLayer(c, axis, pivot, W, H));
+  if (l.box) {
+    const c = at([l.box.x * W, l.box.y * H]);
+    l.box.x = c[0] / W;
+    l.box.y = c[1] / H;
+    if (l.type === 'image') {
+      l.rotation = normAngle(axis === 'h' ? -l.rotation : Math.PI - l.rotation);
+      if (l.flip) delete l.flip;
+      else l.flip = true;
+    } else l.rotation = normAngle(-l.rotation);
+  }
+  if (l.type === 'shape' && l.points) l.points = l.points.map((p) => toUV(at(toPx(p, W, H)), W, H));
+}
+
+/** Pixel bounds of everything a layer draws: its geometry and every repeated copy, also inside groups. */
+export function drawnBox(l: SkinLayer, W: number, H: number): PxBox | undefined {
+  let b: PxBox | undefined;
+  if (l.type === 'group') {
+    for (const c of l.children) {
+      const cb = drawnBox(c, W, H);
+      if (cb) b = b ? [Math.min(b[0], cb[0]), Math.min(b[1], cb[1]), Math.max(b[2], cb[2]), Math.max(b[3], cb[3])] : cb;
+    }
+  } else b = layerBox(l, W, H);
+  if (!b || !l.repeat || l.repeat.count < 2) return b;
+  const dx = (l.repeat.count - 1) * l.repeat.step[0] * W;
+  const dy = (l.repeat.count - 1) * l.repeat.step[1] * H;
+  return [Math.min(b[0], b[0] + dx), Math.min(b[1], b[1] + dy), Math.max(b[2], b[2] + dx), Math.max(b[3], b[3] + dy)];
+}
+
+/** Mirror several layers as one set, across the centre of what they draw (repeated copies included): it stays in place. */
+export function flipLayers(ls: SkinLayer[], axis: 'h' | 'v', W: number, H: number): void {
+  let b: PxBox | undefined;
+  for (const l of ls) {
+    const lb = drawnBox(l, W, H);
+    if (lb) b = b ? [Math.min(b[0], lb[0]), Math.min(b[1], lb[1]), Math.max(b[2], lb[2]), Math.max(b[3], lb[3])] : lb;
+  }
+  if (!b) return;
+  const pivot = boxCentre(b);
+  for (const l of ls) flipLayer(l, axis, pivot, W, H);
+}
+
 /** Smallest box side in pixels a resize leaves. */
 const MIN_PX = 1;
 

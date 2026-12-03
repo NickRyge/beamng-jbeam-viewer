@@ -190,6 +190,17 @@ export class SkinPanel {
     for (const key of ['x', 'y', 'w', 'h', 'rot'] as const) this.place[key].addEventListener('change', () => this.applyPlacement(key));
     this.place.opacity.addEventListener('input', () => this.applyOpacity(false));
     this.place.opacity.addEventListener('change', () => this.applyOpacity(true));
+    // the style (U3): buttons in the pane header (a click there must not fold the pane) and under Placement
+    const act = (sel: string, fn: () => void) =>
+      $(root, sel).addEventListener('click', (e) => {
+        e.stopPropagation();
+        fn();
+      });
+    act('#styleCopy', () => this.tools.copyStyleOfSelection());
+    act('#stylePaste', () => this.tools.pasteStyleOnSelection());
+    act('#styleClear', () => this.tools.clearStyleOfSelection());
+    act('#placeFlipH', () => this.tools.flipSelection('h'));
+    act('#placeFlipV', () => this.tools.flipSelection('v'));
     $(root, '#layerUp').addEventListener('click', () => this.restack(1));
     $(root, '#layerDown').addEventListener('click', () => this.restack(-1));
     $(root, '#layerDup').addEventListener('click', () => this.tools.duplicateSelection());
@@ -733,8 +744,14 @@ export class SkinPanel {
       return;
     }
     const one = ls.length === 1 ? ls[0]! : undefined;
+    $<HTMLButtonElement>(this.root, '#styleCopy').disabled = false;
+    const clip = this.tools.styleClip;
+    const paste = $<HTMLButtonElement>(this.root, '#stylePaste');
+    paste.disabled = !clip;
+    paste.title = clip ? `Paste the style of ${clip.name} onto the selected layers (Ctrl+Alt+V)` : 'Paste a copied style onto the selected layers (Ctrl+Alt+V); copy one first';
     c.note.textContent = '';
     if (!one) {
+      $<HTMLButtonElement>(this.root, '#styleCopy').disabled = true;
       c.title.replaceChildren('Style of ', b(`${ls.length} layers`));
       c.note.textContent = 'Changes apply to every selected layer.';
       this.swatch(c.swatch, ls[0]?.layer);
@@ -870,6 +887,13 @@ export class SkinPanel {
       0,
       ['Group', 'G', () => this.withSelection(ids, () => this.tools.groupSelection(), false)],
       ...(l.type === 'group' ? [['Ungroup', 'Shift+G', () => this.withSelection(ids, () => this.tools.ungroupSelection(), false)] as [string, string, () => void]] : []),
+      0,
+      ['Copy style', 'Ctrl+Alt+C', () => this.withSelection([l.id], () => this.tools.copyStyleOfSelection(), true)],
+      ...(this.tools.styleClip ? [['Paste style', 'Ctrl+Alt+V', () => this.withSelection(ids, () => this.tools.pasteStyleOnSelection(), true)] as [string, string, () => void]] : []),
+      ['Clear style', '', () => this.withSelection(ids, () => this.tools.clearStyleOfSelection(), true)],
+      0,
+      ['Flip horizontal', 'Shift+H', () => this.withSelection(ids, () => this.tools.flipSelection('h'), true)],
+      ['Flip vertical', 'Shift+V', () => this.withSelection(ids, () => this.tools.flipSelection('v'), true)],
       0,
       ['Raise', '', () => this.withSelection(ids, () => this.restack(1), true)],
       ['Lower', '', () => this.withSelection(ids, () => this.restack(-1), true)],

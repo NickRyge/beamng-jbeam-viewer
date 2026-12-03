@@ -62,10 +62,13 @@ src/
                             layer clipboard (parse, clone with new ids,
                             insert above the selection),
                             export file names (<name>.png, _metallic, _roughness)
+  skin/style.ts             Layer style (pure): copy (fill, tint, line width, opacity, repeat, fade relative to the drawn
+                            bounds), paste (fade mapped onto the target; onto a group the fill goes to its layers), clear
   skin/pattern.ts           Pattern tiles (pure): built-in tiles (prism, dots, lines, noise), stretch to 0..1, the
                             value a pattern paints per map (fill..pattern material)
   skin/transform.ts         Skin geometry in document pixels (pure): extent with repeats, resize a box by a handle, rotate/scale layers about a
-                            pivot, polygon point move/insert/remove, placement (centre/size/rotation) get/set
+                            pivot, flip h/v in place (drawn bounds with repeats; a picture's flip flag), polygon point move/insert/remove,
+                            placement (centre/size/rotation) get/set
   skin/files.ts             Skin project files on disk (no vscode): save/open the .skin.json, write an export into
                             <project dir>/<name>/ after checking PNG sizes and the "never over a used texture" guard;
                             ImageStore (picture bytes of image layers: unique names, write to / read from <name>/images/)
@@ -90,7 +93,8 @@ src/
                             screenMap (UV -> canvas pixels)
     skinTools.ts            Skin editor tools on the flat view: select/move, rect/ellipse/polygon/line, picking (Path2D),
                             group-aware picking (click = outermost group, double-click = one level in), handles
-                            (resize/rotate/point/scale), selection edits (nudge/delete/duplicate/group/ungroup), overlay
+                            (resize/rotate/point/scale), selection edits (nudge/delete/duplicate/group/ungroup/flip; copy, paste,
+                            clear style with the copied style kept here), overlay
                             (outlines, handles, polygon guide); edits via ToolHost
     skinPanel.ts            Skin editor layers dock: the list (visibility, lock, rename, restack, fold, drag rows to reorder/nest,
                             group/ungroup, effect lines, Background row, right-click menu) and the style pane under it

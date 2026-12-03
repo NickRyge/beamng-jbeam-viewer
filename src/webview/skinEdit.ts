@@ -362,6 +362,7 @@ export class SkinRaster {
     ctx.imageSmoothingQuality = 'high';
     ctx.translate(l.box.x * w, l.box.y * h);
     ctx.rotate(l.rotation);
+    if (l.flip) ctx.scale(-1, 1);
     ctx.drawImage(src, -bw / 2, -bh / 2, bw, bh);
     ctx.restore();
   }

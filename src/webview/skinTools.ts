@@ -21,7 +21,9 @@ import {
   type SkinShape,
   type UV,
 } from '../skin/project';
+import { clearStyle, copyStyle, pasteStyle, type LayerStyle } from '../skin/style';
 import {
+  flipLayers,
   insertPoint,
   layerBox,
   layersBox,
@@ -56,6 +58,8 @@ export interface ToolHost {
   lineWidth(): number;
   /** Selection or tool changed (panels, HUD). */
   changed(): void;
+  /** A short message on the status line (what an action did, or why it did nothing). */
+  note(text: string): void;
 }
 
 /** Pixel tolerance for clicks on lines and polygon points (screen pixels). */
@@ -789,6 +793,45 @@ export class SkinTools {
     let out: string[] = [];
     this.host.edit((d) => (out = ungroupLayers(d, ids)));
     this.select(out);
+  }
+
+  /** Shift+H / Shift+V: mirror the selection as one set across its centre (it stays in place). */
+  flipSelection(axis: 'h' | 'v'): void {
+    const doc = this.host.doc();
+    const n = doc ? this.editable(doc).length : 0;
+    if (!doc || !n) return this.host.note('Flip: select a layer first');
+    this.host.edit((d) => flipLayers(this.editable(d), axis, d.width, d.height));
+    this.host.note(`Flipped ${n === 1 ? this.editable(doc)[0]!.name : `${n} layers`} ${axis === 'h' ? 'left/right' : 'upside down'}`);
+  }
+
+  /** The copied style (Ctrl+Alt+C), kept while the editor is open; pasted with Ctrl+Alt+V, also in another project. */
+  styleClip: LayerStyle | undefined;
+
+  copyStyleOfSelection(): void {
+    const doc = this.host.doc();
+    const ls = doc ? outermost(doc, this.selection).map((id) => findLayer(doc, id)!.layer) : [];
+    if (!doc || ls.length !== 1) return this.host.note(ls.length ? 'Copy style: select one layer (its style is copied)' : 'Copy style: select a layer first');
+    this.styleClip = copyStyle(ls[0]!, doc.width, doc.height);
+    this.host.note(`Copied the style of ${ls[0]!.name}; Ctrl+Alt+V pastes it onto the selected layers`);
+    this.host.changed();
+  }
+
+  pasteStyleOnSelection(): void {
+    const doc = this.host.doc();
+    const s = this.styleClip;
+    const n = doc ? this.editable(doc).length : 0;
+    if (!s) return this.host.note('Paste style: copy a style first (Ctrl+Alt+C)');
+    if (!doc || !n) return this.host.note('Paste style: select the layers to paste onto');
+    this.host.edit((d) => this.editable(d).forEach((l) => pasteStyle(l, s, d.width, d.height)));
+    this.host.note(`Pasted the style of ${s.name} onto ${n === 1 ? this.editable(doc)[0]!.name : `${n} layers`}`);
+  }
+
+  clearStyleOfSelection(): void {
+    const doc = this.host.doc();
+    const n = doc ? this.editable(doc).length : 0;
+    if (!doc || !n) return this.host.note('Clear style: select a layer first');
+    this.host.edit((d) => this.editable(d).forEach((l) => clearStyle(l)));
+    this.host.note(`Cleared the effects of ${n === 1 ? this.editable(doc)[0]!.name : `${n} layers`} (pattern, fade, repeat, opacity)`);
   }
 
   nudge(du: number, dv: number): void {

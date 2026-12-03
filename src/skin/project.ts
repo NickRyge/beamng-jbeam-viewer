@@ -138,6 +138,8 @@ export interface SkinImage extends LayerBase {
   /** radians, clockwise on screen */
   rotation: number;
   tint: boolean;
+  /** Mirrored left/right in its own frame, before the rotation (Flip H; Flip V is this plus a half turn). */
+  flip?: boolean;
   material: SkinMaterial;
 }
 
@@ -596,6 +598,7 @@ function layer(v: unknown, where: string, ids: Set<string>): SkinLayer | string 
       box: { x: b.x, y: b.y, w: b.w, h: b.h },
       rotation: num(o.rotation) ? o.rotation : 0,
       tint: o.tint === true,
+      ...(o.flip === true ? { flip: true } : {}),
       material: mat,
     };
   }

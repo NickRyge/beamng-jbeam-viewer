@@ -144,6 +144,9 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   #styleCard.closed > :not(.ch), #styleCard.none .ssec { display: none !important; }
   #styleCard.closed .ch { border-bottom: 0; }
   #styleCard.none #styleNote { display: block; padding: 10px 8px; }
+  #styleActs { display: flex; gap: 2px; flex: none; }
+  #styleActs button { padding: 1px 5px; font-size: 11px; }
+  #styleCard.bg #styleActs, #styleCard.none #styleActs { display: none; }
   #styleCard .ch .grow { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #styleNote { padding: 2px 6px 4px; opacity: .7; font-size: 11px; white-space: normal; }
   #styleNote:empty { display: none; }
@@ -266,6 +269,9 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <button id="toolLine" type="button" data-tool="line" title="Line (L): drag from start to end">╱</button>
   <button id="toolImage" type="button" title="Paste a picture with Ctrl+V (copied image or screenshot), or click to pick a PNG, JPEG or WebP file (I). It is copied into the project when you save.">🖼</button>
   <hr>
+  <button id="skinFlipH" type="button" title="Flip the selection left/right (Shift+H), in place">⇋</button>
+  <button id="skinFlipV" type="button" title="Flip the selection upside down (Shift+V), in place">⇵</button>
+  <hr>
   <button id="skinUndo" type="button" title="Undo (Ctrl+Z)">↶</button>
   <button id="skinRedo" type="button" title="Redo (Ctrl+Y / Ctrl+Shift+Z)">↷</button>
 </div>
@@ -283,7 +289,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <div id="layerList"></div>
   <div id="paneSplit" title="Drag to resize the style pane; double-click: default size"></div>
   <div id="styleCard">
-    <div class="ch" title="Click to fold or open the style pane"><span id="styleSwatch" class="lsw"></span><span id="styleTitle" class="grow"></span><button id="styleClose" type="button" title="Fold the style pane (it stays folded)">▾</button></div>
+    <div class="ch" title="Click to fold or open the style pane"><span id="styleSwatch" class="lsw"></span><span id="styleTitle" class="grow"></span><span id="styleActs"><button id="styleCopy" type="button" title="Copy this layer's style: fill, pattern, fade, repeat, opacity (Ctrl+Alt+C)">Copy</button><button id="stylePaste" type="button" title="Paste the copied style onto the selected layers (Ctrl+Alt+V)">Paste</button><button id="styleClear" type="button" title="Take the effects off: pattern, fade, repeat; opacity back to 100 % (the colours stay)">Clear</button></span><button id="styleClose" type="button" title="Fold the style pane (it stays folded)">▾</button></div>
     <div id="styleNote"></div>
     <div class="ssec" id="skinBgProps"><div class="sb" style="padding-top:6px">
       <label title="Background material: colour">Colour <input type="color" id="skinColor" value="#ffffff"></label>
@@ -357,7 +363,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
         <label>W <input type="number" id="propW" step="1" min="1"></label>
         <label>H <input type="number" id="propH" step="1" min="1"></label>
         <label title="Degrees, clockwise (rectangles and ellipses; use the rotate handle for the rest)">Rot <input type="number" id="propRot" step="1"></label>
-      </div></div>
+      </div><div class="row"><button id="placeFlipH" type="button" title="Flip left/right in place (Shift+H)">⇋ Flip H</button><button id="placeFlipV" type="button" title="Flip upside down in place (Shift+V)">⇵ Flip V</button></div></div>
     </div>
   </div>
 </div>
