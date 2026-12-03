@@ -2757,9 +2757,9 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(h.problems()).toEqual([]);
   }, 60_000);
 
-  it('Skin mirror (item 6, M1): right-click Mirror to other side and Shift+M go through the car; nothing on the other side says so and adds nothing', async () => {
+  it('Skin mirror (item 6, M1): Shift+M and the row menu mirror through the car (a linked copy right above, selected); a layer has one mirror; a spot far off the car is refused', async () => {
     type V = { __beamngViewer: { setMode(m: string): void; skinUvScreen(u: number, v: number): [number, number] } };
-    type Skin = { doc: { layers: Array<{ id: string; name: string }> }; selection: string[]; note: string; undo: number };
+    type Skin = { doc: { layers: Array<{ id: string; name: string; mirror?: { of: string; linked: boolean } }> }; selection: string[]; note: string; undo: number };
     const skin = async () => ((await h.state()) as unknown as { skin: Skin }).skin;
     const at = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinUvScreen(a!, b!), [u, v]);
     for (const m of MESSAGES) await h.send(m);
@@ -2771,7 +2771,8 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     // nothing selected: a note
     await h.page.keyboard.press('Shift+M');
     expect((await skin()).note).toContain('select a layer first');
-    // a rectangle inside the fixture's skin triangle (the skinned cube at x = 1, nothing at x = -1)
+    // a rectangle inside the fixture's skin triangle (the skinned cube at x = 1; nothing named as its partner, so the
+    // mirror takes the nearest skin across the middle: the cube itself)
     await h.page.keyboard.press('r');
     const [x0, y0] = await at(0.3, 0.3);
     const [x1, y1] = await at(0.4, 0.4);
@@ -2785,14 +2786,28 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     const undo = s.undo;
     await h.page.keyboard.press('Shift+M');
     s = await skin();
-    expect(s.note).toContain('Not mirrored');
-    expect(s.note).toContain('nothing on the other side');
-    expect([s.doc.layers.length, s.undo, s.selection]).toEqual([1, undo, [id]]);
-    // the row menu has it too
+    expect(s.note).toContain('Mirrored');
+    expect(s.doc.layers.length).toBe(2);
+    const m = s.doc.layers[1]!;
+    expect([m.name, m.mirror, s.selection, s.undo]).toEqual([expect.stringContaining('(mirror)'), { of: id, linked: true }, [m.id], undo + 1]);
+    // the row menu: the original has a mirror already, so it selects that one
     await h.page.click(`.lrow[data-id="${id}"]`, { button: 'right' });
     await h.page.click('#layerMenu [data-item="Mirror to other side"]');
     s = await skin();
-    expect([s.note, s.doc.layers.length]).toEqual([expect.stringContaining('Not mirrored'), 1]);
+    expect([s.note, s.doc.layers.length, s.selection]).toEqual([expect.stringContaining('has a mirror already'), 2, [m.id]]);
+    // a shape far off every part on the skin: refused, nothing added
+    await h.page.keyboard.press('Escape');
+    await h.page.keyboard.press('r');
+    const [f0, g0] = await at(0.85, 0.85);
+    const [f1, g1] = await at(0.95, 0.95);
+    await h.page.mouse.move(f0, g0);
+    await h.page.mouse.down();
+    await h.page.mouse.move(f1, g1, { steps: 4 });
+    await h.page.mouse.up();
+    await h.nextFrames(1);
+    await h.page.keyboard.press('Shift+M');
+    s = await skin();
+    expect([s.note, s.doc.layers.length]).toEqual([expect.stringContaining('no part of the car is near'), 3]);
     await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
     expect(h.problems()).toEqual([]);
   }, 60_000);

@@ -792,18 +792,18 @@ const skinHost: ToolHost = {
     if (!skinDoc) return;
     skinLiveBefore ??= skinSnapshot(skinDoc);
     fn(skinDoc);
+    // linked mirrors move with their originals while dragging
+    followMirrors(skinDoc);
     skinChanged();
   },
   endLive: (keep) => {
     const before = skinLiveBefore;
     if (before === undefined || !skinDoc) return;
     skinLiveBefore = undefined;
-    if (keep) {
-      pushSkinUndo(before);
-      // a drag of an original: its linked mirror catches up when the drag ends (one undo step with it)
-      if (followMirrors(skinDoc)) skinChanged();
-    } else {
+    if (keep) pushSkinUndo(before);
+    else {
       Object.assign(skinDoc, JSON.parse(before) as Partial<SkinDoc>);
+      syncMirrors(skinDoc);
       skinChanged();
     }
   },
@@ -1341,9 +1341,12 @@ function mirrorSkinSelection(): void {
   );
 }
 
+/** The car's skin triangles for the mirror, collected once (again after the car's meshes change). */
+let mirrorLook: ReturnType<MeshLayer['skinMirror']> | undefined;
+
 /** Mirror pixels of the document through the car (item 6); `onto` collects the parts it landed on. */
 function mirrorMapFor(doc: SkinDoc): { map: MirrorMap; onto: Set<string> } {
-  const look = meshes.skinMirror(partnerNames);
+  const look = (mirrorLook ??= meshes.skinMirror(partnerNames));
   const W = doc.width;
   const H = doc.height;
   const onto = new Set<string>();
@@ -2832,6 +2835,8 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
 };
 
 function handleMessage(m: HostToWebview): void {
+  // the car's meshes change: the skin mirror collects them again on its next use
+  if (m.type.startsWith('vehicle/') || m.type.startsWith('mesh')) mirrorLook = undefined;
   switch (m.type) {
     case 'vehicle/show':
       summary = m.vehicle;
