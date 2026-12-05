@@ -2932,6 +2932,47 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(h.problems()).toEqual([]);
   }, 60_000);
 
+  it('Skin mirror part pairs (item 6, M4): the table lists the skin parts with how they pair; a fix goes to the host and back to automatic', async () => {
+    type V = { __beamngViewer: { setMode(m: string): void } };
+    type Pairs = { open: boolean; vehicle: Record<string, string>; ms: number };
+    const pairs = async () => ((await h.state()) as unknown as { skin: { pairs: Pairs; note: string } }).skin;
+    for (const m of MESSAGES) await h.send(m);
+    await h.nextFrames(2);
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    await h.send({ type: 'skin/result', action: 'new', ok: true, doc: null });
+    expect((await pairs()).pairs.open).toBe(false);
+    await h.page.click('#skinPairs');
+    expect((await pairs()).pairs.open).toBe(true);
+    const rows = h.page.locator('#pairsBox tr[data-part]');
+    expect(await rows.count()).toBeGreaterThan(0);
+    const part = (await rows.first().getAttribute('data-part'))!;
+    // the fixture's cube has no side in its name: automatic is by shape, and it lands on some part
+    const cells = await rows.first().locator('td').allTextContents();
+    expect(cells[2]).toBe('shape');
+    expect(cells[3]).not.toBe('');
+    await rows.first().hover();
+    // fix it to itself: shown at once, sent to the host
+    const from = h.fromWebview.length;
+    await rows.first().locator('select').selectOption(part);
+    let st = await pairs();
+    expect(st.pairs.vehicle).toEqual({ [part]: part });
+    expect(st.note).toContain('mirrors onto itself');
+    const save = h.fromWebview.slice(from).find((x) => x.type === 'skin/savePairs') as unknown as { model: string; pairs: Record<string, string> };
+    expect(save.pairs).toEqual({ [part]: part });
+    expect(await rows.first().locator('td').nth(2).textContent()).toBe('your fix');
+    // the host's copy coming back changes nothing; another vehicle's pairs don't show here
+    await h.send({ type: 'skin/pairs', pairs: { [save.model]: { [part]: part }, othercar: { a: 'b' } } });
+    expect((await pairs()).pairs.vehicle).toEqual({ [part]: part });
+    // all automatic again
+    await h.page.click('#pairsReset');
+    st = await pairs();
+    expect(st.pairs.vehicle).toEqual({});
+    const reset = h.fromWebview.slice(from).filter((x) => x.type === 'skin/savePairs').pop() as unknown as { pairs: Record<string, string> };
+    expect(reset.pairs).toEqual({});
+    await h.page.click('#pairsBox .head button:last-child');
+    expect((await pairs()).pairs.open).toBe(false);
+  });
+
   it('Skin presets (S5): built-ins and saved presets fill the selection and new shapes; save / delete go to the host; a picture tile comes along', async () => {
     type V = { __beamngViewer: { setMode(m: string): void; skinUvScreen(u: number, v: number): [number, number] } };
     type M = { color: string; metallic: number; pattern?: { tile: string; size: number } };

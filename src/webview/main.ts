@@ -19,6 +19,7 @@ import { TriangleLayer } from './triangles';
 import { blankSkin, isLiveQuality, SkinRaster, type SkinDoc } from './skinEdit';
 import { MirrorError, mirrorLayer, partnerNames, remirror, type MirrorPlace } from '../skin/mirror';
 import { mirrorOverhang, overhangText } from '../skin/mirrorSeam';
+import { ANY_PART, pairOf, pairPartners, setPair, type AllPartPairs, type PartPairs } from '../skin/partPairs';
 import { effectiveFlags, EXPORT_WIDTHS, findLayer, idMaker, imageFiles, insertLayers, mirrorOf, walkLayers, LAYER_CLIP_MARK, outermost, parseLayerClip, type LayerClip, type SkinLayer, type SkinPreset } from '../skin/project';
 import { LocateMarkers } from './locate';
 import { SkinLayout } from './skinLayout';
@@ -1035,6 +1036,7 @@ function refreshSkin(): void {
   // the car's pieces may have changed: mirrors are checked against them again (M3)
   mirrorLook = undefined;
   if (skinDoc) recheckOverhangs(skinDoc);
+  renderPairs();
   showMeshesBtn.textContent = `Show hidden (${skinInfo.hiddenFound.length})`;
   showMeshesBtn.disabled = skinInfo.hiddenFound.length === 0;
   applyGuides();
@@ -1067,8 +1069,12 @@ function loadHiddenUvMeshes(): void {
 function hiddenUvChanged(): void {
   saveHiddenUvMeshes();
   meshes.setSkinIgnored(hiddenUvMeshes);
-  mirrorLook = undefined;
   refreshSkin();
+  refitMirrors();
+}
+/** The car's pieces or the pairs changed: linked mirrors are fitted again (one undo step). */
+function refitMirrors(): void {
+  mirrorLook = undefined;
   if (skinDoc && [...walkLayers(skinDoc.layers)].some(({ layer }) => layer.mirror?.linked)) {
     skinHost.endLive(true);
     const before = skinSnapshot(skinDoc);
@@ -1107,6 +1113,110 @@ function hideUvMesh(mesh: string): void {
   renderHud();
 }
 hideMeshBtn.addEventListener('click', () => setHideMeshMode(!skinView?.pickMesh));
+
+// ---- M4: the part pairs table (which part each part mirrors onto; the user's fixes kept per vehicle by the host)
+let allPairs: AllPartPairs = {};
+const pairsBtn = $<HTMLButtonElement>('skinPairs');
+const pairsBox = $<HTMLDivElement>('pairsBox');
+const vehiclePairs = (): PartPairs => allPairs[summary?.model ?? ''] ?? {};
+const skinParts = (): Set<string> => new Set(skinInfo ? skinInfo.tris.keys() : []);
+/** The partner candidates the mirror uses: the user's pair, else the name's, else any part (by shape). */
+function mirrorPartners(): (mesh: string) => string[] {
+  return pairPartners(vehiclePairs(), skinParts());
+}
+function pairsChanged(): void {
+  refitMirrors();
+  renderPairs();
+  renderHud();
+}
+function changePair(part: string, onto: string | undefined): void {
+  const model = summary?.model ?? '';
+  const next = setPair(vehiclePairs(), part, onto);
+  // shown at once; the host keeps it and sends every vehicle's pairs back
+  allPairs = { ...allPairs, [model]: next };
+  send({ type: 'skin/savePairs', model, pairs: next });
+  pairsChanged();
+  skinNote = onto === undefined ? `${part} mirrors automatically again` : `${part} mirrors onto ${onto === ANY_PART ? 'any part (by shape)' : onto === part ? 'itself' : onto}`;
+  renderHud();
+}
+let pairsMs = 0;
+function renderPairs(): void {
+  pairsBtn.classList.toggle('on', pairsBox.classList.contains('on'));
+  if (!pairsBox.classList.contains('on')) return;
+  const set = skinParts();
+  const parts = [...set].sort();
+  const pairs = vehiclePairs();
+  const t0 = performance.now();
+  const look = parts.length ? (mirrorLook ??= meshes.skinMirrorPieces(mirrorPartners())) : undefined;
+  const el = (tag: string, text = '', cls = '') => {
+    const e = document.createElement(tag);
+    e.textContent = text;
+    if (cls) e.className = cls;
+    return e;
+  };
+  const head = el('div', '', 'head');
+  head.append(el('b', `Part pairs (mirror) · ${summary?.model ?? ''}`));
+  const reset = el('button', 'All automatic') as HTMLButtonElement;
+  reset.type = 'button';
+  reset.id = 'pairsReset';
+  reset.disabled = Object.keys(pairs).length === 0;
+  reset.title = 'Forget your fixes for this vehicle: every part mirrors by name, else by shape';
+  reset.addEventListener('click', () => {
+    const model = summary?.model ?? '';
+    allPairs = { ...allPairs, [model]: {} };
+    send({ type: 'skin/savePairs', model, pairs: {} });
+    pairsChanged();
+  });
+  const close = el('button', '✕') as HTMLButtonElement;
+  close.type = 'button';
+  close.title = 'Close';
+  close.addEventListener('click', () => {
+    pairsBox.classList.remove('on');
+    skinView?.highlightMesh(undefined);
+    renderPairs();
+  });
+  head.append(reset, close);
+  const table = el('table');
+  const hr = el('tr');
+  for (const t of ['Part', 'Mirrors onto', 'Found by', 'Lands on']) hr.append(el('th', t));
+  table.append(hr);
+  for (const part of parts) {
+    const tr = el('tr');
+    tr.dataset.part = part;
+    const auto = pairOf({}, set, part);
+    const cur = pairOf(pairs, set, part);
+    const sel = document.createElement('select');
+    const opt = (value: string, text: string) => {
+      const o = el('option', text) as HTMLOptionElement;
+      o.value = value;
+      sel.append(o);
+    };
+    opt('', `Auto (${auto.source === 'name' ? auto.partner! : 'by shape'})`);
+    opt(ANY_PART, 'Any part (by shape)');
+    opt(part, 'Itself (centre part)');
+    for (const p of parts) if (p !== part) opt(p, p);
+    sel.value = pairs[part] ?? '';
+    sel.addEventListener('change', () => changePair(part, sel.value === '' ? undefined : sel.value));
+    const lands = look?.landsOn(part) ?? { onto: [], errors: [] };
+    // a named / chosen partner the pieces don't land on (or errors) is worth a look
+    const off = (cur.partner !== undefined && !lands.onto.includes(cur.partner)) || lands.errors.length > 0;
+    const landsText = [...lands.onto, ...lands.errors.map((e) => `⚠ ${e}`)].join(', ') || '—';
+    const td = el('td');
+    td.append(sel);
+    tr.append(el('td', part), td, el('td', cur.source === 'yours' ? 'your fix' : cur.source === 'name' ? 'name' : 'shape', 'src'), el('td', landsText, off ? 'bad' : ''));
+    tr.addEventListener('mouseenter', () => skinView?.highlightMesh(part));
+    tr.addEventListener('mouseleave', () => skinView?.highlightMesh(undefined));
+    table.append(tr);
+  }
+  pairsMs = performance.now() - t0;
+  const foot = el('div', parts.length ? `${parts.length} skin parts; hover a row to see it on the flat skin. Checked in ${Math.round(pairsMs)} ms.` : 'No skin parts on this car.', 'src');
+  pairsBox.replaceChildren(head, table, foot);
+}
+pairsBtn.addEventListener('click', () => {
+  pairsBox.classList.toggle('on');
+  if (!pairsBox.classList.contains('on')) skinView?.highlightMesh(undefined);
+  renderPairs();
+});
 showMeshesBtn.addEventListener('click', () => {
   hiddenUvMeshes.clear();
   hiddenUvChanged();
@@ -1474,7 +1584,7 @@ let mirrorLook: ReturnType<MeshLayer['skinMirrorPieces']> | undefined;
  * it landed on, `worst` the largest misfit of a placement used (pixels).
  */
 function mirrorPlaceFor(doc: SkinDoc): { place: MirrorPlace; onto: Set<string>; worst: { px: number } } {
-  const look = (mirrorLook ??= meshes.skinMirrorPieces(partnerNames));
+  const look = (mirrorLook ??= meshes.skinMirrorPieces(mirrorPartners()));
   const W = doc.width;
   const H = doc.height;
   const onto = new Set<string>();
@@ -1502,7 +1612,7 @@ const mirrorTrouble = new Map<string, string>();
 const mirrorOverhangs = new Map<string, string>();
 /** Check one mirror against its original; remembers and returns the warning (undefined: fits). */
 function checkOverhang(doc: SkinDoc, original: SkinLayer, mirror: SkinLayer): string | undefined {
-  const look = (mirrorLook ??= meshes.skinMirrorPieces(partnerNames));
+  const look = (mirrorLook ??= meshes.skinMirrorPieces(mirrorPartners()));
   const W = doc.width;
   const H = doc.height;
   const o = mirrorOverhang(original, mirror, ([x, y]) => look.pieceUnder(x / W, y / H), W, H);
@@ -2862,6 +2972,7 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
       layout: skinLayout.get(),
       materials: skinInfo?.materials ?? [],
       view: skinView?.state(),
+      pairs: { open: pairsBox.classList.contains('on'), vehicle: vehiclePairs(), ms: pairsMs },
       hiddenUv: { hidden: [...hiddenUvMeshes].sort(), found: skinInfo?.hiddenFound ?? [], picking: skinView?.pickMesh ?? false, hovered: skinView?.hovered(), meshes: skinInfo ? [...skinInfo.tris.keys()].sort() : [] },
       lines: skinView?.linesStyle(),
       overridden: meshes.skinOverridden(),
@@ -3164,6 +3275,12 @@ function handleMessage(m: HostToWebview): void {
     case 'skin/presets':
       savedPresets = m.presets;
       skinPanel?.setPresets(m.presets);
+      break;
+    case 'skin/pairs':
+      if (JSON.stringify(m.pairs) !== JSON.stringify(allPairs)) {
+        allPairs = m.pairs;
+        pairsChanged();
+      }
       break;
     case 'debug/skinSelectAll':
       if (skinMode) skinTools?.selectAll();

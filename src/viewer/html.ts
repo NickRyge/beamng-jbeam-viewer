@@ -93,6 +93,16 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   #flatOverlay, #carOverlay { pointer-events: none; }
   body.skinning #flat, body.skinning #flatOverlay { display: block; }
   body.pickmesh #flat, body.pickmesh #view { cursor: crosshair; }
+  #pairsBox { position: absolute; right: calc(var(--skin-dock) + 8px); top: calc(var(--skin-top) + 8px); max-height: calc(100% - var(--skin-top) - 24px); max-width: 60%; overflow: auto; display: none; z-index: 5; padding: 6px 8px; background: var(--vscode-editorWidget-background, #252526); border: 1px solid var(--vscode-panel-border, #555); border-radius: 4px; }
+  body.skinning #pairsBox.on { display: block; }
+  #pairsBox .head { display: flex; gap: 8px; align-items: center; margin-bottom: 4px; }
+  #pairsBox .head b { flex: 1; }
+  #pairsBox table { border-collapse: collapse; }
+  #pairsBox td, #pairsBox th { padding: 1px 6px; text-align: left; white-space: nowrap; }
+  #pairsBox tr:hover td { background: var(--vscode-list-hoverBackground, #2a2d2e); }
+  #pairsBox .src { opacity: .7; }
+  #pairsBox .bad { color: var(--vscode-editorWarning-foreground, #cca700); }
+  #skinPairs.on { background: var(--vscode-button-background, #0e639c); color: var(--vscode-button-foreground, #fff); }
   #carOverlay { position: absolute; display: none; }
   body.skinning.oncar #carOverlay { display: block; }
   #skinTools, #skinPanel { position: absolute; display: none; background: var(--vscode-sideBar-background, #252526); padding: 4px; user-select: none; box-sizing: border-box; }
@@ -269,6 +279,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <label title="Darken where the game never shows a skin (the skin mask)"><input type="checkbox" id="gMask" checked> Mask</label>
   <button id="skinHideMesh" type="button" title="Hide a mesh from the skin editor (layout lines, mask, mirror, on-car picks): click it on the flat skin (hover shows it in yellow) or on the car. Only this view; the skin and the game are untouched. Esc ends.">Hide mesh</button>
   <button id="skinShowMeshes" type="button" title="Show the meshes hidden from the layout and mask again (remembered per vehicle)">Show hidden (0)</button>
+  <button id="skinPairs" type="button" title="Which part each part mirrors onto (by name, by shape, or your fix; kept per vehicle)">Part pairs</button>
   <label title="The vehicle's current skin, faded under the canvas, to rebuild it"><input type="checkbox" id="gRef"> Reference <input type="range" id="gRefOpacity" min="0" max="100" value="50"></label>
   <label title="Show the car with studio lighting (metallic, roughness, clear coat)"><input type="checkbox" id="skinLit" checked> Lit car</label>
   <label title="Show the selection's handles (points, corners, rotate, fade, repeat) on the car and drag them there"><input type="checkbox" id="skinOnCar"> Edit on car</label>
@@ -276,6 +287,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <label title="Show the editor's details and key help in the corner of the car view"><input type="checkbox" id="skinInfo"> Info</label>
 </div>
 <canvas id="flatOverlay"></canvas>
+<div id="pairsBox"></div>
 <canvas id="carOverlay"></canvas>
 <div id="skinTools" title="Tools (keys in brackets). Shift while drawing: square / circle; Shift after a shape keeps the tool.">
   <button id="toolSelect" type="button" data-tool="select" title="Select and move (V). Shift+click adds. Handles: resize (Shift keeps proportions), rotate (Shift snaps to 15°), polygon/line points (double-click a point to remove it, an edge to add one).">▸</button>

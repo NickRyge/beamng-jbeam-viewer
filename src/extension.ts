@@ -28,6 +28,7 @@ import type { DiagnosticMsg, MaterialMsg } from './protocol/messages';
 import { openPanels, ViewerPanel, type SkinRequest } from './viewer/ViewerPanel';
 import type { HostToWebview, SkinAction } from './protocol/messages';
 import { ImageStore, readProject, writeExport, writeProject } from './skin/files';
+import { parsePartPairs, type AllPartPairs, type PartPairs } from './skin/partPairs';
 import { BUILTIN_PRESETS, IMAGE_EXTS, parsePresets, PROJECT_EXT, type DataMode, type SkinPreset } from './skin/project';
 import type { LoadedVehicle } from './jbeam/loadVehicle';
 import { beamDetails, computeFocus, cursorForPart, partSrc, triangleDetails, type Cursor } from './scene/focus';
@@ -75,6 +76,19 @@ function loadPresets(): SkinPreset[] {
 async function savePresets(presets: SkinPreset[]): Promise<void> {
   await presetStore?.update(PRESETS_KEY, presets);
   for (const s of sessions) s.panel.post({ type: 'skin/presets', presets });
+}
+/** The mirror's part pairs the user fixed (M4), per vehicle model; same store as the presets. */
+const PAIRS_KEY = 'beamngViewer.skinPartPairs';
+function loadPairs(): AllPartPairs {
+  return parsePartPairs(presetStore?.get<unknown>(PAIRS_KEY, {}));
+}
+async function savePairs(model: string, pairs: PartPairs): Promise<void> {
+  const all = loadPairs();
+  const checked = parsePartPairs({ [model]: pairs })[model];
+  if (checked) all[model] = checked;
+  else delete all[model];
+  await presetStore?.update(PAIRS_KEY, all);
+  for (const s of sessions) s.panel.post({ type: 'skin/pairs', pairs: all });
 }
 /** Text of edited .jbeam documents, above every other source (live updates before saving). */
 const overlay = new OverlaySource();
@@ -362,6 +376,7 @@ async function openViewer(context: vscode.ExtensionContext, model: string, confi
   });
   sessions.add(session);
   session.panel.post({ type: 'skin/presets', presets: loadPresets() });
+  session.panel.post({ type: 'skin/pairs', pairs: loadPairs() });
   session.panel.onDidDispose(() => sessions.delete(session));
   await loadSession(session, m);
 }
@@ -502,6 +517,7 @@ function skinActionOf(m: SkinRequest): SkinAction {
   if (m.type === 'skin/image' || m.type === 'skin/pasteImage') return 'image';
   if (m.type === 'skin/pasteImages') return 'pasteLayers';
   if (m.type === 'skin/savePreset' || m.type === 'skin/deletePreset') return 'preset';
+  if (m.type === 'skin/savePairs') return 'pairs';
   return m.type === 'skin/save' ? (m.saveAs ? 'saveAs' : 'save') : m.type === 'skin/open' ? 'open' : m.type === 'skin/new' ? 'new' : 'export';
 }
 
@@ -561,6 +577,11 @@ async function handleSkin(s: ViewSession, m: SkinRequest): Promise<void> {
       await savePresets([...loadPresets().filter((p) => p.name !== name), checked].sort((a, b) => a.name.localeCompare(b.name)));
       log.appendLine(`Skin preset saved: ${name}`);
       return reply({ action, ok: true, message: `Saved preset "${name}"` });
+    }
+    case 'skin/savePairs': {
+      await savePairs(m.model, m.pairs);
+      log.appendLine(`Skin part pairs for ${m.model}: ${Object.keys(m.pairs).length} fixed`);
+      return;
     }
     case 'skin/deletePreset': {
       await savePresets(loadPresets().filter((p) => p.name !== m.name));

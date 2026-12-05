@@ -313,6 +313,14 @@ export class SkinView {
     this.onHoverMesh(mesh);
   }
 
+  /** Outline a mesh's skin UVs in yellow from elsewhere (the part pairs table); undefined clears. */
+  highlightMesh(mesh: string | undefined): void {
+    const keep = this.onHoverMesh;
+    this.onHoverMesh = () => undefined;
+    this.setHover(mesh);
+    this.onHoverMesh = keep;
+  }
+
   /** Leave the pick mode's hover (when the mode ends). */
   clearHover(): void {
     this.setHover(undefined);

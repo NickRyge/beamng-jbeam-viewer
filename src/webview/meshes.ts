@@ -1229,6 +1229,8 @@ export class MeshLayer {
     pieceAt(u: number, v: number): number | undefined;
     /** the piece exactly under a UV (no reach) and its part: for the mirror's over-the-edge warning (M3) */
     pieceUnder(u: number, v: number): { piece: number; part: string } | undefined;
+    /** where a part's pieces land on the other side (the part pairs table, M4): parts, and why some can't */
+    landsOn(mesh: string): { onto: string[]; errors: string[] };
     place(piece: number): PiecePlacement;
   } {
     type Tri = { p: THREE.Vector3[]; t: THREE.Vector2[]; mesh: string; v: number[]; box: THREE.Box3 };
@@ -1445,7 +1447,18 @@ export class MeshLayer {
       }
       return undefined;
     };
-    return { pieceAt, place, pieceUnder };
+    const landsOn = (mesh: string): { onto: string[]; errors: string[] } => {
+      const onto = new Set<string>();
+      const errors = new Set<string>();
+      pieceMesh.forEach((m, piece) => {
+        if (m !== mesh) return;
+        const r = place(piece);
+        if ('error' in r) errors.add(r.error);
+        else onto.add(r.part);
+      });
+      return { onto: [...onto].sort(), errors: [...errors] };
+    };
+    return { pieceAt, place, pieceUnder, landsOn };
   }
 
   /** Visible pickable objects (light groups are picked through their sphere). */

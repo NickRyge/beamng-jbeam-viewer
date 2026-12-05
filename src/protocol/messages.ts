@@ -2,6 +2,7 @@
  * Typed messages between the extension host and the webview.
  * Both sides import this file. Bump PROTOCOL_VERSION on breaking changes.
  */
+import type { AllPartPairs, PartPairs } from '../skin/partPairs';
 import type { DataMode, SkinDoc, SkinMap, SkinPreset } from '../skin/project';
 
 export const PROTOCOL_VERSION = 11;
@@ -256,7 +257,7 @@ export interface TriangleDetailsMsg {
 /** What a picked / pasted picture is for: a new image layer (default) or the selection's pattern tile. */
 export type SkinImagePurpose = 'layer' | 'pattern';
 
-export type SkinAction = 'new' | 'open' | 'save' | 'saveAs' | 'export' | 'image' | 'pasteLayers' | 'preset';
+export type SkinAction = 'new' | 'open' | 'save' | 'saveAs' | 'export' | 'image' | 'pasteLayers' | 'preset' | 'pairs';
 
 export type HostToWebview =
   | { type: 'vehicle/show'; version: number; vehicle: VehicleSummary }
@@ -291,6 +292,8 @@ export type HostToWebview =
   | { type: 'debug/skinProbe'; ms: number }
   /** The user's material presets (kept by VS Code for every project); sent on open and after every change. */
   | { type: 'skin/presets'; presets: SkinPreset[] }
+  /** The mirror's part pairs the user fixed (M4), by vehicle model (kept by VS Code); sent on open and after every change. */
+  | { type: 'skin/pairs'; pairs: AllPartPairs }
   /** Select every layer in the skin editor, like Ctrl+A (the VS Code tests use it before Copy). */
   | { type: 'debug/skinSelectAll' }
   /**
@@ -348,6 +351,8 @@ export type WebviewToHost =
   /** Save a material preset (replaces one with the same name) / delete one. */
   | { type: 'skin/savePreset'; preset: SkinPreset }
   | { type: 'skin/deletePreset'; name: string }
+  /** Replace one vehicle's part pairs (M4; empty = all automatic again). */
+  | { type: 'skin/savePairs'; model: string; pairs: PartPairs }
   /** Pictures that came with pasted layers: store them in the project (answered as action 'pasteLayers' with the names they got). */
   | { type: 'skin/pasteImages'; images: Array<{ file: string; bytes: Uint8Array }> }
   /** Write the rasterized maps (PNG bytes) into the saved project's export folder. */
