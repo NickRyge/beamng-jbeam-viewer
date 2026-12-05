@@ -81,6 +81,7 @@ const skinIn = {
   layout: $<HTMLInputElement>('gLayout'),
   mask: $<HTMLInputElement>('gMask'),
   lineColor: $<HTMLInputElement>('gLineColor'),
+  lineOpacity: $<HTMLInputElement>('gLineOpacity'),
   contrast: $<HTMLInputElement>('gContrast'),
   ref: $<HTMLInputElement>('gRef'),
   refOpacity: $<HTMLInputElement>('gRefOpacity'),
@@ -1022,7 +1023,7 @@ function refreshSkin(): void {
 }
 
 function applyGuides(): void {
-  skinView?.setGuides({ layout: skinIn.layout.checked, mask: skinIn.mask.checked, reference: skinIn.ref.checked, refOpacity: Number(skinIn.refOpacity.value) / 100, lineColor: skinIn.lineColor.value, contrast: skinIn.contrast.checked });
+  skinView?.setGuides({ layout: skinIn.layout.checked, mask: skinIn.mask.checked, reference: skinIn.ref.checked, refOpacity: Number(skinIn.refOpacity.value) / 100, lineColor: skinIn.lineColor.value, lineOpacity: Number(skinIn.lineOpacity.value) / 100, contrast: skinIn.contrast.checked });
 }
 
 function newSkinDoc(): SkinDoc {
@@ -1844,7 +1845,7 @@ function onSkinCommand(m: Extract<HostToWebview, { type: 'skin/command' }>): voi
 const baseName = (p: string) => p.slice(Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\')) + 1);
 const dirName = (p: string) => p.slice(0, Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\')));
 skinIn.channel.addEventListener('change', () => skinView?.setChannel(Number(skinIn.channel.value)));
-for (const el2 of [skinIn.layout, skinIn.mask, skinIn.lineColor, skinIn.contrast, skinIn.ref, skinIn.refOpacity]) el2.addEventListener('input', applyGuides);
+for (const el2 of [skinIn.layout, skinIn.mask, skinIn.lineColor, skinIn.lineOpacity, skinIn.contrast, skinIn.ref, skinIn.refOpacity]) el2.addEventListener('input', applyGuides);
 skinIn.lit.addEventListener('change', applyCarLayer);
 skinIn.fit.addEventListener('click', () => skinView?.fit());
 

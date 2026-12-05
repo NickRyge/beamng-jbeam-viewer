@@ -904,17 +904,19 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
         for (let i = 0; i < 6; i++) for (let j = 0; j < 6; j++) out.push((window as unknown as P).__beamngViewer.skinFlatPixel((i + 0.5) / 6, (j + 0.5) / 6));
         return out;
       });
-    expect(await lines()).toEqual({ color: '#ffffff', opacity: 0.28, contrast: false });
+    expect(await lines()).toEqual({ color: '#ffffff', opacity: 0.7, contrast: false });
     await h.page.click('#gLayout'); // lines off: sample the image alone
     const before = await grid();
     await h.page.locator('#gLineColor').fill('#ff0000');
+    await h.page.locator('#gLineOpacity').fill('40');
     await h.page.click('#gContrast');
     expect(await grid()).toEqual(before);
     await h.page.click('#gLayout');
-    expect(await lines()).toEqual({ color: '#ff0000', opacity: 0.75, contrast: true });
+    expect(await lines()).toEqual({ color: '#ff0000', opacity: 0.4, contrast: true });
     await h.page.click('#gContrast');
     await h.page.locator('#gLineColor').fill('#ffffff');
-    expect(await lines()).toEqual({ color: '#ffffff', opacity: 0.28, contrast: false });
+    await h.page.locator('#gLineOpacity').fill('70');
+    expect(await lines()).toEqual({ color: '#ffffff', opacity: 0.7, contrast: false });
 
     for (const id of ['gLayout', 'gMask', 'gRef', 'gRef', 'skinLit']) await h.page.click(`#${id}`);
     expect(await layer()).toBe('full');

@@ -57,7 +57,7 @@ varying vec2 vSkin;
 void main() {
   if (lineContrast > 0.5) {
     float l = dot(skinAt(vSkin, 1.0).rgb, vec3(0.2126, 0.7152, 0.0722)); // display value, 0..1
-    gl_FragColor = vec4(vec3(l > 0.45 ? 0.0 : 1.0), 0.85);
+    gl_FragColor = vec4(vec3(l > 0.45 ? 0.0 : 1.0), lineOpacity);
   } else {
     gl_FragColor = vec4(linearToOutputTexel(vec4(lineColor, 1.0)).rgb, lineOpacity);
   }
@@ -100,8 +100,10 @@ export interface SkinGuides {
   mask: boolean;
   reference: boolean;
   refOpacity: number;
-  /** colour of the UV layout lines ('#rrggbb'; white = the faint default) */
+  /** colour of the UV layout lines ('#rrggbb') */
   lineColor: string;
+  /** opacity of the UV layout lines, 0..1 */
+  lineOpacity: number;
   /** always contrasted layout lines: black over light skin, white over dark */
   contrast: boolean;
 }
@@ -219,7 +221,7 @@ export class SkinView {
         vertexShader: LINE_VERT,
         fragmentShader: LINE_FRAG,
         transparent: true,
-        uniforms: { ...this.shared, lineColor: { value: new THREE.Color(1, 1, 1) }, lineOpacity: { value: 0.28 }, lineContrast: { value: 0 } },
+        uniforms: { ...this.shared, lineColor: { value: new THREE.Color(1, 1, 1) }, lineOpacity: { value: 0.7 }, lineContrast: { value: 0 } },
       }),
     );
     this.lines.scale.set(this.aspect, 1, 1);
@@ -285,7 +287,7 @@ export class SkinView {
     return m;
   }
 
-  private guides: SkinGuides = { layout: true, mask: true, reference: false, refOpacity: 0.5, lineColor: '#ffffff', contrast: false };
+  private guides: SkinGuides = { layout: true, mask: true, reference: false, refOpacity: 0.5, lineColor: '#ffffff', lineOpacity: 0.7, contrast: false };
   setGuides(g: SkinGuides): void {
     this.guides = g;
     this.applyGuides();
@@ -302,8 +304,7 @@ export class SkinView {
       this.lines.visible = this.guides.layout;
       const u = (this.lines.material as THREE.ShaderMaterial).uniforms;
       (u.lineColor!.value as THREE.Color).set(this.guides.lineColor); // sRGB hex → linear
-      // the default white stays faint like before; a picked colour is meant to be seen
-      u.lineOpacity!.value = this.guides.lineColor.toLowerCase() === '#ffffff' ? 0.28 : 0.75;
+      u.lineOpacity!.value = this.guides.lineOpacity;
       u.lineContrast!.value = this.guides.contrast ? 1 : 0;
     }
   }
