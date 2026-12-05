@@ -196,7 +196,6 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   #styleCard.follows .ssec:not(#secMirror) { opacity: .5; pointer-events: none; }
   .lrow .mtag { font-size: 10px; opacity: .85; white-space: nowrap; color: var(--vscode-charts-green, #5eead4); }
   .lrow .mtag.bad { color: var(--vscode-errorForeground, #f48771); }
-  .lrow .mtag.warn { color: var(--vscode-editorWarning-foreground, #cca700); }
   #skinImage.on { display: flex; flex-direction: column; gap: 3px; }
   /* right-click menu on a layer row (it does not open the layer) */
   #layerMenu { position: fixed; display: none; z-index: 10; min-width: 170px; padding: 4px; background: var(--vscode-menu-background, #252526); color: var(--vscode-menu-foreground, #ccc); border: 1px solid var(--vscode-menu-border, #454545); border-radius: 4px; box-shadow: 0 4px 14px rgba(0,0,0,.5); }

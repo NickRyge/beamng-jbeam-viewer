@@ -18,7 +18,6 @@ import { EditWire, type EditSelection, type PickSet } from './editWire';
 import { TriangleLayer } from './triangles';
 import { blankSkin, isLiveQuality, SkinRaster, type SkinDoc } from './skinEdit';
 import { MirrorError, mirrorLayer, partnerNames, remirror, type MirrorPlace } from '../skin/mirror';
-import { mirrorOverhang, overhangText } from '../skin/mirrorSeam';
 import { ANY_PART, pairOf, pairPartners, setPair, type AllPartPairs, type PartPairs } from '../skin/partPairs';
 import { effectiveFlags, EXPORT_WIDTHS, findLayer, groupLayers, idMaker, imageFiles, insertLayers, mirrorOf, walkLayers, LAYER_CLIP_MARK, outermost, parseLayerClip, type LayerClip, type SkinLayer, type SkinPreset } from '../skin/project';
 import { LocateMarkers } from './locate';
@@ -958,7 +957,6 @@ function enterSkin(): void {
     skinPanel.pictureMissing = (file) => !skinRaster.hasPicture(file);
     skinPanel.onMirror = () => mirrorSkinSelection();
     skinPanel.mirrorTrouble = (id) => mirrorTrouble.get(id);
-    skinPanel.mirrorOverhang = (id) => mirrorOverhangs.get(id);
     skinPanel.skinParts = () => [...skinParts()].sort();
     skinPanel.onShowPart = (part) => skinView?.highlightMesh(part);
     skinPanel.setPresets(savedPresets);
@@ -1040,9 +1038,8 @@ function refreshSkin(): void {
   const tris = skinInfo.tris;
   skinRaster.setClipSource((part) => tris.get(part));
   skinRenderPending = true;
-  // the car's pieces may have changed: mirrors are checked against them again (M3)
+  // the car's pieces may have changed: the mirror collects them again
   mirrorLook = undefined;
-  if (skinDoc) recheckOverhangs(skinDoc);
   renderPairs();
   showMeshesBtn.textContent = `Show hidden (${skinInfo.hiddenFound.length})`;
   showMeshesBtn.disabled = skinInfo.hiddenFound.length === 0;
@@ -1620,8 +1617,6 @@ function mirrorSkinSelection(): void {
     throw e;
   }
   const ids: string[] = [];
-  // checked before the edit, so the layers list shows the warning straight away
-  const over = made.map((m, i) => checkOverhang(doc, ls[i]!, m)).map((w, i) => w && `⚠ ${made[i]!.name}: ${w}`).filter(Boolean);
   skinHost.edit((d) =>
     made.forEach((m, i) => {
       const f = findLayer(d, ls[i]!.id);
@@ -1637,8 +1632,7 @@ function mirrorSkinSelection(): void {
   const parts = [...onto];
   skinHost.note(
     `Mirrored ${ls.length === 1 ? ls[0]!.name : `${ls.length} layers`} to the other side of the car, onto ${parts.slice(0, 3).join(', ')}${parts.length > 3 ? ', …' : ''}` +
-      ` (placement fits the part within ${Math.max(1, Math.round(worst.px))} px, ${Math.round(performance.now() - t0)} ms)` +
-      (over.length ? ` · ${over.join(' · ')}` : ''),
+      ` (placement fits the part within ${Math.max(1, Math.round(worst.px))} px, ${Math.round(performance.now() - t0)} ms)`,
   );
 }
 
@@ -1674,33 +1668,6 @@ function mirrorPlaceFor(doc: SkinDoc): { place: MirrorPlace; onto: Set<string>; 
 const mirrorSeen = new Map<string, string>();
 /** Per linked mirror: why it couldn't follow its original the last time. */
 const mirrorTrouble = new Map<string, string>();
-/** Per mirror: how it hangs over the edge of its part, if it does (M3, src/skin/mirrorSeam.ts; a warning only). */
-const mirrorOverhangs = new Map<string, string>();
-/** Check one mirror against its original; remembers and returns the warning (undefined: fits). */
-function checkOverhang(doc: SkinDoc, original: SkinLayer, mirror: SkinLayer): string | undefined {
-  // a mirror clipped to its part (draw on one part) can't show past its edge
-  if (mirror.type === 'group' && mirror.clip) {
-    mirrorOverhangs.delete(mirror.id);
-    return undefined;
-  }
-  const look = (mirrorLook ??= meshes.skinMirrorPieces(mirrorPartners()));
-  const W = doc.width;
-  const H = doc.height;
-  const o = mirrorOverhang(original, mirror, ([x, y]) => look.pieceUnder(x / W, y / H), W, H);
-  const text = o && overhangText(o);
-  if (text) mirrorOverhangs.set(mirror.id, text);
-  else mirrorOverhangs.delete(mirror.id);
-  return text;
-}
-/** Every linked mirror checked again (after open / undo / redo, when the car is there). */
-function recheckOverhangs(doc: SkinDoc): void {
-  mirrorOverhangs.clear();
-  if (!skinInfo?.parts.length) return;
-  for (const { layer: m } of walkLayers(doc.layers)) {
-    const original = m.mirror?.linked && findLayer(doc, m.mirror.of)?.layer;
-    if (original) checkOverhang(doc, original, m);
-  }
-}
 const mirrorKey = (original: SkinLayer, mirror: SkinLayer) => `${JSON.stringify(original)}|${mirror.mirror?.mirrored ? 'mirrored' : 'forwards'}`;
 
 /**
@@ -1739,9 +1706,6 @@ function followMirrors(doc: SkinDoc): boolean {
       const f = findLayer(doc, m.id);
       if (f) f.list[f.index] = fresh;
       mirrorTrouble.delete(m.id);
-      const had = mirrorOverhangs.get(m.id);
-      const now = checkOverhang(doc, original, fresh);
-      if (now && now !== had) skinNote = `⚠ ${m.name}: ${now}`;
       changed = true;
     } catch (e) {
       if (!(e instanceof MirrorError)) throw e;
@@ -1760,7 +1724,6 @@ function syncMirrors(doc: SkinDoc): void {
     const original = m.mirror?.linked && findLayer(doc, m.mirror.of)?.layer;
     if (original) mirrorSeen.set(m.id, mirrorKey(original, m));
   }
-  recheckOverhangs(doc);
 }
 
 function clearLocate(): void {
