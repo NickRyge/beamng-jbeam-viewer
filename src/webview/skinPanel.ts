@@ -48,6 +48,8 @@ export class SkinPanel {
   onMirror: () => void = () => {};
   /** Why a linked mirror couldn't follow its original the last time (main.ts), if it couldn't. */
   mirrorTrouble: (id: string) => string | undefined = () => undefined;
+  /** A linked mirror hanging over the edge of its part (M3): the warning, else undefined. */
+  mirrorOverhang: (id: string) => string | undefined = () => undefined;
   /** While the panel draws itself: the selection includes linked mirrors (shown, but their style can't be changed). */
   private viewing = false;
   private readonly mir: { box: HTMLElement; linked: HTMLInputElement; linkRow: HTMLElement; of: HTMLElement; note: HTMLElement; reads: HTMLSelectElement; readsRow: HTMLElement; go: HTMLButtonElement };
@@ -670,12 +672,15 @@ export class SkinPanel {
     x.linked.checked = m.mirror.linked;
     x.of.textContent = orig?.name ?? '(deleted)';
     const trouble = m.mirror.linked ? this.mirrorTrouble(m.id) : undefined;
-    x.note.classList.toggle('bad', !!trouble);
+    const over = m.mirror.linked && !trouble ? this.mirrorOverhang(m.id) : undefined;
+    x.note.classList.toggle('bad', !!trouble || !!over);
     x.note.textContent = trouble
       ? `⚠ Can't follow: ${trouble}. It stays where it was.`
-      : m.mirror.linked
-        ? `Follows ${orig?.name ?? 'its original'}: change the original, or unlink to change this one on its own.`
-        : 'On its own. Linking again puts it back where the original says.';
+      : over
+        ? `⚠ Over the edge: ${over}. Move or shrink ${orig?.name ?? 'the original'} so it fits on this side too.`
+        : m.mirror.linked
+          ? `Follows ${orig?.name ?? 'its original'}: change the original, or unlink to change this one on its own.`
+          : 'On its own. Linking again puts it back where the original says.';
     const pictures = [...walkLayers([m])].some((w) => w.layer.type === 'image');
     x.readsRow.style.display = pictures ? '' : 'none';
     x.reads.value = m.mirror.mirrored ? 'mirrored' : 'forwards';
@@ -1113,9 +1118,11 @@ export class SkinPanel {
     tag.className = 'mtag';
     if (l.mirror) {
       const bad = l.mirror.linked && this.mirrorTrouble(l.id);
-      tag.textContent = bad ? "⚠ can't follow" : l.mirror.linked ? '⇋ linked' : '⇋ own';
-      tag.title = bad || (l.mirror.linked ? 'A mirror that follows its original' : 'A mirror, unlinked: changed on its own');
+      const over = l.mirror.linked && !bad && this.mirrorOverhang(l.id);
+      tag.textContent = bad ? "⚠ can't follow" : over ? '⚠ over edge' : l.mirror.linked ? '⇋ linked' : '⇋ own';
+      tag.title = bad || (over ? `Hangs over the edge: ${over}` : l.mirror.linked ? 'A mirror that follows its original' : 'A mirror, unlinked: changed on its own');
       tag.classList.toggle('bad', !!bad);
+      tag.classList.toggle('warn', !!over);
     } else if (mirrorOf(doc, l.id)) {
       tag.textContent = '⇋ mirrored';
       tag.title = 'This layer has a mirror on the other side of the car';

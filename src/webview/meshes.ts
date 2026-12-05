@@ -1227,6 +1227,8 @@ export class MeshLayer {
    */
   skinMirrorPieces(partners: (mesh: string) => string[]): {
     pieceAt(u: number, v: number): number | undefined;
+    /** the piece exactly under a UV (no reach) and its part: for the mirror's over-the-edge warning (M3) */
+    pieceUnder(u: number, v: number): { piece: number; part: string } | undefined;
     place(piece: number): PiecePlacement;
   } {
     type Tri = { p: THREE.Vector3[]; t: THREE.Vector2[]; mesh: string; v: number[]; box: THREE.Box3 };
@@ -1436,7 +1438,14 @@ export class MeshLayer {
       }
       return best && triPiece[best.i];
     };
-    return { pieceAt, place };
+    const pieceUnder = (u: number, v: number): { piece: number; part: string } | undefined => {
+      if (u < 0 || v < 0 || u > 1 || v > 1) return undefined;
+      for (const i of grid[cell(v) * N + cell(u)]!) {
+        if (distUv(tris[i]!, u, v) === 0) return { piece: triPiece[i]!, part: pieceMesh[triPiece[i]!]! };
+      }
+      return undefined;
+    };
+    return { pieceAt, place, pieceUnder };
   }
 
   /** Visible pickable objects (light groups are picked through their sphere). */
