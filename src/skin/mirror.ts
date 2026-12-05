@@ -149,9 +149,10 @@ function outline(l: SkinLayer, W: number, H: number): Px[] {
  * The mirrored copy of a layer (new ids from nextId; named "<name> (mirror)"): an overlay placed by the piece
  * of the skin under the layer's centre. The same shape (kind, proportions), moved, turned, sized evenly and
  * flipped where the piece is flipped; a picture reads forwards on the other side unless `pictures: 'mirrored'`.
- * A group goes as one, its layers keeping their places in it. Throws MirrorError when it can't.
+ * A group goes as one, its layers keeping their places in it. Throws MirrorError when it can't. `landed`, when
+ * given, gets the part the mirror lands on.
  */
-export function mirrorLayer(l: SkinLayer, place: MirrorPlace, W: number, H: number, nextId: () => string, pictures: 'forwards' | 'mirrored' = 'forwards'): SkinLayer {
+export function mirrorLayer(l: SkinLayer, place: MirrorPlace, W: number, H: number, nextId: () => string, pictures: 'forwards' | 'mirrored' = 'forwards', landed?: { part?: string }): SkinLayer {
   const pts = outline(l, W, H);
   if (!pts.length) throw new MirrorError(`"${l.name}": nothing in it to mirror`);
   const xs = pts.map((p) => p[0]);
@@ -159,6 +160,7 @@ export function mirrorLayer(l: SkinLayer, place: MirrorPlace, W: number, H: numb
   const anchor: Px = [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2];
   const r = place(anchor);
   if ('error' in r) throw new MirrorError(`"${l.name}": ${r.error}`);
+  if (landed) landed.part = r.part;
   const at: Px = [r.M[0][0] * anchor[0] + r.M[0][1] * anchor[1] + r.t[0], r.M[1][0] * anchor[0] + r.M[1][1] * anchor[1] + r.t[1]];
   const o: Overlay = { anchor, at, S: similar(r.M) };
   const out = placeLayer(l, o, W, H, nextId, pictures);

@@ -3007,7 +3007,9 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(await h.page.locator('#secClip').isVisible()).toBe(true);
     expect(await h.page.locator('#clipPart').inputValue()).toBe(part);
     expect(await h.page.locator('.lrow .ctag').first().textContent()).toBe(`✂ ${part}`);
-    // a new rectangle goes into the group, and the next one too (the new shape is selected, inside it)
+    // a new rectangle goes into the group, and the next one too (the new shape is selected, inside it); the part's
+    // mask is made once, and each change only redraws the new shape's area (not the whole group)
+    const made0 = ((await h.state()) as unknown as { skin: { masksMade: number } }).skin.masksMade;
     await h.page.keyboard.press('r');
     for (const [a, b] of [[0.3, 0.32], [0.34, 0.36]] as const) {
       const [x0, y0] = await at(a, a);
@@ -3022,6 +3024,11 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(s.doc.layers).toHaveLength(1);
     expect(s.doc.layers[0]!.children).toHaveLength(2);
     expect(s.clip.focus).toBe(part);
+    const st2 = ((await h.state()) as unknown as { skin: { masksMade: number; upload: { kind: string; rect?: number[] }; live: { size: number[] } } }).skin;
+    expect(st2.masksMade - made0).toBeLessThanOrEqual(1);
+    expect(st2.upload.kind).toBe('partial');
+    const r = st2.upload.rect!;
+    expect((r[2]! - r[0]!) * (r[3]! - r[1]!)).toBeLessThan(st2.live.size[0]! * st2.live.size[1]! * 0.05);
     // nothing selected: back to the whole skin
     await h.page.keyboard.press('Escape');
     s = await skin();

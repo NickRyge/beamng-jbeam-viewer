@@ -19,7 +19,7 @@ import { TriangleLayer } from './triangles';
 import { blankSkin, isLiveQuality, SkinRaster, type SkinDoc } from './skinEdit';
 import { MirrorError, mirrorLayer, partnerNames, remirror, type MirrorPlace } from '../skin/mirror';
 import { ANY_PART, pairOf, pairPartners, setPair, type AllPartPairs, type PartPairs } from '../skin/partPairs';
-import { effectiveFlags, EXPORT_WIDTHS, findLayer, groupLayers, idMaker, imageFiles, insertLayers, mirrorOf, walkLayers, LAYER_CLIP_MARK, outermost, parseLayerClip, type LayerClip, type SkinLayer, type SkinPreset } from '../skin/project';
+import { clipGroupOf, effectiveFlags, EXPORT_WIDTHS, findLayer, groupLayers, idMaker, imageFiles, insertLayers, mirrorOf, walkLayers, LAYER_CLIP_MARK, outermost, parseLayerClip, type LayerClip, type SkinGroup, type SkinLayer, type SkinPreset } from '../skin/project';
 import { LocateMarkers } from './locate';
 import { SkinLayout } from './skinLayout';
 import { SkinPanel } from './skinPanel';
@@ -1609,9 +1609,10 @@ function mirrorSkinSelection(): void {
   const W = doc.width;
   const H = doc.height;
   let made: SkinLayer[];
+  const landed = ls.map(() => ({}) as { part?: string });
   try {
     const next = idMaker(doc);
-    made = ls.map((l) => mirrorLayer(l, place, W, H, next));
+    made = ls.map((l, i) => mirrorLayer(l, place, W, H, next, 'forwards', landed[i]));
   } catch (e) {
     if (e instanceof MirrorError) return skinHost.note(`Not mirrored: ${e.message}`);
     throw e;
@@ -1622,7 +1623,19 @@ function mirrorSkinSelection(): void {
       const f = findLayer(d, ls[i]!.id);
       if (!f) return;
       m.mirror = { of: f.layer.id, linked: true };
-      f.list.splice(f.index + 1, 0, m);
+      // drawn on one part (item 5): a layer inside a clipped group mirrors into a group clipped to the part it
+      // lands on (one there already, else a new one right above the original's group), not next to its original
+      const g = clipGroupOf(d, f.layer.id);
+      const part = landed[i]!.part;
+      if (g && g.id !== f.layer.id && part && part !== g.clip!.part) {
+        let into = [...walkLayers(d.layers)].find((w) => w.layer.type === 'group' && w.layer.clip?.part === part && !effectiveFlags(d, w.layer.id).locked)?.layer as SkinGroup | undefined;
+        if (!into) {
+          const gf = findLayer(d, g.id)!;
+          into = { id: idMaker(d)(), name: `On ${part}`, visible: true, locked: false, opacity: 1, type: 'group', children: [], open: true, clip: { part } };
+          gf.list.splice(gf.index + 1, 0, into);
+        }
+        into.children.push(m);
+      } else f.list.splice(f.index + 1, 0, m);
       ids.push(m.id);
       // just made from the original as it is: nothing to redo after this edit
       mirrorSeen.set(m.id, mirrorKey(f.layer, m));
@@ -3016,6 +3029,7 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
       tool: skinTools?.tool,
       perf: { ...perf },
       upload: skinRaster.lastUpload,
+      masksMade: skinRaster.masksMade,
       live: { quality: skinRaster.quality, size: [skinRaster.color.width, skinRaster.color.height] },
       uploads: { ...skinRaster.uploads },
       selection: skinTools?.selection ?? [],

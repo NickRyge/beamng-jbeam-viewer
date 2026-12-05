@@ -41,6 +41,23 @@ export function shapePath(s: SkinShape, w: number, h: number): Path2D {
 }
 
 /**
+ * What the canvases show, per layer, for finding what changed: inside a group each layer counts by itself
+ * (drawing into a clipped group only redraws the new shape's area); a group counts by its own settings (its
+ * fade, opacity, clip, ... changed: all of it). Under a repeat the whole repeated layer counts as one (a
+ * change inside shows in every copy).
+ */
+function collectShown(layers: SkinLayer[], w: number, h: number, out: Map<string, { json: string; index: string; bounds?: PixelRect }>, parent: string): void {
+  layers.forEach((l, i) => {
+    const index = `${parent}|${i}`;
+    if (l.type === 'group' && !(l.repeat && l.repeat.count > 1)) {
+      const { children, ...own } = l;
+      out.set(l.id, { json: JSON.stringify(own), index, bounds: layerBounds(l, w, h) });
+      collectShown(children, w, h, out, l.id);
+    } else out.set(l.id, { json: JSON.stringify(l), index, bounds: layerBounds(l, w, h) });
+  });
+}
+
+/**
  * A part's skin-UV triangles as one pixel path: each triangle moved into the 0..1 tile of its centre (the
  * image repeats) and wound the same way, so overlapping triangles never cancel out under the nonzero rule.
  */
@@ -162,7 +179,7 @@ export class SkinRaster {
   readonly textures: SkinTextures;
 
   /** What the canvases show: background + size, and per top-level layer its JSON, position and bounds. */
-  private shown: { key: string; layers: Map<string, { json: string; index: number; bounds?: PixelRect }> } | undefined;
+  private shown: { key: string; layers: Map<string, { json: string; index: string; bounds?: PixelRect }> } | undefined;
   /** The region changed by the last render (undefined: nothing; 'full': everything). Uploaded by upload(). */
   private dirty: PixelRect | 'full' | undefined;
   /** Source wrappers for partial uploads (never rendered, so three uploads them with texSubImage2D). */
@@ -238,8 +255,8 @@ export class SkinRaster {
       full = true;
     }
     const key = `${w}x${h}`;
-    const layers = new Map<string, { json: string; index: number; bounds?: PixelRect }>();
-    doc.layers.forEach((l, index) => layers.set(l.id, { json: JSON.stringify(l), index, bounds: layerBounds(l, w, h) }));
+    const layers = new Map<string, { json: string; index: string; bounds?: PixelRect }>();
+    collectShown(doc.layers, w, h, layers, '');
     let rect: PixelRect | undefined;
     if (full || !this.shown || this.shown.key !== key) full = true;
     else {
@@ -264,7 +281,7 @@ export class SkinRaster {
         ctx.rect(clip[0], clip[1], clip[2] - clip[0], clip[3] - clip[1]);
         ctx.clip();
       }
-      this.drawMap(doc, map, ctx, w, h, 'grey', false);
+      this.drawMap(doc, map, ctx, w, h, 'grey', false, full ? undefined : clip);
       ctx.restore();
     }
     this.dirty = full ? 'full' : unionRect(this.dirty === 'full' ? undefined : this.dirty, clip);
@@ -423,22 +440,26 @@ export class SkinRaster {
    * in red only, or in R, G and B (`grey`); the shaders read .r either way. Without `background` the layers
    * are drawn over transparency (the working canvases: the views blend the background in).
    */
-  drawMap(doc: SkinDoc, map: SkinMap, ctx: CanvasRenderingContext2D, w: number, h: number, data: DataMode, background = true): void {
+  drawMap(doc: SkinDoc, map: SkinMap, ctx: CanvasRenderingContext2D, w: number, h: number, data: DataMode, background = true, area?: PixelRect): void {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
     if (background) {
       ctx.fillStyle = styleFor(doc.background, map, data);
       ctx.fillRect(0, 0, w, h);
     } else ctx.clearRect(0, 0, w, h);
+    this.area = area;
     this.drawLayers(doc.layers, map, ctx, w, h, data, w / doc.width);
+    this.area = undefined;
   }
+  /** The area being redrawn (undefined: all): layers drawn apart only draw that much of themselves. */
+  private area: PixelRect | undefined;
 
   /** Layers in order (the last on top). A see-through group is drawn apart and blended once, like an image editor. */
   private drawLayers(layers: SkinLayer[], map: SkinMap, ctx: CanvasRenderingContext2D, w: number, h: number, data: DataMode, k: number): void {
     for (const l of layers) {
       if (!l.visible || l.opacity <= 0) continue;
       // a faded layer, or a see-through group, is drawn apart and blended once (like an image editor)
-      if (l.fade || (l.type === 'group' && (l.opacity < 1 || this.clipPath(l, w, h)))) this.drawIsolated(l, map, ctx, w, h, data, k);
+      if (l.fade || (l.type === 'group' && (l.opacity < 1 || this.clipMask(l, w, h)))) this.drawIsolated(l, map, ctx, w, h, data, k);
       else this.drawOne(l, map, ctx, w, h, data, k);
     }
   }
@@ -483,10 +504,11 @@ export class SkinRaster {
   private drawIsolated(l: SkinLayer, map: SkinMap, ctx: CanvasRenderingContext2D, w: number, h: number, data: DataMode, k: number): void {
     const b = layerBounds(l, w, h);
     if (!b) return;
-    const x0 = Math.max(0, Math.floor(b[0]));
-    const y0 = Math.max(0, Math.floor(b[1]));
-    const x1 = Math.min(w, Math.ceil(b[2]));
-    const y1 = Math.min(h, Math.ceil(b[3]));
+    const a = this.area;
+    const x0 = Math.max(0, Math.floor(b[0]), a ? a[0] : 0);
+    const y0 = Math.max(0, Math.floor(b[1]), a ? a[1] : 0);
+    const x1 = Math.min(w, Math.ceil(b[2]), a ? a[2] : w);
+    const y1 = Math.min(h, Math.ceil(b[3]), a ? a[3] : h);
     if (x1 <= x0 || y1 <= y0) return;
     const off = document.createElement('canvas');
     off.width = x1 - x0;
@@ -502,28 +524,12 @@ export class SkinRaster {
       octx.fillStyle = g;
       octx.fillRect(x0, y0, x1 - x0, y1 - y0);
     }
-    const clip = l.type === 'group' ? this.clipPath(l, w, h) : undefined;
-    if (clip) {
-      // keep only what lies on the part's pieces (filled, plus a thin edge so the seams don't show the background)
+    const mask = l.type === 'group' ? this.clipMask(l, w, h) : undefined;
+    if (mask) {
+      // keep only what lies on the part's pieces (the part's mask, made once per part and size)
       octx.globalCompositeOperation = 'destination-in';
-      octx.fillStyle = '#000';
-      octx.strokeStyle = '#000';
-      octx.lineWidth = 1.5;
-      octx.lineJoin = 'round';
-      const m = document.createElement('canvas');
-      m.width = off.width;
-      m.height = off.height;
-      const mctx = m.getContext('2d')!;
-      mctx.translate(-x0, -y0);
-      mctx.fillStyle = '#000';
-      mctx.strokeStyle = '#000';
-      mctx.lineWidth = 1.5;
-      mctx.lineJoin = 'round';
-      mctx.fill(clip);
-      mctx.stroke(clip);
       octx.setTransform(1, 0, 0, 1, 0, 0);
-      octx.drawImage(m, 0, 0);
-      m.width = m.height = 0;
+      octx.drawImage(mask, x0, y0, x1 - x0, y1 - y0, 0, 0, x1 - x0, y1 - y0);
     }
     ctx.save();
     ctx.globalAlpha = l.type === 'group' ? l.opacity : 1;
@@ -537,22 +543,46 @@ export class SkinRaster {
    * like the image); undefined: the car has no such part (the group is drawn unclipped).
    */
   private clipSource: (part: string) => Float32Array | undefined = () => undefined;
-  private readonly clipPaths = new Map<string, Path2D | null>();
+  /** Part masks (black where the part is) at one size; made once per part, dropped when the size changes. */
+  private readonly clipMasks = new Map<string, HTMLCanvasElement | null>();
+  private clipMaskSize = '';
   setClipSource(fn: (part: string) => Float32Array | undefined): void {
     this.clipSource = fn;
-    this.clipPaths.clear();
+    this.clipMasks.clear();
   }
-  /** A clipped group's part as a pixel path at w×h (cached), or undefined (no clip, or no such part). */
-  private clipPath(g: SkinLayer, w: number, h: number): Path2D | undefined {
+  /** How many part masks were made so far (tests: drawing into a clipped group must not make them again). */
+  masksMade = 0;
+  /** A clipped group's part as a w×h mask (cached), or undefined (no clip, or no such part). */
+  private clipMask(g: SkinLayer, w: number, h: number): HTMLCanvasElement | undefined {
     if (g.type !== 'group' || !g.clip) return undefined;
-    const key = `${g.clip.part}|${w}|${h}`;
-    let p = this.clipPaths.get(key);
-    if (p === undefined) {
-      const t = this.clipSource(g.clip.part);
-      p = t && t.length >= 6 ? partPath(t, w, h) : null;
-      this.clipPaths.set(key, p);
+    const size = `${w}x${h}`;
+    if (size !== this.clipMaskSize) {
+      for (const m of this.clipMasks.values()) if (m) m.width = m.height = 0;
+      this.clipMasks.clear();
+      this.clipMaskSize = size;
     }
-    return p ?? undefined;
+    let m = this.clipMasks.get(g.clip.part);
+    if (m === undefined) {
+      const t = this.clipSource(g.clip.part);
+      m = null;
+      if (t && t.length >= 6) {
+        m = document.createElement('canvas');
+        m.width = w;
+        m.height = h;
+        const c = m.getContext('2d')!;
+        const p = partPath(t, w, h);
+        // filled, plus a thin edge so the seams between triangles and pieces don't show the background
+        c.fillStyle = '#000';
+        c.strokeStyle = '#000';
+        c.lineWidth = 1.5;
+        c.lineJoin = 'round';
+        c.fill(p);
+        c.stroke(p);
+        this.masksMade++;
+      }
+      this.clipMasks.set(g.clip.part, m);
+    }
+    return m ?? undefined;
   }
 
   /** Rasterize the document at its export size and encode each map as PNG (one canvas at a time, to bound memory). */

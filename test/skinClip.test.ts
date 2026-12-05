@@ -35,6 +35,10 @@ describe('draw on one part (item 5)', () => {
     const m = mirrorLayer(group('g1', [rect('l1'), group('g2', [rect('l2')], 'door_FL')], 'door_FL'), place, W, H, () => `m${++n}`) as SkinGroup;
     expect(m.clip).toEqual({ part: 'door_FR' });
     expect((m.children[1] as SkinGroup).clip).toEqual({ part: 'door_FR' });
+    // where it landed is reported (main.ts puts a mirrored layer from a clipped group into a group for that part)
+    const landed: { part?: string } = {};
+    mirrorLayer(rect('l9'), place, W, H, () => `x${++n}`, 'forwards', landed);
+    expect(landed.part).toBe('door_FR');
     // an unclipped group stays unclipped
     const u = mirrorLayer(group('g1', [rect('l1')]), place, W, H, () => `u${++n}`) as SkinGroup;
     expect(u.clip).toBeUndefined();
