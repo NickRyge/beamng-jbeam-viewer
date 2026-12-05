@@ -894,9 +894,9 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.page.selectOption('#skinChannel', '1');
     await h.page.selectOption('#skinChannel', '0');
 
-    // mask colour + Contrast: the masked-out area takes the colour, the layout lines follow it or invert
+    // layout line colour + Contrast: only the lines change, the image under them (and the mask darkening) does not
     type P = { __beamngViewer: { skinFlatPixel(u: number, v: number): number[] } };
-    type LS = { color: string; opacity: number; inverted: boolean };
+    type LS = { color: string; opacity: number; contrast: boolean };
     const lines = async () => ((await h.state()) as unknown as { skin: { lines?: LS } }).skin.lines!;
     const grid = () =>
       h.page.evaluate(() => {
@@ -904,21 +904,17 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
         for (let i = 0; i < 6; i++) for (let j = 0; j < 6; j++) out.push((window as unknown as P).__beamngViewer.skinFlatPixel((i + 0.5) / 6, (j + 0.5) / 6));
         return out;
       });
-    expect(await lines()).toEqual({ color: '#ffffff', opacity: 0.28, inverted: false });
+    expect(await lines()).toEqual({ color: '#ffffff', opacity: 0.28, contrast: false });
+    await h.page.click('#gLayout'); // lines off: sample the image alone
     const before = await grid();
-    await h.page.locator('#gMaskColor').fill('#ff0000');
-    expect((await lines()).color).toBe('#ff0000');
-    const red = await grid();
-    // somewhere outside the mask turned redder than green; inside it nothing changed
-    expect(red.some((p, k) => p[0]! - p[1]! > before[k]![0]! - before[k]![1]! + 40)).toBe(true);
-    expect(red.some((p, k) => p.join() === before[k]!.join())).toBe(true);
+    await h.page.locator('#gLineColor').fill('#ff0000');
     await h.page.click('#gContrast');
-    expect(await lines()).toMatchObject({ color: '#ffffff', inverted: true });
-    const contrast = await grid();
-    expect(contrast.some((p, k) => p.join() !== red[k]!.join())).toBe(true);
+    expect(await grid()).toEqual(before);
+    await h.page.click('#gLayout');
+    expect(await lines()).toEqual({ color: '#ff0000', opacity: 0.75, contrast: true });
     await h.page.click('#gContrast');
-    await h.page.locator('#gMaskColor').fill('#000000');
-    expect(await lines()).toEqual({ color: '#ffffff', opacity: 0.28, inverted: false });
+    await h.page.locator('#gLineColor').fill('#ffffff');
+    expect(await lines()).toEqual({ color: '#ffffff', opacity: 0.28, contrast: false });
 
     for (const id of ['gLayout', 'gMask', 'gRef', 'gRef', 'skinLit']) await h.page.click(`#${id}`);
     expect(await layer()).toBe('full');

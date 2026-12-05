@@ -262,9 +262,9 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <label title="Live quality: the size of the skin the car and the flat view show while you edit. Higher is sharper but slower to redraw and uses more memory. Exports always use the export size.">Live <select id="skinQuality"><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="native">native</option></select></label>
   <label title="Which map the flat view shows">View <select id="skinChannel"><option value="0">colour</option><option value="1">metallic</option><option value="2">roughness</option></select></label>
   <label title="The skin UV layout of the meshes"><input type="checkbox" id="gLayout" checked> Layout</label>
+  <label title="Colour of the UV layout lines (white = the faint default)"><input type="color" id="gLineColor" value="#ffffff"></label>
+  <label title="Always contrasted layout lines: black over light skin, white over dark (white on white stays visible)"><input type="checkbox" id="gContrast"> Contrast</label>
   <label title="Darken where the game never shows a skin (the skin mask)"><input type="checkbox" id="gMask" checked> Mask</label>
-  <label title="Colour of the mask guide and the layout lines (black = the usual darkening)"><input type="color" id="gMaskColor" value="#000000"></label>
-  <label title="Always contrasted: the mask pulls light pixels to black and dark pixels to white, and the layout lines invert what is under them (white on white stays visible)"><input type="checkbox" id="gContrast"> Contrast</label>
   <label title="The vehicle's current skin, faded under the canvas, to rebuild it"><input type="checkbox" id="gRef"> Reference <input type="range" id="gRefOpacity" min="0" max="100" value="50"></label>
   <label title="Show the car with studio lighting (metallic, roughness, clear coat)"><input type="checkbox" id="skinLit" checked> Lit car</label>
   <label title="Show the selection's handles (points, corners, rotate, fade, repeat) on the car and drag them there"><input type="checkbox" id="skinOnCar"> Edit on car</label>

@@ -27,27 +27,40 @@ uniform float refOpacity;
 // the layers are premultiplied raw sRGB over transparency; the background is blended in here (like the 2D canvas)
 uniform vec3 skinBg;
 uniform vec2 skinBgMR;
-// the mask guide: where the game never shows a skin, pull 70 % toward maskColor (linear); with maskContrast
-// on, toward black on light pixels and white on dark ones, so the masked area always stands out
-uniform vec3 maskColor;
-uniform float maskContrast;
-vec3 maskTint(vec3 lin) {
-  if (maskContrast > 0.5) return dot(lin, vec3(0.2126, 0.7152, 0.0722)) > 0.2 ? vec3(0.0) : vec3(1.0);
-  return maskColor;
-}
 vec4 skinAt(vec2 t, float shade) {
-  float keep = mix(0.3, 1.0, shade);
   if (channel > 0.5) {
     // data maps: the raw value as grey (what the game reads from .r)
     vec4 d = channel < 1.5 ? texture2D(metallicTex, t) : texture2D(roughnessTex, t);
     float v = (channel < 1.5 ? skinBgMR.x : skinBgMR.y) * (1.0 - d.a) + d.r;
-    vec3 tint = linearToOutputTexel(vec4(maskTint(sRGBTransferEOTF(vec4(vec3(v), 1.0)).rgb), 1.0)).rgb;
-    return vec4(mix(tint, vec3(v), keep), 1.0);
+    return vec4(vec3(v) * mix(0.35, 1.0, shade), 1.0);
   }
   vec4 c = texture2D(colorTex, t);
   vec3 col = sRGBTransferEOTF(vec4(skinBg * (1.0 - c.a) + c.rgb, 1.0)).rgb;
   if (hasRef > 0.5) col = mix(col, texture2D(refTex, t).rgb, refOpacity);
-  return linearToOutputTexel(vec4(mix(maskTint(col), col, keep), 1.0));
+  return linearToOutputTexel(vec4(col * mix(0.3, 1.0, shade), 1.0));
+}`;
+
+// The UV layout lines (positions = skin UV with v negated). In a chosen colour, or with lineContrast on black
+// over light skin and white over dark skin: the line reads the skin under itself (no framebuffer tricks).
+const LINE_VERT = /* glsl */ `
+varying vec2 vSkin;
+void main() {
+  vSkin = vec2(position.x, -position.y);
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}`;
+const LINE_FRAG = /* glsl */ `
+${COMPOSITE}
+uniform vec3 lineColor;
+uniform float lineOpacity;
+uniform float lineContrast;
+varying vec2 vSkin;
+void main() {
+  if (lineContrast > 0.5) {
+    float l = dot(skinAt(vSkin, 1.0).rgb, vec3(0.2126, 0.7152, 0.0722)); // display value, 0..1
+    gl_FragColor = vec4(vec3(l > 0.45 ? 0.0 : 1.0), 0.85);
+  } else {
+    gl_FragColor = vec4(linearToOutputTexel(vec4(lineColor, 1.0)).rgb, lineOpacity);
+  }
 }`;
 
 // the whole image; with the mask guide on, dimmed: only the coverage meshes below light up what the game shows
@@ -87,9 +100,9 @@ export interface SkinGuides {
   mask: boolean;
   reference: boolean;
   refOpacity: number;
-  /** colour of the mask guide and the layout lines ('#rrggbb') */
-  maskColor: string;
-  /** always contrasted: the mask pulls each pixel toward black or white, whichever is further; layout lines invert what is under them */
+  /** colour of the UV layout lines ('#rrggbb'; white = the faint default) */
+  lineColor: string;
+  /** always contrasted layout lines: black over light skin, white over dark */
   contrast: boolean;
 }
 
@@ -140,8 +153,6 @@ export class SkinView {
       channel: { value: 0 },
       hasRef: { value: 0 },
       refOpacity: { value: 0.5 },
-      maskColor: { value: new THREE.Color(0, 0, 0) },
-      maskContrast: { value: 0 },
     };
     this.quad = new THREE.Mesh(
       new THREE.PlaneGeometry(1, 1),
@@ -202,7 +213,15 @@ export class SkinView {
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    this.lines = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.28 }));
+    this.lines = new THREE.LineSegments(
+      g,
+      new THREE.ShaderMaterial({
+        vertexShader: LINE_VERT,
+        fragmentShader: LINE_FRAG,
+        transparent: true,
+        uniforms: { ...this.shared, lineColor: { value: new THREE.Color(1, 1, 1) }, lineOpacity: { value: 0.28 }, lineContrast: { value: 0 } },
+      }),
+    );
     this.lines.scale.set(this.aspect, 1, 1);
     this.scene.add(this.lines);
     this.layoutCount = uv.length / 4;
@@ -266,7 +285,7 @@ export class SkinView {
     return m;
   }
 
-  private guides: SkinGuides = { layout: true, mask: true, reference: false, refOpacity: 0.5, maskColor: '#000000', contrast: false };
+  private guides: SkinGuides = { layout: true, mask: true, reference: false, refOpacity: 0.5, lineColor: '#ffffff', contrast: false };
   setGuides(g: SkinGuides): void {
     this.guides = g;
     this.applyGuides();
@@ -279,31 +298,20 @@ export class SkinView {
     const masking = this.guides.mask && this.cover.children.length > 0;
     this.quad.material.uniforms.dim!.value = masking ? 1 : 0;
     this.cover.visible = masking;
-    (this.shared.maskColor!.value as THREE.Color).set(this.guides.maskColor); // sRGB hex → linear
-    this.shared.maskContrast!.value = this.guides.contrast ? 1 : 0;
     if (this.lines) {
       this.lines.visible = this.guides.layout;
-      const m = this.lines.material as THREE.LineBasicMaterial;
-      if (this.guides.contrast) {
-        // white lines that invert what is under them (out = 1 − dst)
-        m.color.set(0xffffff);
-        m.opacity = 1;
-        m.blending = THREE.CustomBlending;
-        m.blendSrc = THREE.OneMinusDstColorFactor;
-        m.blendDst = THREE.ZeroFactor;
-      } else {
-        m.color.set(this.guides.maskColor === '#000000' ? '#ffffff' : this.guides.maskColor);
-        m.opacity = this.guides.maskColor === '#000000' ? 0.28 : 0.6;
-        m.blending = THREE.NormalBlending;
-      }
-      m.needsUpdate = true;
+      const u = (this.lines.material as THREE.ShaderMaterial).uniforms;
+      (u.lineColor!.value as THREE.Color).set(this.guides.lineColor); // sRGB hex → linear
+      // the default white stays faint like before; a picked colour is meant to be seen
+      u.lineOpacity!.value = this.guides.lineColor.toLowerCase() === '#ffffff' ? 0.28 : 0.75;
+      u.lineContrast!.value = this.guides.contrast ? 1 : 0;
     }
   }
 
   /** The layout lines' look (tests). */
-  linesStyle(): { color: string; opacity: number; inverted: boolean } | undefined {
-    const m = this.lines?.material as THREE.LineBasicMaterial | undefined;
-    return m && { color: `#${m.color.getHexString()}`, opacity: m.opacity, inverted: m.blending === THREE.CustomBlending };
+  linesStyle(): { color: string; opacity: number; contrast: boolean } | undefined {
+    const u = (this.lines?.material as THREE.ShaderMaterial | undefined)?.uniforms;
+    return u && { color: `#${(u.lineColor!.value as THREE.Color).getHexString()}`, opacity: u.lineOpacity!.value as number, contrast: u.lineContrast!.value === 1 };
   }
 
   /** 0 colour, 1 metallic, 2 roughness */
