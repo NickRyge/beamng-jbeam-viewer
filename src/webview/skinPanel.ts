@@ -4,7 +4,7 @@
 // the list; the pane folds from its header and stays as it was left. Effects show as lines under each layer
 // (like Photoshop's fx lines); right-click a row for its menu (it does not select the layer).
 // Edits go through the tool host (undo). New shapes take the last fill used.
-import { BUILTIN_PRESETS, effectiveFlags, findLayer, formatStops, linkedMirror, mirrorOf, moveLayers, outermost, walkLayers, parseStops, type DropPlace, type SkinDoc, type SkinImage, type SkinLayer, type SkinLeaf, type SkinMaterial, type SkinPattern, type SkinPreset } from '../skin/project';
+import { BUILTIN_PRESETS, clipGroupOf, effectiveFlags, findLayer, formatStops, linkedMirror, mirrorOf, moveLayers, outermost, walkLayers, parseStops, type DropPlace, type SkinDoc, type SkinImage, type SkinLayer, type SkinLeaf, type SkinMaterial, type SkinPattern, type SkinPreset } from '../skin/project';
 import { boxCentre, extentBox, layerBox, layersBox, placement, setPlacement, translateLayer } from '../skin/transform';
 import type { SkinTools, ToolHost } from './skinTools';
 
@@ -50,6 +50,10 @@ export class SkinPanel {
   mirrorTrouble: (id: string) => string | undefined = () => undefined;
   /** A linked mirror hanging over the edge of its part (M3): the warning, else undefined. */
   mirrorOverhang: (id: string) => string | undefined = () => undefined;
+  /** The car's skin parts (draw on one part, item 5); hidden meshes left out. */
+  skinParts: () => string[] = () => [];
+  /** Hovering a part in the clip list outlines it on the flat skin (undefined: off). */
+  onShowPart: (part: string | undefined) => void = () => undefined;
   /** While the panel draws itself: the selection includes linked mirrors (shown, but their style can't be changed). */
   private viewing = false;
   private readonly mir: { box: HTMLElement; linked: HTMLInputElement; linkRow: HTMLElement; of: HTMLElement; note: HTMLElement; reads: HTMLSelectElement; readsRow: HTMLElement; go: HTMLButtonElement };
@@ -136,6 +140,23 @@ export class SkinPanel {
       }),
     );
     this.mir.go.addEventListener('click', () => this.mirGoTo && this.tools.select([this.mirGoTo]));
+    // draw on one part: the selected group's clip
+    const clipSel = $<HTMLSelectElement>(root, '#clipPart');
+    clipSel.addEventListener('change', () => {
+      const doc = this.host.doc();
+      const g = doc && this.clipShown(doc);
+      if (!g) return;
+      const part = clipSel.value;
+      this.host.edit((d) => {
+        const l = findLayer(d, g.id)?.layer;
+        if (l?.type !== 'group') return;
+        if (part) l.clip = { part };
+        else delete l.clip;
+      });
+      this.host.note(part ? `${g.name} now shows only on ${part}` : `${g.name} is no longer clipped`);
+    });
+    clipSel.addEventListener('focus', () => this.onShowPart(clipSel.value || undefined));
+    clipSel.addEventListener('blur', () => this.onShowPart(undefined));
     // the whole pane header folds / opens the pane (the button in it is only the visible arrow)
     $(root, '#styleCard .ch').addEventListener('click', () => this.setCardClosed(!this.cardClosed));
     this.loadPane();
@@ -648,6 +669,50 @@ export class SkinPanel {
     return l.mirror ? l : linkedMirror(doc, l.id);
   }
 
+  /** The group the Draw on part section is about: the one selected group, or the clipped group a selected layer is in. */
+  private clipShown(doc: SkinDoc): (SkinLayer & { type: 'group' }) | undefined {
+    if (this.tools.selection.length !== 1) return undefined;
+    const l = findLayer(doc, this.tools.selection[0]!)?.layer;
+    if (!l) return undefined;
+    if (l.type === 'group') return l;
+    return clipGroupOf(doc, l.id);
+  }
+
+  /** The Draw on part section: the group's clip (a list of the car's parts), or where a layer inside one shows. */
+  private renderClip(doc: SkinDoc): void {
+    const box = $(this.root, '#secClip');
+    const sel = $<HTMLSelectElement>(this.root, '#clipPart');
+    const note = $(this.root, '#clipNote');
+    const g = this.bgSelected ? undefined : this.clipShown(doc);
+    box.classList.toggle('on', !!g);
+    if (!g) return;
+    const parts = this.skinParts();
+    const cur = g.clip?.part ?? '';
+    const missing = !!cur && !parts.includes(cur);
+    const opts: Array<[string, string]> = [['', 'whole skin (not clipped)'], ...(missing ? [[cur, `${cur} (not on this car)`] as [string, string]] : []), ...parts.map((p) => [p, p] as [string, string])];
+    if (sel.options.length !== opts.length || opts.some(([v], i) => sel.options[i]!.value !== v)) {
+      sel.replaceChildren(
+        ...opts.map(([v, t]) => {
+          const o = document.createElement('option');
+          o.value = v;
+          o.textContent = t;
+          return o;
+        }),
+      );
+    }
+    sel.value = cur;
+    const inside = this.tools.selection[0] !== g.id;
+    sel.disabled = inside || !!effectiveFlags(doc, g.id).locked;
+    note.classList.toggle('bad', missing);
+    note.textContent = missing
+      ? `This car has no part ${cur} (or it is hidden): the group is drawn on the whole skin.`
+      : !cur
+        ? 'Pick a part: everything in this group then shows only on it.'
+        : inside
+          ? `In ${g.name}: shows only on ${cur}. New shapes go into ${g.name} while a layer in it is selected.`
+          : `Everything in ${g.name} shows only on ${cur}. New shapes go into it while it (or a layer in it) is selected; the rest of the skin is dimmed.`;
+  }
+
   /** The Mirror section: a mirror's link, picture switch and original; an original's mirror. */
   private renderMirror(doc: SkinDoc): void {
     const x = this.mir;
@@ -836,6 +901,7 @@ export class SkinPanel {
     // only linked mirrors selected: their style is shown, but follows the original
     c.box.classList.toggle('follows', !this.bgSelected && this.tools.selection.length > 0 && !this.tools.editable(doc).length && this.tools.selection.some((id) => !!linkedMirror(doc, id)));
     this.renderMirror(doc);
+    this.renderClip(doc);
     const b = (t: string) => Object.assign(document.createElement('b'), { textContent: t });
     if (this.bgSelected) {
       c.title.replaceChildren(b('Background'));
@@ -1128,6 +1194,13 @@ export class SkinPanel {
       tag.title = 'This layer has a mirror on the other side of the car';
     }
     if (tag.textContent) r.append(tag);
+    if (l.type === 'group' && l.clip) {
+      const c = document.createElement('span');
+      c.className = 'ctag';
+      c.textContent = `✂ ${l.clip.part}`;
+      c.title = `Shows only on ${l.clip.part} (draw on one part)`;
+      r.append(c);
+    }
     if (l.fade || l.repeat || (l.type !== 'group' && l.material.pattern)) {
       const fx = document.createElement('span');
       fx.className = 'lfx';

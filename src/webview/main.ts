@@ -20,7 +20,7 @@ import { blankSkin, isLiveQuality, SkinRaster, type SkinDoc } from './skinEdit';
 import { MirrorError, mirrorLayer, partnerNames, remirror, type MirrorPlace } from '../skin/mirror';
 import { mirrorOverhang, overhangText } from '../skin/mirrorSeam';
 import { ANY_PART, pairOf, pairPartners, setPair, type AllPartPairs, type PartPairs } from '../skin/partPairs';
-import { effectiveFlags, EXPORT_WIDTHS, findLayer, idMaker, imageFiles, insertLayers, mirrorOf, walkLayers, LAYER_CLIP_MARK, outermost, parseLayerClip, type LayerClip, type SkinLayer, type SkinPreset } from '../skin/project';
+import { effectiveFlags, EXPORT_WIDTHS, findLayer, groupLayers, idMaker, imageFiles, insertLayers, mirrorOf, walkLayers, LAYER_CLIP_MARK, outermost, parseLayerClip, type LayerClip, type SkinLayer, type SkinPreset } from '../skin/project';
 import { LocateMarkers } from './locate';
 import { SkinLayout } from './skinLayout';
 import { SkinPanel } from './skinPanel';
@@ -947,9 +947,10 @@ function enterSkin(): void {
     skinView = new SkinView(flatCanvas, send, skinRaster.textures);
     skinView.onChange = renderHud;
     skinView.onLocate = locateFromFlat;
-    skinView.onPickMesh = hideUvMesh;
+    skinView.onPickMesh = pickedMesh;
     skinView.onHoverMesh = (mesh) => {
-      skinNote = mesh ? `Hide mesh: ${mesh} (click hides it; Esc ends)` : HIDE_HELP;
+      if (pickMode === 'draw') skinNote = mesh ? `Draw on part: ${mesh} (click to draw on it; Esc ends)` : DRAW_HELP;
+      else skinNote = mesh ? `Hide mesh: ${mesh} (click hides it; Esc ends)` : HIDE_HELP;
       renderHud();
     };
     skinTools = new SkinTools(skinView, flatCanvas, flatOverlay, skinHost);
@@ -958,6 +959,8 @@ function enterSkin(): void {
     skinPanel.onMirror = () => mirrorSkinSelection();
     skinPanel.mirrorTrouble = (id) => mirrorTrouble.get(id);
     skinPanel.mirrorOverhang = (id) => mirrorOverhangs.get(id);
+    skinPanel.skinParts = () => [...skinParts()].sort();
+    skinPanel.onShowPart = (part) => skinView?.highlightMesh(part);
     skinPanel.setPresets(savedPresets);
     skinPanel.onSavePreset = (name, material) => {
       const tileFile = material.pattern && !material.pattern.tile.startsWith('builtin:') ? material.pattern.tile : undefined;
@@ -1033,6 +1036,10 @@ function refreshSkin(): void {
   skinView.setReference(skinInfo.colorMap);
   skinView.setCoverage(skinInfo.parts);
   skinView.setMeshTris(skinInfo.tris);
+  // draw on one part: clipped groups take the parts' triangles (hidden meshes have none: drawn unclipped)
+  const tris = skinInfo.tris;
+  skinRaster.setClipSource((part) => tris.get(part));
+  skinRenderPending = true;
   // the car's pieces may have changed: mirrors are checked against them again (M3)
   mirrorLook = undefined;
   if (skinDoc) recheckOverhangs(skinDoc);
@@ -1097,22 +1104,81 @@ function saveHiddenUvMeshes(): void {
 const hideMeshBtn = $<HTMLButtonElement>('skinHideMesh');
 const showMeshesBtn = $<HTMLButtonElement>('skinShowMeshes');
 const HIDE_HELP = 'Hide mesh: click a mesh on the flat skin (yellow under the pointer) or on the car to hide its layout lines and mask. Esc or the button ends.';
-function setHideMeshMode(on: boolean): void {
+/** What a click on a mesh does while picking: hide it, or draw on it (item 5). */
+let pickMode: 'hide' | 'draw' | undefined;
+const drawOnPartBtn = $<HTMLButtonElement>('skinDrawOnPart');
+const DRAW_HELP = 'Draw on part: click a part on the flat skin (yellow under the pointer) or on the car. Selected layers go into a group clipped to it (else a new empty one). Esc ends.';
+function setPickMode(mode: 'hide' | 'draw' | undefined): void {
   if (!skinView) return;
-  skinView.pickMesh = on;
-  hideMeshBtn.classList.toggle('on', on);
-  document.body.classList.toggle('pickmesh', on);
-  if (!on) skinView.clearHover();
-  skinNote = on ? HIDE_HELP : '';
+  pickMode = mode;
+  skinView.pickMesh = !!mode;
+  hideMeshBtn.classList.toggle('on', mode === 'hide');
+  drawOnPartBtn.classList.toggle('on', mode === 'draw');
+  document.body.classList.toggle('pickmesh', !!mode);
+  if (!mode) skinView.clearHover();
+  skinNote = mode === 'hide' ? HIDE_HELP : mode === 'draw' ? DRAW_HELP : '';
   renderHud();
 }
+function setHideMeshMode(on: boolean): void {
+  setPickMode(on ? 'hide' : undefined);
+}
+function pickedMesh(mesh: string): void {
+  if (pickMode === 'draw') drawOnPart(mesh);
+  else hideUvMesh(mesh);
+}
+/**
+ * Draw on one part (item 5): one selected unclipped group gets the clip; other selected layers are grouped
+ * into a new group clipped to the part; with nothing selected a new empty one goes on top. It becomes the
+ * selection, so new shapes go into it. One undo step.
+ */
+function drawOnPart(part: string): void {
+  const doc = skinDoc;
+  const t = skinTools;
+  setPickMode(undefined);
+  if (!doc || !t) return;
+  const ids = outermost(doc, t.selection).filter((id) => !effectiveFlags(doc, id).locked);
+  const only = ids.length === 1 ? findLayer(doc, ids[0]!)?.layer : undefined;
+  let id: string | undefined;
+  let name = `On ${part}`;
+  skinHost.edit((d) => {
+    if (only?.type === 'group' && !only.clip) {
+      const g = findLayer(d, only.id)?.layer;
+      if (g?.type === 'group') {
+        g.clip = { part };
+        id = g.id;
+        name = g.name;
+      }
+      return;
+    }
+    const gid = idMaker(d)();
+    if (ids.length) id = groupLayers(d, ids, gid);
+    else {
+      d.layers.push({ id: gid, name, visible: true, locked: false, opacity: 1, type: 'group', children: [], open: true });
+      id = gid;
+    }
+    const g = id ? findLayer(d, id)?.layer : undefined;
+    if (g?.type === 'group') {
+      g.clip = { part };
+      g.name = name;
+    }
+  });
+  if (!id) return;
+  t.select([id]);
+  skinHost.note(`Drawing on ${part}: "${name}" shows only on that part, and new shapes go into it while it (or a layer in it) is selected. Select something outside it, or Esc, to draw on the whole skin.`);
+}
+/** The flat view dims all but the part of the clipped group being drawn into (item 5). */
+function updatePartFocus(): void {
+  if (!skinView || !skinDoc || !skinTools || !skinInfo) return;
+  skinView.setFocusPart(skinTools.drawGroup(skinDoc)?.clip?.part, skinInfo.parts);
+}
+drawOnPartBtn.addEventListener('click', () => setPickMode(pickMode === 'draw' ? undefined : 'draw'));
 function hideUvMesh(mesh: string): void {
   hiddenUvMeshes.add(mesh);
   hiddenUvChanged();
   skinNote = `Hidden from the layout and mask: ${mesh} (${hiddenUvMeshes.size} hidden; Show hidden brings them back). Click another, or Esc to end.`;
   renderHud();
 }
-hideMeshBtn.addEventListener('click', () => setHideMeshMode(!skinView?.pickMesh));
+hideMeshBtn.addEventListener('click', () => setPickMode(pickMode === 'hide' ? undefined : 'hide'));
 
 // ---- M4: the part pairs table (which part each part mirrors onto; the user's fixes kept per vehicle by the host)
 let allPairs: AllPartPairs = {};
@@ -1234,7 +1300,7 @@ canvas.addEventListener(
     ev.stopImmediatePropagation();
     ev.preventDefault();
     swallowCarClick = true;
-    hideUvMesh(at.mesh);
+    pickedMesh(at.mesh);
   },
   { capture: true },
 );
@@ -1612,6 +1678,11 @@ const mirrorTrouble = new Map<string, string>();
 const mirrorOverhangs = new Map<string, string>();
 /** Check one mirror against its original; remembers and returns the warning (undefined: fits). */
 function checkOverhang(doc: SkinDoc, original: SkinLayer, mirror: SkinLayer): string | undefined {
+  // a mirror clipped to its part (draw on one part) can't show past its edge
+  if (mirror.type === 'group' && mirror.clip) {
+    mirrorOverhangs.delete(mirror.id);
+    return undefined;
+  }
   const look = (mirrorLook ??= meshes.skinMirrorPieces(mirrorPartners()));
   const W = doc.width;
   const H = doc.height;
@@ -2901,6 +2972,7 @@ function renderSide(): void {
 
 function renderHud(): void {
   if (skinMode) {
+    updatePartFocus();
     hud.textContent = skinHud().join('\n');
     return;
   }
@@ -2972,6 +3044,7 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
       layout: skinLayout.get(),
       materials: skinInfo?.materials ?? [],
       view: skinView?.state(),
+      clip: { focus: skinView?.focusPart(), drawGroup: skinDoc && skinTools?.drawGroup(skinDoc)?.id, picking: pickMode },
       pairs: { open: pairsBox.classList.contains('on'), vehicle: vehiclePairs(), ms: pairsMs },
       hiddenUv: { hidden: [...hiddenUvMeshes].sort(), found: skinInfo?.hiddenFound ?? [], picking: skinView?.pickMesh ?? false, hovered: skinView?.hovered(), meshes: skinInfo ? [...skinInfo.tris.keys()].sort() : [] },
       lines: skinView?.linesStyle(),

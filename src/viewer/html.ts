@@ -111,7 +111,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   #skinTools { left: var(--skin-car); top: var(--skin-top); bottom: 0; width: var(--skin-rail); align-items: center; border-left: 1px solid var(--vscode-panel-border, #444); border-right: 1px solid var(--vscode-panel-border, #444); }
   #skinTools button { width: 30px; padding: 4px 0; text-align: center; }
   #skinTools hr { width: 22px; border: 0; border-top: 1px solid var(--vscode-panel-border, #555); margin: 2px 0; }
-  #skinHideMesh.on, #skinTools button.on { background: var(--vscode-button-background, #0e639c); color: var(--vscode-button-foreground, #fff); }
+  #skinDrawOnPart.on, #skinHideMesh.on, #skinTools button.on { background: var(--vscode-button-background, #0e639c); color: var(--vscode-button-foreground, #fff); }
   #skinPanel { right: 0; top: var(--skin-top); bottom: 0; width: var(--skin-dock); overflow-y: auto; border-left: 1px solid var(--vscode-panel-border, #444); }
   /* dividers: drag to resize, double-click for the default sizes */
   .skinSplit { position: absolute; top: var(--skin-top); bottom: 0; width: 7px; margin-left: -3px; cursor: col-resize; display: none; z-index: 3; }
@@ -185,6 +185,10 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   #skinImage { display: none; }
   #secMirror { display: none; }
   #secMirror.on { display: block; }
+  #secClip { display: none; }
+  #secClip.on { display: block; }
+  #clipNote.bad { color: var(--vscode-editorWarning-foreground, #cca700); }
+  .lrow .ctag { font-size: 10px; opacity: .85; white-space: nowrap; color: var(--vscode-charts-blue, #75beff); }
   #secMirror b { font-weight: 600; }
   #mirNote { opacity: .75; font-size: 11px; white-space: normal; }
   #mirNote.bad { color: var(--vscode-errorForeground, #f48771); opacity: 1; }
@@ -277,6 +281,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <label title="Colour and opacity of the UV layout lines"><input type="color" id="gLineColor" value="#ffffff"> <input type="range" id="gLineOpacity" min="0" max="100" value="15"></label>
   <label title="Always contrasted layout lines: black over light skin, white over dark (white on white stays visible)"><input type="checkbox" id="gContrast"> Contrast</label>
   <label title="Darken where the game never shows a skin (the skin mask)"><input type="checkbox" id="gMask" checked> Mask</label>
+  <button id="skinDrawOnPart" type="button" title="Draw on one part: click a part on the flat skin (hover shows it in yellow) or on the car. Selected layers go into a group clipped to that part (or a new empty one); new shapes go into it and show only on that part. Esc ends.">Draw on part</button>
   <button id="skinHideMesh" type="button" title="Hide a mesh from the skin editor (layout lines, mask, mirror, on-car picks): click it on the flat skin (hover shows it in yellow) or on the car. Only this view; the skin and the game are untouched. Esc ends.">Hide mesh</button>
   <button id="skinShowMeshes" type="button" title="Show the meshes hidden from the layout and mask again (remembered per vehicle)">Show hidden (0)</button>
   <button id="skinPairs" type="button" title="Which part each part mirrors onto (by name, by shape, or your fix; kept per vehicle)">Part pairs</button>
@@ -326,6 +331,13 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
         <div id="mirNote"></div>
         <label id="mirReadsRow" title="Pictures read forwards on the other side of the car; or keep them truly mirrored">Picture <select id="mirReads"><option value="forwards">reads forwards</option><option value="mirrored">mirrored</option></select></label>
         <button id="mirGo" type="button"></button>
+      </div>
+    </div>
+    <div class="ssec" id="secClip" data-sec="clip" title="Draw on one part: everything in a group shows only on the part it is clipped to (Draw on part in the skin bar makes such a group)">
+      <div class="sh"><span class="tw">▾</span><span class="st">Draw on part</span></div>
+      <div class="sb">
+        <label title="The part this group is clipped to; whole skin = not clipped">Clip to <select id="clipPart"></select></label>
+        <div id="clipNote"></div>
       </div>
     </div>
     <div class="ssec" id="skinBgProps"><div class="sb" style="padding-top:6px">

@@ -40,6 +40,25 @@ export function shapePath(s: SkinShape, w: number, h: number): Path2D {
   return p;
 }
 
+/**
+ * A part's skin-UV triangles as one pixel path: each triangle moved into the 0..1 tile of its centre (the
+ * image repeats) and wound the same way, so overlapping triangles never cancel out under the nonzero rule.
+ */
+export function partPath(t: Float32Array, w: number, h: number): Path2D {
+  const p = new Path2D();
+  for (let i = 0; i + 5 < t.length; i += 6) {
+    let ax = t[i]!, ay = t[i + 1]!, bx = t[i + 2]!, by = t[i + 3]!, cx = t[i + 4]!, cy = t[i + 5]!;
+    const ox = Math.floor((ax + bx + cx) / 3);
+    const oy = Math.floor((ay + by + cy) / 3);
+    if ((bx - ax) * (cy - ay) - (cx - ax) * (by - ay) < 0) [bx, by, cx, cy] = [cx, cy, bx, by];
+    p.moveTo((ax - ox) * w, (ay - oy) * h);
+    p.lineTo((bx - ox) * w, (by - oy) * h);
+    p.lineTo((cx - ox) * w, (cy - oy) * h);
+    p.closePath();
+  }
+  return p;
+}
+
 /** Pixel rectangle [x0, y0, x1, y1). */
 export type PixelRect = [number, number, number, number];
 
@@ -419,7 +438,7 @@ export class SkinRaster {
     for (const l of layers) {
       if (!l.visible || l.opacity <= 0) continue;
       // a faded layer, or a see-through group, is drawn apart and blended once (like an image editor)
-      if (l.fade || (l.type === 'group' && l.opacity < 1)) this.drawIsolated(l, map, ctx, w, h, data, k);
+      if (l.fade || (l.type === 'group' && (l.opacity < 1 || this.clipPath(l, w, h)))) this.drawIsolated(l, map, ctx, w, h, data, k);
       else this.drawOne(l, map, ctx, w, h, data, k);
     }
   }
@@ -483,11 +502,57 @@ export class SkinRaster {
       octx.fillStyle = g;
       octx.fillRect(x0, y0, x1 - x0, y1 - y0);
     }
+    const clip = l.type === 'group' ? this.clipPath(l, w, h) : undefined;
+    if (clip) {
+      // keep only what lies on the part's pieces (filled, plus a thin edge so the seams don't show the background)
+      octx.globalCompositeOperation = 'destination-in';
+      octx.fillStyle = '#000';
+      octx.strokeStyle = '#000';
+      octx.lineWidth = 1.5;
+      octx.lineJoin = 'round';
+      const m = document.createElement('canvas');
+      m.width = off.width;
+      m.height = off.height;
+      const mctx = m.getContext('2d')!;
+      mctx.translate(-x0, -y0);
+      mctx.fillStyle = '#000';
+      mctx.strokeStyle = '#000';
+      mctx.lineWidth = 1.5;
+      mctx.lineJoin = 'round';
+      mctx.fill(clip);
+      mctx.stroke(clip);
+      octx.setTransform(1, 0, 0, 1, 0, 0);
+      octx.drawImage(m, 0, 0);
+      m.width = m.height = 0;
+    }
     ctx.save();
     ctx.globalAlpha = l.type === 'group' ? l.opacity : 1;
     ctx.drawImage(off, x0, y0);
     ctx.restore();
     off.width = off.height = 0;
+  }
+
+  /**
+   * Where "draw on one part" (a group's clip) gets a part's skin-UV triangles (u, v × 3 per triangle, v down
+   * like the image); undefined: the car has no such part (the group is drawn unclipped).
+   */
+  private clipSource: (part: string) => Float32Array | undefined = () => undefined;
+  private readonly clipPaths = new Map<string, Path2D | null>();
+  setClipSource(fn: (part: string) => Float32Array | undefined): void {
+    this.clipSource = fn;
+    this.clipPaths.clear();
+  }
+  /** A clipped group's part as a pixel path at w×h (cached), or undefined (no clip, or no such part). */
+  private clipPath(g: SkinLayer, w: number, h: number): Path2D | undefined {
+    if (g.type !== 'group' || !g.clip) return undefined;
+    const key = `${g.clip.part}|${w}|${h}`;
+    let p = this.clipPaths.get(key);
+    if (p === undefined) {
+      const t = this.clipSource(g.clip.part);
+      p = t && t.length >= 6 ? partPath(t, w, h) : null;
+      this.clipPaths.set(key, p);
+    }
+    return p ?? undefined;
   }
 
   /** Rasterize the document at its export size and encode each map as PNG (one canvas at a time, to bound memory). */

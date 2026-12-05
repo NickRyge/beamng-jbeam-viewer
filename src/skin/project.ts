@@ -163,6 +163,12 @@ export interface SkinGroup extends LayerBase {
   children: SkinLayer[];
   /** layers panel: children shown */
   open: boolean;
+  /**
+   * Draw on one part (usability item 5): everything in the group shows only on this part's pieces of the skin
+   * sheet (the part's skin-UV triangles; the mesh name, as the car view names it). Where the car has no such
+   * part the group is drawn unclipped (the editor says so).
+   */
+  clip?: { part: string };
 }
 
 export type SkinLayer = SkinShape | SkinImage | SkinGroup;
@@ -266,6 +272,25 @@ export function* walkLayers(layers: SkinLayer[], parent?: SkinGroup): Generator<
 
 export function findLayer(doc: SkinDoc, id: string): { layer: SkinLayer; list: SkinLayer[]; index: number; parent?: SkinGroup } | undefined {
   for (const w of walkLayers(doc.layers)) if (w.layer.id === id) return w;
+  return undefined;
+}
+
+/** The clipped group a layer is in, or is (the nearest one going up), if any (usability item 5). */
+export function clipGroupOf(doc: SkinDoc, id: string): SkinGroup | undefined {
+  const path: SkinLayer[] = [];
+  const find = (list: SkinLayer[]): boolean => {
+    for (const l of list) {
+      path.push(l);
+      if (l.id === id || (l.type === 'group' && find(l.children))) return true;
+      path.pop();
+    }
+    return false;
+  };
+  if (!find(doc.layers)) return undefined;
+  for (let i = path.length - 1; i >= 0; i--) {
+    const l = path[i]!;
+    if (l.type === 'group' && l.clip) return l;
+  }
   return undefined;
 }
 
@@ -614,7 +639,13 @@ function layer(v: unknown, where: string, ids: Set<string>): SkinLayer | string 
       if (typeof c === 'string') return c;
       children.push(c);
     }
-    return { ...base, type: 'group', children, open: o.open !== false };
+    const g: SkinGroup = { ...base, type: 'group', children, open: o.open !== false };
+    if (o.clip !== undefined) {
+      const c = o.clip as Record<string, unknown> | null;
+      if (!c || typeof c !== 'object' || typeof c.part !== 'string' || !c.part) return `${where}.clip: expected {part: "<mesh name>"}`;
+      g.clip = { part: c.part };
+    }
+    return g;
   }
   if (o.type === 'image') {
     if (typeof o.file !== 'string' || safeImageName(o.file) !== o.file) return `${where}.file: expected a file name like logo.png`;

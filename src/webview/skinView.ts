@@ -332,8 +332,32 @@ export class SkinView {
   }
 
   setCoverage(parts: SkinPart[]): void {
-    for (const c of [...this.cover.children]) {
-      this.cover.remove(c);
+    this.fillCover(this.cover, parts, true);
+    this.applyGuides();
+  }
+
+  /** Draw on one part (item 5): the part shown at full brightness, the rest of the sheet dimmed; undefined: off. */
+  private readonly focus = new THREE.Group();
+  private focusName: string | undefined;
+  setFocusPart(name: string | undefined, parts: SkinPart[]): void {
+    if (name === this.focusName && (!name || this.focus.children.length)) return;
+    this.focusName = name;
+    this.fillCover(this.focus, name ? parts.filter((p) => p.mesh === name) : [], false);
+    if (!this.focus.parent) {
+      this.focus.renderOrder = 2;
+      this.scene.add(this.focus);
+    }
+    this.applyGuides();
+  }
+  /** The part the flat view focuses on (tests). */
+  focusPart(): string | undefined {
+    return this.focus.children.length ? this.focusName : undefined;
+  }
+
+  /** Skin-material triangles at their skin-UV position (the mask read with the mesh's own UV, or no mask). */
+  private fillCover(into: THREE.Group, parts: SkinPart[], masked: boolean): void {
+    for (const c of [...into.children]) {
+      into.remove(c);
       ((c as THREE.Mesh).geometry as THREE.BufferGeometry).dispose();
     }
     for (const p of parts) {
@@ -349,12 +373,11 @@ export class SkinView {
       // 2-component positions (skin UV): three can't compute bounds (z reads NaN), so give the UV square's
       g.boundingBox = new THREE.Box3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(1, 1, 0));
       g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0.5, 0.5, 0), Math.SQRT1_2);
-      const mesh = new THREE.Mesh(g, this.maskMaterial(p.mask, p.maskUV));
+      const mesh = new THREE.Mesh(g, this.maskMaterial(masked ? p.mask : undefined, masked ? p.maskUV : 0));
       mesh.frustumCulled = false;
-      mesh.renderOrder = 1;
-      this.cover.add(mesh);
+      mesh.renderOrder = masked ? 1 : 2;
+      into.add(mesh);
     }
-    this.applyGuides();
   }
 
   private maskMaterial(path: string | undefined, maskUV: number): THREE.ShaderMaterial {
@@ -385,8 +408,11 @@ export class SkinView {
     this.shared.refOpacity!.value = this.guides.refOpacity;
     // mask guide: dim the whole image, then the coverage lights up what the game can show
     const masking = this.guides.mask && this.cover.children.length > 0;
-    this.quad.material.uniforms.dim!.value = masking ? 1 : 0;
-    this.cover.visible = masking;
+    // drawing on one part: only that part lights up
+    const focusing = this.focus.children.length > 0;
+    this.quad.material.uniforms.dim!.value = masking || focusing ? 1 : 0;
+    this.cover.visible = masking && !focusing;
+    this.focus.visible = focusing;
     if (this.lines) {
       this.lines.visible = this.guides.layout;
       const u = (this.lines.material as THREE.ShaderMaterial).uniforms;

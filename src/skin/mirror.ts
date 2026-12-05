@@ -163,6 +163,13 @@ export function mirrorLayer(l: SkinLayer, place: MirrorPlace, W: number, H: numb
   const o: Overlay = { anchor, at, S: similar(r.M) };
   const out = placeLayer(l, o, W, H, nextId, pictures);
   out.name = `${l.name} (mirror)`;
+  // drawn on one part (item 5): the mirror is clipped to the part it lands on
+  const clipTo = (x: SkinLayer) => {
+    if (x.type !== 'group') return;
+    if (x.clip) x.clip = { part: r.part };
+    x.children.forEach(clipTo);
+  };
+  clipTo(out);
   return out;
 }
 

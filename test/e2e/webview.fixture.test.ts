@@ -2973,6 +2973,73 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect((await pairs()).pairs.open).toBe(false);
   });
 
+  it('Skin draw on one part (item 5): Draw on part makes a group clipped to the clicked part; new shapes go into it; the flat view dims the rest; the clip can be changed or taken off', async () => {
+    type V = { __beamngViewer: { setMode(m: string): void; skinUvScreen(u: number, v: number): [number, number]; skinMeshClient(mesh: string): number[] | undefined } };
+    type L = { id: string; name: string; type: string; clip?: { part: string }; children?: L[] };
+    type Skin = { doc: { layers: L[] }; selection: string[]; note: string; clip: { focus?: string; drawGroup?: string; picking?: string }; hiddenUv: { meshes: string[] } };
+    const skin = async () => ((await h.state()) as unknown as { skin: Skin }).skin;
+    const at = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinUvScreen(a!, b!), [u, v]);
+    for (const m of MESSAGES) await h.send(m);
+    await h.nextFrames(2);
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    await h.send({ type: 'skin/result', action: 'new', ok: true, doc: null });
+    await h.page.click('#skinFit');
+    await h.nextFrames(1);
+    let s = await skin();
+    const part = s.hiddenUv.meshes[0]!;
+    // Esc ends the pick mode without doing anything
+    await h.page.click('#skinDrawOnPart');
+    expect((await skin()).clip.picking).toBe('draw');
+    await h.page.keyboard.press('Escape');
+    expect((await skin()).clip.picking).toBeUndefined();
+    // pick the part on the flat skin: a new empty clipped group, selected; the flat view focuses on the part
+    await h.page.click('#skinDrawOnPart');
+    const p = (await h.page.evaluate((m) => (window as unknown as V).__beamngViewer.skinMeshClient(m), part))!;
+    await h.page.mouse.click(p[0]!, p[1]!);
+    s = await skin();
+    expect(s.clip.picking).toBeUndefined();
+    expect(s.doc.layers).toHaveLength(1);
+    const g = s.doc.layers[0]!;
+    expect(g).toMatchObject({ type: 'group', name: `On ${part}`, clip: { part } });
+    expect(s.selection).toEqual([g.id]);
+    expect(s.clip).toMatchObject({ focus: part, drawGroup: g.id });
+    expect(s.note).toContain(`Drawing on ${part}`);
+    expect(await h.page.locator('#secClip').isVisible()).toBe(true);
+    expect(await h.page.locator('#clipPart').inputValue()).toBe(part);
+    expect(await h.page.locator('.lrow .ctag').first().textContent()).toBe(`✂ ${part}`);
+    // a new rectangle goes into the group, and the next one too (the new shape is selected, inside it)
+    await h.page.keyboard.press('r');
+    for (const [a, b] of [[0.3, 0.32], [0.34, 0.36]] as const) {
+      const [x0, y0] = await at(a, a);
+      const [x1, y1] = await at(b, b);
+      await h.page.mouse.move(x0, y0);
+      await h.page.mouse.down();
+      await h.page.mouse.move(x1, y1, { steps: 3 });
+      await h.page.mouse.up();
+      await h.nextFrames(1);
+    }
+    s = await skin();
+    expect(s.doc.layers).toHaveLength(1);
+    expect(s.doc.layers[0]!.children).toHaveLength(2);
+    expect(s.clip.focus).toBe(part);
+    // nothing selected: back to the whole skin
+    await h.page.keyboard.press('Escape');
+    s = await skin();
+    expect(s.clip).toMatchObject({ focus: undefined, drawGroup: undefined });
+    // the group's clip taken off in its style
+    await h.page.locator('.lrow', { hasText: `On ${part}` }).first().click();
+    await h.page.locator('#clipPart').selectOption('');
+    s = await skin();
+    expect(s.doc.layers[0]!.clip).toBeUndefined();
+    expect(s.clip.focus).toBeUndefined();
+    // and on again: one selected unclipped group gets the clip itself
+    await h.page.click('#skinDrawOnPart');
+    await h.page.mouse.click(p[0]!, p[1]!);
+    s = await skin();
+    expect(s.doc.layers).toHaveLength(1);
+    expect(s.doc.layers[0]!.clip).toEqual({ part });
+  });
+
   it('Skin presets (S5): built-ins and saved presets fill the selection and new shapes; save / delete go to the host; a picture tile comes along', async () => {
     type V = { __beamngViewer: { setMode(m: string): void; skinUvScreen(u: number, v: number): [number, number] } };
     type M = { color: string; metallic: number; pattern?: { tile: string; size: number } };

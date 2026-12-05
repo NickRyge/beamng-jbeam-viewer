@@ -4,6 +4,7 @@
 // redraws the skin. Pan/zoom/locate stay in skinView. Geometry lives in ../skin/transform.
 import {
   ancestors,
+  clipGroupOf,
   cloneLayer,
   effectiveFlags,
   findLayer,
@@ -15,6 +16,7 @@ import {
   ungroupLayers,
   walkLayers,
   type SkinDoc,
+  type SkinGroup,
   type SkinImage,
   type SkinLayer,
   type SkinLeaf,
@@ -151,7 +153,7 @@ export class SkinTools {
   private hover: UV | undefined;
   private drag:
     | { kind: 'move'; start: UV; orig: Map<string, string>; moved: boolean; x: number; y: number }
-    | { kind: 'draw'; start: UV; id?: string; x: number; y: number; shift: boolean }
+    | { kind: 'draw'; start: UV; id?: string; x: number; y: number; shift: boolean; into?: string }
     | { kind: 'handle'; handle: Handle; orig: Map<string, string>; pivot: Px; a0: number; base: number; c0: Px; moved: boolean; x: number; y: number }
     | undefined;
 
@@ -364,8 +366,26 @@ export class SkinTools {
       this.addPolygonPoint(uv, e);
       return;
     }
-    this.drag = { kind: 'draw', start: uv, x: e.clientX, y: e.clientY, shift: e.shiftKey };
+    this.drag = { kind: 'draw', start: uv, x: e.clientX, y: e.clientY, shift: e.shiftKey, into: this.drawGroup(this.host.doc()!)?.id };
   }
+
+  /**
+   * Draw on one part (usability item 5): the clipped group new shapes go into: the one the selection is in (or
+   * is), when it isn't locked. Undefined: new shapes go on top as before.
+   */
+  drawGroup(doc: SkinDoc): SkinGroup | undefined {
+    const id = this.selection[this.selection.length - 1];
+    const g = id ? clipGroupOf(doc, id) : undefined;
+    return g && !effectiveFlags(doc, g.id).locked ? g : undefined;
+  }
+
+  /** The list a new layer goes into: the clipped group's children, else the top of the document. */
+  private drawList(doc: SkinDoc, into: string | undefined): SkinLayer[] {
+    const g = into ? findLayer(doc, into)?.layer : undefined;
+    return g?.type === 'group' ? g.children : doc.layers;
+  }
+  /** The clipped group a polygon being drawn goes into (taken at its first point). */
+  private polyInto: string | undefined;
 
   private move(e: PointerEvent): void {
     this.hover = this.uvOf(e);
@@ -396,7 +416,7 @@ export class SkinTools {
       const shape = this.shapeFromDrag(doc, d.start, uv, d.shift, d.id);
       if (!d.id) {
         d.id = shape.id;
-        doc.layers.push(shape);
+        this.drawList(doc, d.into).push(shape);
       } else {
         const f = findLayer(doc, d.id);
         if (f) f.list[f.index] = shape;
@@ -663,6 +683,7 @@ export class SkinTools {
         return;
       }
     }
+    if (!this.poly) this.polyInto = this.drawGroup(this.host.doc()!)?.id;
     this.poly = [...(this.poly ?? []), uv];
     this.host.changed();
   }
@@ -678,7 +699,7 @@ export class SkinTools {
     let id = '';
     this.host.edit((doc) => {
       id = newLayerId(doc);
-      doc.layers.push({
+      this.drawList(doc, this.polyInto).push({
         id,
         name: `Polygon ${id.slice(1)}`,
         visible: true,
@@ -731,7 +752,7 @@ export class SkinTools {
       };
       const only = this.selection.length === 1 ? findLayer(d, this.selection[0]!) : undefined;
       if (only?.layer.type === 'group' && !effectiveFlags(d, only.layer.id).locked) only.layer.children.push(layer);
-      else d.layers.push(layer);
+      else this.drawList(d, this.drawGroup(d)?.id).push(layer);
     });
     this.select([id]);
     this.setTool('select');
