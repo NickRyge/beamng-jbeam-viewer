@@ -92,6 +92,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   #flat, #flatOverlay { position: absolute; left: calc(var(--skin-car) + var(--skin-rail)); top: var(--skin-top); width: calc(100% - var(--skin-car) - var(--skin-rail) - var(--skin-dock)); height: calc(100% - var(--skin-top)); display: none; box-sizing: border-box; }
   #flatOverlay, #carOverlay { pointer-events: none; }
   body.skinning #flat, body.skinning #flatOverlay { display: block; }
+  body.pickmesh #flat, body.pickmesh #view { cursor: crosshair; }
   #carOverlay { position: absolute; display: none; }
   body.skinning.oncar #carOverlay { display: block; }
   #skinTools, #skinPanel { position: absolute; display: none; background: var(--vscode-sideBar-background, #252526); padding: 4px; user-select: none; box-sizing: border-box; }
@@ -100,7 +101,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   #skinTools { left: var(--skin-car); top: var(--skin-top); bottom: 0; width: var(--skin-rail); align-items: center; border-left: 1px solid var(--vscode-panel-border, #444); border-right: 1px solid var(--vscode-panel-border, #444); }
   #skinTools button { width: 30px; padding: 4px 0; text-align: center; }
   #skinTools hr { width: 22px; border: 0; border-top: 1px solid var(--vscode-panel-border, #555); margin: 2px 0; }
-  #skinTools button.on { background: var(--vscode-button-background, #0e639c); color: var(--vscode-button-foreground, #fff); }
+  #skinHideMesh.on, #skinTools button.on { background: var(--vscode-button-background, #0e639c); color: var(--vscode-button-foreground, #fff); }
   #skinPanel { right: 0; top: var(--skin-top); bottom: 0; width: var(--skin-dock); overflow-y: auto; border-left: 1px solid var(--vscode-panel-border, #444); }
   /* dividers: drag to resize, double-click for the default sizes */
   .skinSplit { position: absolute; top: var(--skin-top); bottom: 0; width: 7px; margin-left: -3px; cursor: col-resize; display: none; z-index: 3; }
@@ -262,9 +263,11 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <label title="Live quality: the size of the skin the car and the flat view show while you edit. Higher is sharper but slower to redraw and uses more memory. Exports always use the export size.">Live <select id="skinQuality"><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="native">native</option></select></label>
   <label title="Which map the flat view shows">View <select id="skinChannel"><option value="0">colour</option><option value="1">metallic</option><option value="2">roughness</option></select></label>
   <label title="The skin UV layout of the meshes"><input type="checkbox" id="gLayout" checked> Layout</label>
-  <label title="Colour and opacity of the UV layout lines"><input type="color" id="gLineColor" value="#ffffff"> <input type="range" id="gLineOpacity" min="0" max="100" value="70"></label>
+  <label title="Colour and opacity of the UV layout lines"><input type="color" id="gLineColor" value="#ffffff"> <input type="range" id="gLineOpacity" min="0" max="100" value="15"></label>
   <label title="Always contrasted layout lines: black over light skin, white over dark (white on white stays visible)"><input type="checkbox" id="gContrast"> Contrast</label>
   <label title="Darken where the game never shows a skin (the skin mask)"><input type="checkbox" id="gMask" checked> Mask</label>
+  <button id="skinHideMesh" type="button" title="Hide a mesh from the layout lines and the mask: click it on the flat skin (hover shows it in yellow) or on the car. Only this view; the skin and the game are untouched. Esc ends.">Hide mesh</button>
+  <button id="skinShowMeshes" type="button" title="Show the meshes hidden from the layout and mask again (remembered per vehicle)">Show hidden (0)</button>
   <label title="The vehicle's current skin, faded under the canvas, to rebuild it"><input type="checkbox" id="gRef"> Reference <input type="range" id="gRefOpacity" min="0" max="100" value="50"></label>
   <label title="Show the car with studio lighting (metallic, roughness, clear coat)"><input type="checkbox" id="skinLit" checked> Lit car</label>
   <label title="Show the selection's handles (points, corners, rotate, fade, repeat) on the car and drag them there"><input type="checkbox" id="skinOnCar"> Edit on car</label>

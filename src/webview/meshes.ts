@@ -323,6 +323,8 @@ export interface SkinPart {
   start: number;
   count: number;
   material: string;
+  /** the mesh (flexbody / prop) it belongs to */
+  mesh: string;
   /** stage-1 opacity map (the skin mask) */
   mask?: string;
   /** UV set the mask is read with (0 = the mesh's normal UV, 1 = the skin UV) */
@@ -741,12 +743,26 @@ export class MeshLayer {
    * and every skin-material triangle group (for baking the skin mask into skin-UV space: the mask uses the
    * mesh's own UV set, usually set 1, not the skin UV).
    */
-  skinInfo(): { materials: string[]; colorMap?: string; layout: Float32Array; parts: SkinPart[] } {
+  /**
+   * Skin materials, the skin UV layout and the coverage parts. Meshes named in `hidden` are left out of the
+   * layout and coverage (the flat view's guides only; the car and the skin itself are untouched).
+   * `tris`: each shown mesh's skin-UV triangles (u,v × 3 per triangle), for picking a mesh on the flat skin.
+   */
+  skinInfo(hidden: ReadonlySet<string> = new Set()): {
+    materials: string[];
+    colorMap?: string;
+    layout: Float32Array;
+    parts: SkinPart[];
+    tris: Map<string, Float32Array>;
+    hiddenFound: string[];
+  } {
     const materials = new Set<string>();
     let colorMap: string | undefined;
     const parts: SkinPart[] = [];
     const seen = new Set<string>();
     const lines: number[] = [];
+    const tris = new Map<string, number[]>();
+    const hiddenFound = new Set<string>();
     for (const { obj, inst } of this.objects) {
       if (!(obj instanceof THREE.Mesh) || inst.kind === 'light') continue;
       const g = obj.geometry as THREE.BufferGeometry;
@@ -760,19 +776,33 @@ export class MeshLayer {
         if (!isSkinMaterial(def)) return;
         materials.add(def!.name);
         colorMap ??= def!.layer2!.maps.baseColor;
+        if (hidden.has(inst.mesh)) {
+          hiddenFound.add(inst.mesh);
+          return;
+        }
         const key = `${g.uuid}|${gi}`;
         if (seen.has(key)) return;
         seen.add(key);
-        parts.push({ geometry: g, start: grp.start, count: grp.count, material: def!.name, mask: def!.layer2!.maps.opacity, maskUV: def!.layer2!.uv.opacity ?? 0 });
+        parts.push({ geometry: g, start: grp.start, count: grp.count, material: def!.name, mesh: inst.mesh, mask: def!.layer2!.maps.opacity, maskUV: def!.layer2!.uv.opacity ?? 0 });
+        let t = tris.get(inst.mesh);
+        if (!t) tris.set(inst.mesh, (t = []));
         for (let i = grp.start; i + 2 < grp.start + grp.count; i += 3) {
           const a = index.getX(i);
           const b = index.getX(i + 1);
           const c = index.getX(i + 2);
           for (const [p, q] of [[a, b], [b, c], [c, a]] as const) lines.push(uvB.getX(p), uvB.getY(p), uvB.getX(q), uvB.getY(q));
+          t.push(uvB.getX(a), uvB.getY(a), uvB.getX(b), uvB.getY(b), uvB.getX(c), uvB.getY(c));
         }
       });
     }
-    return { materials: [...materials].sort(), colorMap, layout: Float32Array.from(lines), parts };
+    return {
+      materials: [...materials].sort(),
+      colorMap,
+      layout: Float32Array.from(lines),
+      parts,
+      tris: new Map([...tris].map(([k, v]) => [k, Float32Array.from(v)])),
+      hiddenFound: [...hiddenFound].sort(),
+    };
   }
 
   /** How many skin materials currently draw from the skin editor (for tests). */

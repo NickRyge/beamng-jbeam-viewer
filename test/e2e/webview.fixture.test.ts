@@ -904,7 +904,7 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
         for (let i = 0; i < 6; i++) for (let j = 0; j < 6; j++) out.push((window as unknown as P).__beamngViewer.skinFlatPixel((i + 0.5) / 6, (j + 0.5) / 6));
         return out;
       });
-    expect(await lines()).toEqual({ color: '#ffffff', opacity: 0.7, contrast: false });
+    expect(await lines()).toEqual({ color: '#ffffff', opacity: 0.15, contrast: false });
     await h.page.click('#gLayout'); // lines off: sample the image alone
     const before = await grid();
     await h.page.locator('#gLineColor').fill('#ff0000');
@@ -915,8 +915,8 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(await lines()).toEqual({ color: '#ff0000', opacity: 0.4, contrast: true });
     await h.page.click('#gContrast');
     await h.page.locator('#gLineColor').fill('#ffffff');
-    await h.page.locator('#gLineOpacity').fill('70');
-    expect(await lines()).toEqual({ color: '#ffffff', opacity: 0.7, contrast: false });
+    await h.page.locator('#gLineOpacity').fill('15');
+    expect(await lines()).toEqual({ color: '#ffffff', opacity: 0.15, contrast: false });
 
     for (const id of ['gLayout', 'gMask', 'gRef', 'gRef', 'skinLit']) await h.page.click(`#${id}`);
     expect(await layer()).toBe('full');
@@ -930,6 +930,37 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.page.mouse.up({ button: 'right' });
     await h.nextFrames(2);
     await h.screenshot('fixture-skin.png');
+
+    // Hide mesh: hover highlights the mesh under the pointer on the flat skin, a click hides its layout lines and
+    // mask (remembered per vehicle); Show hidden brings them back; Esc ends the pick mode
+    type HU = { hidden: string[]; found: string[]; picking: boolean; hovered?: string; meshes: string[] };
+    type HV = { __beamngViewer: { skinMeshClient(mesh: string): number[] | undefined } };
+    const hu = async () => ((await h.state()) as unknown as { skin: { hiddenUv: HU; view: { layoutLines: number } } }).skin;
+    let st = await hu();
+    expect(st.hiddenUv).toMatchObject({ hidden: [], found: [], picking: false });
+    expect(st.hiddenUv.meshes.length).toBeGreaterThan(0);
+    const allLines = st.view.layoutLines;
+    await h.page.click('#skinHideMesh');
+    expect((await hu()).hiddenUv.picking).toBe(true);
+    const target = st.hiddenUv.meshes[0]!;
+    const at = (await h.page.evaluate((m) => (window as unknown as HV).__beamngViewer.skinMeshClient(m), target))!;
+    await h.page.mouse.move(at[0]!, at[1]!);
+    st = await hu();
+    expect(st.hiddenUv.hovered).toBeTruthy();
+    const picked = st.hiddenUv.hovered!;
+    await h.page.mouse.click(at[0]!, at[1]!);
+    st = await hu();
+    expect(st.hiddenUv.hidden).toContain(picked);
+    expect(st.hiddenUv.found).toContain(picked);
+    expect(st.hiddenUv.meshes).not.toContain(picked);
+    expect(st.view.layoutLines).toBeLessThan(allLines);
+    expect(await h.page.locator('#skinShowMeshes').textContent()).toBe('Show hidden (1)');
+    await h.page.keyboard.press('Escape');
+    expect((await hu()).hiddenUv.picking).toBe(false);
+    await h.page.click('#skinShowMeshes');
+    st = await hu();
+    expect(st.hiddenUv).toMatchObject({ hidden: [], found: [] });
+    expect(st.view.layoutLines).toBe(allLines);
 
     // back to render: the skin stage draws from its files again, the layer is restored
     await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));

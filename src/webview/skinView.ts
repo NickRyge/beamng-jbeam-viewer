@@ -131,6 +131,14 @@ export class SkinView {
   private readonly aspectU: THREE.IUniform<number> = { value: 2 };
   /** Called when a guide texture has loaded (the HUD shows it). */
   onChange: () => void = () => undefined;
+  /** "Hide mesh" pick mode: hovering highlights the mesh under the pointer, a left click reports it here. */
+  pickMesh = false;
+  onPickMesh: (mesh: string) => void = () => undefined;
+  /** The mesh under the pointer while picking changed (undefined: none). */
+  onHoverMesh: (mesh: string | undefined) => void = () => undefined;
+  private meshTris = new Map<string, Float32Array>();
+  private hoverMesh: string | undefined;
+  private highlight: THREE.LineSegments | undefined;
   /** Ctrl+click on the image: the skin UV clicked (0..1, v down like the PNGs). */
   onLocate: (uv: [number, number]) => void = () => undefined;
   /** "Where is this?" markers (docs/texture-editor-spec.md section 3). */
@@ -176,6 +184,7 @@ export class SkinView {
     this.quad.geometry.dispose();
     this.quad.geometry = new THREE.PlaneGeometry(aspect, 1).translate(aspect / 2, -0.5, 0);
     if (this.lines) this.lines.scale.set(aspect, 1, 1);
+    if (this.highlight) this.highlight.scale.set(aspect, 1, 1);
     this.fit();
   }
 
@@ -221,7 +230,7 @@ export class SkinView {
         vertexShader: LINE_VERT,
         fragmentShader: LINE_FRAG,
         transparent: true,
-        uniforms: { ...this.shared, lineColor: { value: new THREE.Color(1, 1, 1) }, lineOpacity: { value: 0.7 }, lineContrast: { value: 0 } },
+        uniforms: { ...this.shared, lineColor: { value: new THREE.Color(1, 1, 1) }, lineOpacity: { value: 0.15 }, lineContrast: { value: 0 } },
       }),
     );
     this.lines.scale.set(this.aspect, 1, 1);
@@ -244,6 +253,76 @@ export class SkinView {
    * skin mask with the UV set the game uses for it. The buffers are shared with the car view (this context
    * uploads its own copy).
    */
+  /** Each shown mesh's skin-UV triangles (from MeshLayer.skinInfo), for picking a mesh on the flat skin. */
+  setMeshTris(tris: Map<string, Float32Array>): void {
+    this.meshTris = tris;
+    if (this.hoverMesh && !tris.has(this.hoverMesh)) this.setHover(undefined);
+  }
+
+  /**
+   * The mesh whose skin-UV triangle contains (u, v) (v down, like the layout). Where several overlap, the one
+   * with the smallest such triangle: the stray detail bits sit on top of the big panels.
+   */
+  meshAt(u: number, v: number): string | undefined {
+    let best: string | undefined;
+    let bestArea = Infinity;
+    for (const [mesh, t] of this.meshTris) {
+      for (let i = 0; i + 5 < t.length; i += 6) {
+        const ax = t[i]!, ay = t[i + 1]!, bx = t[i + 2]!, by = t[i + 3]!, cx = t[i + 4]!, cy = t[i + 5]!;
+        const d = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
+        if (d === 0) continue;
+        const s = ((u - ax) * (cy - ay) - (cx - ax) * (v - ay)) / d;
+        const r = ((bx - ax) * (v - ay) - (u - ax) * (by - ay)) / d;
+        if (s < 0 || r < 0 || s + r > 1) continue;
+        const area = Math.abs(d);
+        if (area < bestArea) {
+          bestArea = area;
+          best = mesh;
+        }
+      }
+    }
+    return best;
+  }
+
+  /** Outline one mesh's skin-UV triangles in yellow (the pick mode's hover). */
+  private setHover(mesh: string | undefined): void {
+    if (mesh === this.hoverMesh) return;
+    this.hoverMesh = mesh;
+    if (this.highlight) {
+      this.scene.remove(this.highlight);
+      this.highlight.geometry.dispose();
+      this.highlight = undefined;
+    }
+    const t = mesh ? this.meshTris.get(mesh) : undefined;
+    if (t) {
+      const pos = new Float32Array((t.length / 6) * 18);
+      let j = 0;
+      for (let i = 0; i + 5 < t.length; i += 6) {
+        for (const [p, q] of [[0, 2], [2, 4], [4, 0]] as const) {
+          pos.set([t[i + p]!, -t[i + p + 1]!, 0.02, t[i + q]!, -t[i + q + 1]!, 0.02], j);
+          j += 6;
+        }
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      this.highlight = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0xffd700, depthTest: false }));
+      this.highlight.renderOrder = 5;
+      this.highlight.scale.set(this.aspect, 1, 1);
+      this.scene.add(this.highlight);
+    }
+    this.onHoverMesh(mesh);
+  }
+
+  /** Leave the pick mode's hover (when the mode ends). */
+  clearHover(): void {
+    this.setHover(undefined);
+  }
+
+  /** The highlighted mesh (tests). */
+  hovered(): string | undefined {
+    return this.hoverMesh;
+  }
+
   setCoverage(parts: SkinPart[]): void {
     for (const c of [...this.cover.children]) {
       this.cover.remove(c);
@@ -287,7 +366,7 @@ export class SkinView {
     return m;
   }
 
-  private guides: SkinGuides = { layout: true, mask: true, reference: false, refOpacity: 0.5, lineColor: '#ffffff', lineOpacity: 0.7, contrast: false };
+  private guides: SkinGuides = { layout: true, mask: true, reference: false, refOpacity: 0.5, lineColor: '#ffffff', lineOpacity: 0.15, contrast: false };
   setGuides(g: SkinGuides): void {
     this.guides = g;
     this.applyGuides();
@@ -412,6 +491,20 @@ export class SkinView {
     return { ox: -(this.view.x - halfW) * k, oy: (this.view.y + halfH) * k, k, aspect: this.aspect };
   }
 
+  /** Where a skin UV is on screen (client px; the inverse of toUV). */
+  toClient(u: number, v: number): [number, number] {
+    const r = this.canvas.getBoundingClientRect();
+    const halfH = this.view.height / 2;
+    const halfW = halfH * (r.width / r.height);
+    return [r.left + ((u * this.aspect - this.view.x + halfW) / (2 * halfW)) * r.width, r.top + ((this.view.y + halfH + v) / (2 * halfH)) * r.height];
+  }
+
+  /** Centre of a mesh's first skin-UV triangle (tests). */
+  meshPoint(mesh: string): [number, number] | undefined {
+    const t = this.meshTris.get(mesh);
+    return t && t.length >= 6 ? [(t[0]! + t[2]! + t[4]!) / 3, (t[1]! + t[3]! + t[5]!) / 3] : undefined;
+  }
+
   toUV(clientX: number, clientY: number): [number, number] {
     const r = this.canvas.getBoundingClientRect();
     const halfH = this.view.height / 2;
@@ -424,6 +517,15 @@ export class SkinView {
   private attachPanZoom(): void {
     let drag: { x: number; y: number; vx: number; vy: number } | undefined;
     this.canvas.addEventListener('pointerdown', (e) => {
+      if (this.pickMesh && e.button === 0 && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+        // the pick mode owns the left click: the drawing tools (registered after this) never see it
+        e.stopImmediatePropagation();
+        e.preventDefault();
+        const [u, v] = this.toUV(e.clientX, e.clientY);
+        const mesh = this.meshAt(u, v);
+        if (mesh) this.onPickMesh(mesh);
+        return;
+      }
       if (e.button === 0 && (e.ctrlKey || e.metaKey) && !e.altKey) {
         const [u, v] = this.toUV(e.clientX, e.clientY);
         this.onLocate([u, v]);
@@ -438,6 +540,10 @@ export class SkinView {
       }
     });
     this.canvas.addEventListener('pointermove', (e) => {
+      if (this.pickMesh && !drag) {
+        const [u, v] = this.toUV(e.clientX, e.clientY);
+        this.setHover(this.meshAt(u, v));
+      }
       if (!drag) return;
       const s = this.view.height / this.canvas.clientHeight;
       this.view.x = drag.vx - (e.clientX - drag.x) * s;

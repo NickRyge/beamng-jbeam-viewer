@@ -861,6 +861,10 @@ function skinKey(e: KeyboardEvent): boolean {
   }
   if (ctrl || e.altKey) return false;
   if (e.key === 'Escape') {
+    if (skinView?.pickMesh) {
+      setHideMeshMode(false);
+      return true;
+    }
     if (t.cancelDrawing()) return true;
     if (patternPasteArmed) {
       patternPasteArmed = false;
@@ -941,6 +945,11 @@ function enterSkin(): void {
     skinView = new SkinView(flatCanvas, send, skinRaster.textures);
     skinView.onChange = renderHud;
     skinView.onLocate = locateFromFlat;
+    skinView.onPickMesh = hideUvMesh;
+    skinView.onHoverMesh = (mesh) => {
+      skinNote = mesh ? `Hide mesh: ${mesh} (click hides it; Esc ends)` : HIDE_HELP;
+      renderHud();
+    };
     skinTools = new SkinTools(skinView, flatCanvas, flatOverlay, skinHost);
     skinPanel = new SkinPanel($('skinPanel'), skinTools, skinHost);
     skinPanel.pictureMissing = (file) => !skinRaster.hasPicture(file);
@@ -994,6 +1003,7 @@ function enterSkin(): void {
 
 function leaveSkin(): void {
   if (!skinMode) return;
+  setHideMeshMode(false);
   skinMode = false;
   document.body.classList.remove('skinning');
   clearLocate();
@@ -1014,12 +1024,94 @@ function applyCarLayer(): void {
 /** Skin materials, layout, reference and mask from what is loaded now (after meshes/materials arrive). */
 function refreshSkin(): void {
   if (!skinMode || !skinView) return;
-  skinInfo = meshes.skinInfo();
+  loadHiddenUvMeshes();
+  skinInfo = meshes.skinInfo(hiddenUvMeshes);
   skinView.setLayout(skinInfo.layout);
   skinView.setReference(skinInfo.colorMap);
   skinView.setCoverage(skinInfo.parts);
+  skinView.setMeshTris(skinInfo.tris);
+  showMeshesBtn.textContent = `Show hidden (${skinInfo.hiddenFound.length})`;
+  showMeshesBtn.disabled = skinInfo.hiddenFound.length === 0;
   applyGuides();
   renderHud();
+}
+
+// ---- meshes hidden from the flat view's layout lines and mask (stray UV bits that cover the real panels)
+/** Mesh names hidden from the layout and mask, per vehicle model (a view setting in local storage, not part of the project). */
+let hiddenUvMeshes = new Set<string>();
+let hiddenUvModel = '';
+const hiddenUvKey = (model: string) => `beamngViewer.hiddenUvMeshes.${model}`;
+function loadHiddenUvMeshes(): void {
+  const model = summary?.model ?? '';
+  if (model === hiddenUvModel) return;
+  hiddenUvModel = model;
+  hiddenUvMeshes = new Set();
+  try {
+    const raw = JSON.parse(localStorage.getItem(hiddenUvKey(model)) ?? '[]') as unknown;
+    if (Array.isArray(raw)) for (const n of raw) if (typeof n === 'string') hiddenUvMeshes.add(n);
+  } catch {
+    // no storage or a bad value: nothing hidden
+  }
+}
+function saveHiddenUvMeshes(): void {
+  try {
+    localStorage.setItem(hiddenUvKey(hiddenUvModel), JSON.stringify([...hiddenUvMeshes].sort()));
+  } catch {
+    // no storage: kept for this session only
+  }
+}
+const hideMeshBtn = $<HTMLButtonElement>('skinHideMesh');
+const showMeshesBtn = $<HTMLButtonElement>('skinShowMeshes');
+const HIDE_HELP = 'Hide mesh: click a mesh on the flat skin (yellow under the pointer) or on the car to hide its layout lines and mask. Esc or the button ends.';
+function setHideMeshMode(on: boolean): void {
+  if (!skinView) return;
+  skinView.pickMesh = on;
+  hideMeshBtn.classList.toggle('on', on);
+  document.body.classList.toggle('pickmesh', on);
+  if (!on) skinView.clearHover();
+  skinNote = on ? HIDE_HELP : '';
+  renderHud();
+}
+function hideUvMesh(mesh: string): void {
+  hiddenUvMeshes.add(mesh);
+  saveHiddenUvMeshes();
+  refreshSkin();
+  skinNote = `Hidden from the layout and mask: ${mesh} (${hiddenUvMeshes.size} hidden; Show hidden brings them back). Click another, or Esc to end.`;
+  renderHud();
+}
+hideMeshBtn.addEventListener('click', () => setHideMeshMode(!skinView?.pickMesh));
+showMeshesBtn.addEventListener('click', () => {
+  hiddenUvMeshes.clear();
+  saveHiddenUvMeshes();
+  refreshSkin();
+  skinNote = '';
+  renderHud();
+});
+// on the car: a click on a skin mesh hides it (dragging on empty space still orbits)
+let swallowCarClick = false;
+canvas.addEventListener(
+  'pointerdown',
+  (ev) => {
+    if (!skinMode || !skinView?.pickMesh || ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey) return;
+    const at = skinUvFromCar(ev);
+    if (!at) return;
+    ev.stopImmediatePropagation();
+    ev.preventDefault();
+    swallowCarClick = true;
+    hideUvMesh(at.mesh);
+  },
+  { capture: true },
+);
+for (const t of ['pointerup', 'click'] as const) {
+  canvas.addEventListener(
+    t,
+    (ev) => {
+      if (!swallowCarClick) return;
+      ev.stopImmediatePropagation();
+      if (t === 'click') swallowCarClick = false;
+    },
+    { capture: true },
+  );
 }
 
 function applyGuides(): void {
@@ -2715,6 +2807,7 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
       layout: skinLayout.get(),
       materials: skinInfo?.materials ?? [],
       view: skinView?.state(),
+      hiddenUv: { hidden: [...hiddenUvMeshes].sort(), found: skinInfo?.hiddenFound ?? [], picking: skinView?.pickMesh ?? false, hovered: skinView?.hovered(), meshes: skinInfo ? [...skinInfo.tris.keys()].sort() : [] },
       lines: skinView?.linesStyle(),
       overridden: meshes.skinOverridden(),
       templates: meshes.skinTemplateNames(),
@@ -2773,6 +2866,11 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
   skinHandles: () => {
     const r = flatCanvas.getBoundingClientRect();
     return (skinTools?.handles() ?? []).map((h) => ({ ...h, at: [r.left + h.at[0], r.top + h.at[1]] }));
+  },
+  /** Screen point (client px) on the flat view inside a mesh's skin UV (the hide-mesh pick). */
+  skinMeshClient: (mesh: string): number[] | undefined => {
+    const p = skinView?.meshPoint(mesh);
+    return p && skinView!.toClient(p[0], p[1]);
   },
   /** RGBA the flat view shows at a UV (what reached the GPU). */
   skinFlatPixel: (u: number, v: number): number[] => {
