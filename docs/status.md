@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-03_
+_Last updated: 2026-12-05_
 
 ## Milestones
 | | Milestone | State |
@@ -155,7 +155,7 @@ _Last updated: 2026-12-03_
 - **Skin** is the third position of the mode switch (Render | JBeam | Skin). The car fills the left half, the flat skin image the right half (HUD over the car); the node wire is hidden.
 - The skin stage (stage 1 on UV set 2) of every **skin material** on the car draws from three live canvases (colour, metallic, roughness) instead of its files while Skin mode is on; leaving puts the files back. File textures arriving meanwhile are kept, not shown.
 - **Background material** (colour, metal, rough) for a blank skin; the car updates as you drag (lit by default, "Lit car" toggles).
-- **Flat view guides:** the **skin UV layout** drawn from the meshes (132k edges on the patrol ETK800), the **skin mask** (darkened where the game never shows a skin; baked through every skin-material triangle with the mask's own UV set, like the game: 59 mesh parts, one mask on the patrol ETK800; areas no mesh uses are darkened too), and the vehicle's **current skin as a faded reference**. View colour / metallic / roughness. Wheel zooms around the pointer; right/middle (or Alt) drag pans; Fit.
+- **Flat view guides:** the **skin UV layout** drawn from the meshes (132k edges on the patrol ETK800), the **skin mask** (darkened where the game never shows a skin; baked through every skin-material triangle with the mask's own UV set, like the game: 59 mesh parts, one mask on the patrol ETK800; areas no mesh uses are darkened too), and the vehicle's **current skin as a faded reference**. **Mask colour** picker (tints the masked-out area and the layout lines; black = the usual darkening) and **Contrast** (always contrasted: masked pixels pull to black if light, white if dark; layout lines invert what is under them), added 2026-12-05 for white-on-white skins. View colour / metallic / roughness. Wheel zooms around the pointer; right/middle (or Alt) drag pans; Fit.
 - Verified on the patrol ETK800: the layout lines sit on the panels of the real `politi_patrol.png` (no flip or mirror); the canvas aspect follows the reference (2:1).
 
 ## Skin editor S1b: project files and export (2026-11-29)
