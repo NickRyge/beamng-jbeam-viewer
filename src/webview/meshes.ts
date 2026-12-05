@@ -744,11 +744,25 @@ export class MeshLayer {
    * mesh's own UV set, usually set 1, not the skin UV).
    */
   /**
-   * Skin materials, the skin UV layout and the coverage parts. Meshes named in `hidden` are left out of the
-   * layout and coverage (the flat view's guides only; the car and the skin itself are untouched).
+   * Meshes the skin editor ignores (stray UV bits the user hid): left out of the layout, the mask coverage, the
+   * mirror pieces, the skin-point lookups and on-car picks. The car still draws them.
+   */
+  private skinIgnored: ReadonlySet<string> = new Set();
+  setSkinIgnored(names: ReadonlySet<string>): void {
+    this.skinIgnored = new Set(names);
+  }
+  /** Whether a raycast hit is on a mesh the skin editor ignores. */
+  skinIgnores(obj: THREE.Object3D): boolean {
+    const inst = obj.userData.inst as Instance | undefined;
+    return !!inst && this.skinIgnored.has(inst.mesh);
+  }
+
+  /**
+   * Skin materials, the skin UV layout and the coverage parts. Ignored meshes (setSkinIgnored) are left out
+   * and listed in `hiddenFound` (the car itself still draws them).
    * `tris`: each shown mesh's skin-UV triangles (u,v × 3 per triangle), for picking a mesh on the flat skin.
    */
-  skinInfo(hidden: ReadonlySet<string> = new Set()): {
+  skinInfo(): {
     materials: string[];
     colorMap?: string;
     layout: Float32Array;
@@ -776,7 +790,7 @@ export class MeshLayer {
         if (!isSkinMaterial(def)) return;
         materials.add(def!.name);
         colorMap ??= def!.layer2!.maps.baseColor;
-        if (hidden.has(inst.mesh)) {
+        if (this.skinIgnored.has(inst.mesh)) {
           hiddenFound.add(inst.mesh);
           return;
         }
@@ -1096,7 +1110,7 @@ export class MeshLayer {
     const p = new THREE.Vector2();
     const bary = new THREE.Vector3();
     for (const { obj, inst } of this.objects) {
-      if (!(obj instanceof THREE.Mesh) || inst.kind === 'light' || !obj.visible) continue;
+      if (!(obj instanceof THREE.Mesh) || inst.kind === 'light' || !obj.visible || this.skinIgnored.has(inst.mesh)) continue;
       const g = obj.geometry as THREE.BufferGeometry;
       const slots = g.userData.slots as string[] | undefined;
       const uvB = g.getAttribute('uvB') as THREE.BufferAttribute | undefined;
@@ -1151,7 +1165,7 @@ export class MeshLayer {
     const vmin = Math.min(...uvs.map((x) => x[1]));
     const vmax = Math.max(...uvs.map((x) => x[1]));
     for (const { obj, inst } of this.objects) {
-      if (!(obj instanceof THREE.Mesh) || inst.kind === 'light' || !obj.visible) continue;
+      if (!(obj instanceof THREE.Mesh) || inst.kind === 'light' || !obj.visible || this.skinIgnored.has(inst.mesh)) continue;
       const g = obj.geometry as THREE.BufferGeometry;
       const slots = g.userData.slots as string[] | undefined;
       const uvB = g.getAttribute('uvB') as THREE.BufferAttribute | undefined;
@@ -1230,7 +1244,7 @@ export class MeshLayer {
     const toVehicle = new THREE.Matrix4().copy(vehicle.matrixWorld).invert();
     let instance = 0;
     for (const { obj, inst } of this.objects) {
-      if (!(obj instanceof THREE.Mesh) || inst.kind === 'light' || !obj.visible) continue;
+      if (!(obj instanceof THREE.Mesh) || inst.kind === 'light' || !obj.visible || this.skinIgnored.has(inst.mesh)) continue;
       const g = obj.geometry as THREE.BufferGeometry;
       const slots = g.userData.slots as string[] | undefined;
       const uvB = g.getAttribute('uvB') as THREE.BufferAttribute | undefined;

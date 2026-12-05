@@ -1025,7 +1025,7 @@ function applyCarLayer(): void {
 function refreshSkin(): void {
   if (!skinMode || !skinView) return;
   loadHiddenUvMeshes();
-  skinInfo = meshes.skinInfo(hiddenUvMeshes);
+  skinInfo = meshes.skinInfo();
   skinView.setLayout(skinInfo.layout);
   skinView.setReference(skinInfo.colorMap);
   skinView.setCoverage(skinInfo.parts);
@@ -1052,6 +1052,29 @@ function loadHiddenUvMeshes(): void {
   } catch {
     // no storage or a bad value: nothing hidden
   }
+  meshes.setSkinIgnored(hiddenUvMeshes);
+  mirrorLook = undefined;
+}
+/**
+ * The hidden set changed: the editor stops (or starts again) using those meshes everywhere, and linked mirrors
+ * are fitted again without them (one undo step).
+ */
+function hiddenUvChanged(): void {
+  saveHiddenUvMeshes();
+  meshes.setSkinIgnored(hiddenUvMeshes);
+  mirrorLook = undefined;
+  refreshSkin();
+  if (skinDoc && [...walkLayers(skinDoc.layers)].some(({ layer }) => layer.mirror?.linked)) {
+    skinHost.endLive(true);
+    const before = skinSnapshot(skinDoc);
+    mirrorSeen.clear();
+    mirrorTrouble.clear();
+    if (followMirrors(skinDoc)) {
+      pushSkinUndo(before);
+      skinChanged();
+    }
+  }
+  carHandleKey = '';
 }
 function saveHiddenUvMeshes(): void {
   try {
@@ -1074,16 +1097,14 @@ function setHideMeshMode(on: boolean): void {
 }
 function hideUvMesh(mesh: string): void {
   hiddenUvMeshes.add(mesh);
-  saveHiddenUvMeshes();
-  refreshSkin();
+  hiddenUvChanged();
   skinNote = `Hidden from the layout and mask: ${mesh} (${hiddenUvMeshes.size} hidden; Show hidden brings them back). Click another, or Esc to end.`;
   renderHud();
 }
 hideMeshBtn.addEventListener('click', () => setHideMeshMode(!skinView?.pickMesh));
 showMeshesBtn.addEventListener('click', () => {
   hiddenUvMeshes.clear();
-  saveHiddenUvMeshes();
-  refreshSkin();
+  hiddenUvChanged();
   skinNote = '';
   renderHud();
 });
@@ -1189,7 +1210,7 @@ function locateFromCar(ev: MouseEvent): void {
   const rect = canvas.getBoundingClientRect();
   mouse.set(((ev.clientX - rect.left) / rect.width) * 2 - 1, -((ev.clientY - rect.top) / rect.height) * 2 + 1);
   raycaster.setFromCamera(mouse, camera);
-  const hit = raycaster.intersectObjects(meshes.pickables(true), false).find((h) => h.object.userData.inst);
+  const hit = raycaster.intersectObjects(meshes.pickables(true), false).find((h) => h.object.userData.inst && !meshes.skinIgnores(h.object));
   if (!hit) return;
   const at = meshes.skinUvAt(hit);
   if (!at) {
@@ -1216,7 +1237,7 @@ function skinUvFromCar(ev: MouseEvent, on?: THREE.Object3D): { uv: [number, numb
   mouse.set(((ev.clientX - rect.left) / rect.width) * 2 - 1, -((ev.clientY - rect.top) / rect.height) * 2 + 1);
   raycaster.setFromCamera(mouse, camera);
   const hits = on ? raycaster.intersectObject(on, false) : raycaster.intersectObjects(meshes.pickables(true), false);
-  const hit = hits.find((h) => h.object.userData.inst);
+  const hit = hits.find((h) => h.object.userData.inst && !meshes.skinIgnores(h.object));
   const at = hit && meshes.skinUvAt(hit);
   return at && hit ? { uv: at.uv, mesh: at.mesh, obj: hit.object } : undefined;
 }

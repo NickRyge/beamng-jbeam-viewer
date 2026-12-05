@@ -266,7 +266,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <label title="Colour and opacity of the UV layout lines"><input type="color" id="gLineColor" value="#ffffff"> <input type="range" id="gLineOpacity" min="0" max="100" value="15"></label>
   <label title="Always contrasted layout lines: black over light skin, white over dark (white on white stays visible)"><input type="checkbox" id="gContrast"> Contrast</label>
   <label title="Darken where the game never shows a skin (the skin mask)"><input type="checkbox" id="gMask" checked> Mask</label>
-  <button id="skinHideMesh" type="button" title="Hide a mesh from the layout lines and the mask: click it on the flat skin (hover shows it in yellow) or on the car. Only this view; the skin and the game are untouched. Esc ends.">Hide mesh</button>
+  <button id="skinHideMesh" type="button" title="Hide a mesh from the skin editor (layout lines, mask, mirror, on-car picks): click it on the flat skin (hover shows it in yellow) or on the car. Only this view; the skin and the game are untouched. Esc ends.">Hide mesh</button>
   <button id="skinShowMeshes" type="button" title="Show the meshes hidden from the layout and mask again (remembered per vehicle)">Show hidden (0)</button>
   <label title="The vehicle's current skin, faded under the canvas, to rebuild it"><input type="checkbox" id="gRef"> Reference <input type="range" id="gRefOpacity" min="0" max="100" value="50"></label>
   <label title="Show the car with studio lighting (metallic, roughness, clear coat)"><input type="checkbox" id="skinLit" checked> Lit car</label>
