@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { exportDir, ImageStore, imageKind, pngSize, readProject, writeExport, writeProject } from '../src/skin/files';
+import { exportDir, ImageStore, imageKind, pngSize, readProject, writeExport, writeProject, writeRenders } from '../src/skin/files';
 import {
   ancestors,
   blankSkin,
@@ -292,5 +292,17 @@ describe('skin project files', () => {
     const other = path.join(tmp, 'skins', 'Guarded.skin.json');
     await expect(writeExport(other, doc, files, (f) => f.endsWith('Guarded_metallic.png'))).rejects.toThrow('never overwrite the current skin');
     expect(fs.existsSync(exportDir(other))).toBe(false);
+  });
+
+  it('writes rendered pictures into <project dir>/<name>/renders/ (plain PNG names only)', async () => {
+    const file = path.join(tmp, 'skins', 'Politi.skin.json');
+    const written = await writeRenders(file, [
+      { name: 'Politi_flat.png', bytes: fakePng(64, 32) },
+      { name: 'Politi_car_left.png', bytes: fakePng(32, 18) },
+    ]);
+    expect(written.map((f) => path.relative(tmp, f))).toEqual(['Politi_flat.png', 'Politi_car_left.png'].map((n) => path.join('skins', 'Politi', 'renders', n)));
+    expect(pngSize(fs.readFileSync(written[1]!))).toEqual({ width: 32, height: 18 });
+    await expect(writeRenders(file, [{ name: '../escape.png', bytes: fakePng(1, 1) }])).rejects.toThrow('plain PNG file name');
+    await expect(writeRenders(file, [{ name: 'x.png', bytes: new Uint8Array(40) }])).rejects.toThrow('not a PNG');
   });
 });

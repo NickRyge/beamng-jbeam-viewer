@@ -25,7 +25,7 @@ import { invalidate, takeFrame } from './frame';
 import { SkinLayout } from './skinLayout';
 import { SkinPanel } from './skinPanel';
 import { SkinTools, TOOL_KEYS, type Handle, type SkinTool, type ToolHost } from './skinTools';
-import { SkinView } from './skinView';
+import { encodePng, flipRows, SkinView } from './skinView';
 import { fontProblems, SkinFonts, TextBoxes } from './skinText';
 import { centre, groupTransform, mirrorPartNames, mirrorPartner, mirrorX, selectionAxes, type Vec3 } from './groupEdit';
 import { MeshLayer, type Instance, type MaterialInfo, type MeshTier, type ViewLayer } from './meshes';
@@ -97,6 +97,7 @@ const skinIn = {
   size: $<HTMLSelectElement>('skinSize'),
   data: $<HTMLSelectElement>('skinData'),
   exportBtn: $<HTMLButtonElement>('skinExport'),
+  renderBtn: $<HTMLButtonElement>('skinRender'),
   quality: $<HTMLSelectElement>('skinQuality'),
 };
 const gmButtons = { translate: $<HTMLButtonElement>('gmMove'), rotate: $<HTMLButtonElement>('gmRotate'), scale: $<HTMLButtonElement>('gmScale') };
@@ -971,6 +972,7 @@ const pct = (v: number) => Math.round(v * 1000) / 10;
 
 /** Export clicked on a never-saved project: save first, then export. */
 let exportAfterSave = false;
+let renderAfterSave = false;
 let skinBusy = false;
 /** created on first use: a second WebGL context only when the skin editor is opened */
 let skinView: SkinView | undefined;
@@ -1420,6 +1422,7 @@ skinIn.open.addEventListener('click', () => skinFileAction('open'));
 skinIn.save.addEventListener('click', () => skinFileAction('save'));
 skinIn.saveAs.addEventListener('click', () => skinFileAction('saveAs'));
 skinIn.exportBtn.addEventListener('click', () => skinFileAction('export'));
+skinIn.renderBtn.addEventListener('click', () => skinFileAction('render'));
 $<HTMLButtonElement>('toolImage').addEventListener('click', () => skinFileAction('image'));
 
 const fmtUv = ([u, v]: [number, number]) => `u ${u.toFixed(3)}, v ${v.toFixed(3)}`;
@@ -1830,6 +1833,105 @@ function skinFileAction(action: SkinAction): void {
         send({ type: 'skin/save', doc: skinDoc });
       } else void exportSkin();
       break;
+    case 'render':
+      if (!skinPath) {
+        // renders live next to the project file too
+        renderAfterSave = true;
+        send({ type: 'skin/save', doc: skinDoc });
+      } else void renderSkinPngs();
+      break;
+  }
+  renderHud();
+}
+
+/** The car views of Render PNGs: the camera's direction from the car (viewer space: +X the car's left, +Z its front, +Y up). */
+const CAR_VIEWS: Record<'left' | 'right' | 'front' | 'rear' | 'top', [number, number, number]> = {
+  left: [1, 0, 0],
+  right: [-1, 0, 0],
+  front: [0, 0, 1],
+  rear: [0, 0, -1],
+  top: [0, 1, 0],
+};
+
+/** The car's bounds in viewer space (its nodes), or undefined before a vehicle is loaded. */
+function vehicleBox(): THREE.Box3 | undefined {
+  const wf = data?.wireframe;
+  if (!wf || wf.nodeIds.length === 0) return undefined;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(wf.nodePos, 3));
+  g.computeBoundingBox();
+  vehicleRoot.updateMatrixWorld(true);
+  const box = g.boundingBox!.clone().applyMatrix4(vehicleRoot.matrixWorld);
+  g.dispose();
+  return box;
+}
+
+/**
+ * The car from one side at w×h (RGBA, rows top first): a narrow lens from far away (nearly flat, like a drawing),
+ * the whole car in frame, the top view with the front up. What the car view shows (lit or unlit, the live skin),
+ * without the grid, the gizmo and markers.
+ */
+function renderCarView(dir: [number, number, number], w: number, h: number): Uint8Array {
+  const box = vehicleBox() ?? new THREE.Box3(new THREE.Vector3(-1, -1, -1), new THREE.Vector3(1, 1, 1));
+  const centre = box.getCenter(new THREE.Vector3());
+  const r = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 0.1);
+  const fov = 20;
+  const d = new THREE.Vector3(...dir).normalize();
+  // fit the car's bounding sphere in the narrower of the two angles
+  const half = (Math.min(fov, (2 * Math.atan(Math.tan((fov * Math.PI) / 360) * (w / h)) * 180) / Math.PI) * Math.PI) / 360;
+  const dist = (r / Math.sin(half)) * 1.02;
+  const cam = new THREE.PerspectiveCamera(fov, w / h, Math.max(dist - r * 2, 0.01), dist + r * 2);
+  cam.position.copy(centre).addScaledVector(d, dist);
+  if (Math.abs(d.y) > 0.99) cam.up.set(0, 0, 1); // looking down: the car's front (+Z) at the top
+  cam.lookAt(centre);
+  cam.updateMatrixWorld(true);
+  const hidden = [grid, gizmo.getHelper(), carLocate.group, cursorMarker].filter((o) => o.visible);
+  for (const o of hidden) o.visible = false;
+  const rt = new THREE.WebGLRenderTarget(w, h, { samples: 4, colorSpace: THREE.SRGBColorSpace });
+  const out = new Uint8Array(w * h * 4);
+  try {
+    renderer.setRenderTarget(rt);
+    renderer.clear();
+    renderer.render(scene, cam);
+    renderer.readRenderTargetPixels(rt, 0, 0, w, h, out);
+  } finally {
+    renderer.setRenderTarget(null);
+    rt.dispose();
+    for (const o of hidden) o.visible = true;
+    invalidate();
+  }
+  return flipRows(out, w, h);
+}
+
+/** Flat skin width of Render PNGs (the export width if smaller); car views are CAR_RENDER pixels. */
+const FLAT_RENDER_WIDTH = 2048;
+const CAR_RENDER: [number, number] = [1280, 720];
+
+/** Render PNGs: the flat skin plain and with the mask and layout, and the car from five sides; the host writes them. */
+async function renderSkinPngs(): Promise<void> {
+  if (!skinDoc || !skinPath || !skinView) return;
+  const doc = skinDoc;
+  skinBusy = true;
+  skinNote = 'Rendering pictures…';
+  renderHud();
+  try {
+    await skinFonts.whenReady(fontsUsed(doc));
+    skinRenderPending = true;
+    flushSkinRender();
+    const name = doc.name;
+    const fw = Math.min(FLAT_RENDER_WIDTH, doc.width);
+    const fh = Math.max(1, Math.round((fw * doc.height) / doc.width));
+    const files: Array<{ name: string; bytes: Uint8Array }> = [];
+    files.push({ name: `${name}_flat.png`, bytes: await encodePng(skinView.renderImage(fw, fh, false), fw, fh) });
+    files.push({ name: `${name}_flat_mask.png`, bytes: await encodePng(skinView.renderImage(fw, fh, true), fw, fh) });
+    for (const [view, dir] of Object.entries(CAR_VIEWS)) {
+      files.push({ name: `${name}_car_${view}.png`, bytes: await encodePng(renderCarView(dir, ...CAR_RENDER), ...CAR_RENDER) });
+    }
+    send({ type: 'skin/render', path: skinPath, files });
+  } catch (e) {
+    skinBusy = false;
+    skinNote = `⚠ Render failed: ${e instanceof Error ? e.message : String(e)}`;
+    send({ type: 'log', level: 'warn', message: skinNote });
   }
   renderHud();
 }
@@ -2069,9 +2171,9 @@ async function placeSkinImage(im: { file: string; name: string; bytes: Uint8Arra
 }
 
 function onSkinResult(r: Extract<HostToWebview, { type: 'skin/result' }>): void {
-  if (r.action === 'export') skinBusy = false;
+  if (r.action === 'export' || r.action === 'render') skinBusy = false;
   if (!r.ok) {
-    if (r.action === 'save' || r.action === 'saveAs') exportAfterSave = false;
+    if (r.action === 'save' || r.action === 'saveAs') exportAfterSave = renderAfterSave = false;
     skinNote = r.cancelled ? '' : `⚠ ${r.action === 'saveAs' ? 'Save as' : r.action[0]!.toUpperCase() + r.action.slice(1)} failed: ${r.message ?? 'unknown error'}`;
     renderHud();
     return;
@@ -2101,6 +2203,10 @@ function onSkinResult(r: Extract<HostToWebview, { type: 'skin/result' }>): void 
         exportAfterSave = false;
         void exportSkin();
       }
+      if (renderAfterSave) {
+        renderAfterSave = false;
+        void renderSkinPngs();
+      }
       break;
     case 'image':
       if (r.image && r.purpose === 'pattern') void useSkinPatternPicture(r.image);
@@ -2121,6 +2227,9 @@ function onSkinResult(r: Extract<HostToWebview, { type: 'skin/result' }>): void 
     }
     case 'preset':
       skinNote = r.message ?? '';
+      break;
+    case 'render':
+      skinNote = `Rendered ${r.files?.length ?? 0} pictures to ${dirName(r.files?.[0] ?? '')}: ${(r.files ?? []).map(baseName).join(', ')}`;
       break;
     case 'export':
       skinNote = `Exported ${r.files?.length ?? 0} PNGs to ${dirName(r.files?.[0] ?? '')}: ${(r.files ?? []).map(baseName).join(', ')}`;

@@ -130,6 +130,25 @@ export function pngSize(bytes: Uint8Array): { width: number; height: number } | 
  * Write one export: each map as `<name>[_metallic|_roughness].png` in the project's export folder.
  * `isProtected(file)` says whether a target is a file the vehicle uses now (the current skin): then nothing is written.
  */
+/** The folder rendered pictures go into: <project dir>/<name>/renders/. */
+export const RENDERS_DIR = 'renders';
+
+/**
+ * Write rendered pictures (flat skin, car views) into <project dir>/<name>/renders/, replacing earlier ones of the
+ * same name. Names must be plain PNG file names; every file must be a PNG.
+ */
+export async function writeRenders(projectFile: string, files: Array<{ name: string; bytes: Uint8Array }>): Promise<string[]> {
+  const dir = path.join(exportDir(projectFile), RENDERS_DIR);
+  const targets = files.map((f) => {
+    if (!/^[A-Za-z0-9_.-]+\.png$/.test(f.name)) throw new Error(`"${f.name}" is not a plain PNG file name`);
+    if (!pngSize(f.bytes)) throw new Error(`${f.name} is not a PNG`);
+    return { file: path.join(dir, f.name), bytes: f.bytes };
+  });
+  await fs.mkdir(dir, { recursive: true });
+  for (const t of targets) await fs.writeFile(t.file, t.bytes);
+  return targets.map((t) => t.file);
+}
+
 export async function writeExport(
   projectFile: string,
   doc: SkinDoc,

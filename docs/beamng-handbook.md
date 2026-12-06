@@ -30,7 +30,7 @@ Tags: **[verified]** = checked against game source or real data (test or probe n
 
 - `vehicles/<model>/` holds: `*.jbeam` (parts), `*.pc` (configs), `info.json` (+ `info_<config>.json`), `*.materials.json`, meshes (`.dae`/`.cdae`), textures, optional `lua/`, `inputmaps/`, `input_actions*.json`.
 - `info.json` `"Type"`: Car 28, Truck 11, Heavy Machinery 2, Prop 68, Trailer 14, Traffic 1, Debug 1 (vanilla) [verified]. Props/trailers are "vehicles" too.
-- **Axes:** Z up, metres. The front of the car is −Y [assumed; consistent with every headlight pointing −Y]. Blender is also Z up.
+- **Axes:** Z up, metres. The front of the car is −Y [assumed; consistent with every headlight pointing −Y]. So the car's **left is +X** (right-handed), and left-side nodes (suffix `l`) have positive x [verified 2026-12-06: the police mod's `polSpot1l` sits at x = 0.17]. Blender is also Z up.
 - **Namespaces:** a vehicle loads parts from exactly `/vehicles/<model>/` and `/vehicles/common/`, in that order (`loader.lua`). Nothing else is visible to it, so a part in another vehicle's folder can never be used.
 
 ## 3. JBeam and configs (summary — details in DESIGN §2.2–2.4)

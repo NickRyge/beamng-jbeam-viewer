@@ -258,7 +258,7 @@ export interface TriangleDetailsMsg {
 /** What a picked / pasted picture is for: a new image layer (default) or the selection's pattern tile. */
 export type SkinImagePurpose = 'layer' | 'pattern';
 
-export type SkinAction = 'new' | 'open' | 'save' | 'saveAs' | 'export' | 'image' | 'pasteLayers' | 'preset' | 'pairs';
+export type SkinAction = 'new' | 'open' | 'save' | 'saveAs' | 'export' | 'render' | 'image' | 'pasteLayers' | 'preset' | 'pairs';
 
 export type HostToWebview =
   | { type: 'vehicle/show'; version: number; vehicle: VehicleSummary }
@@ -364,5 +364,7 @@ export type WebviewToHost =
   | { type: 'skin/fonts'; refresh?: boolean }
   /** The bytes of one listed face. */
   | { type: 'skin/fontData'; id: number }
+  /** Write rendered pictures (the flat skin, the car from fixed cameras) into the project's <name>/renders/ folder. */
+  | { type: 'skin/render'; path: string; files: Array<{ name: string; bytes: Uint8Array }> }
   /** Write the rasterized maps (PNG bytes) into the saved project's export folder. */
   | { type: 'skin/export'; path: string; doc: SkinDoc; data: DataMode; files: Array<{ map: SkinMap; bytes: Uint8Array }> };

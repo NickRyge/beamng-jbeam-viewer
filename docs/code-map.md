@@ -80,7 +80,8 @@ src/
   skin/transform.ts         Skin geometry in document pixels (pure): extent with repeats, resize a box by a handle, rotate/scale layers about a
                             pivot, flip h/v in place (drawn bounds with repeats; a picture's flip flag), polygon point move/insert/remove,
                             placement (centre/size/rotation) get/set
-  skin/files.ts             Skin project files on disk (no vscode): save/open the .skin.json, write an export into
+  skin/files.ts             Skin project files on disk (no vscode): save/open the .skin.json, writeRenders (pictures into
+                            <name>/renders/), write an export into
                             <project dir>/<name>/ after checking PNG sizes and the "never over a used texture" guard;
                             ImageStore (picture bytes of image layers: unique names, write to / read from <name>/images/)
   protocol/
@@ -108,7 +109,8 @@ src/
     fontPicker.ts           The Text section's font picker: every family in its own face, recent ones first, search,
                             hover / arrows try a family live, Enter / click keeps it, Esc goes back
     skinView.ts             Skin editor flat view: own WebGL context, pan/zoom, channel view, layout/mask/reference guides,
-                            screenMap (UV -> canvas pixels)
+                            screenMap (UV -> canvas pixels), renderImage (the whole sheet offscreen, plain or with mask +
+                            layout, for Render PNGs), flipRows / encodePng
     skinTools.ts            Skin editor tools on the flat view: select/move, rect/ellipse/polygon/line, picking (Path2D),
                             group-aware picking (click = outermost group, double-click = one level in), handles
                             (resize/rotate/point/scale), selection edits (nudge/delete/duplicate/group/ungroup/flip; copy, paste,

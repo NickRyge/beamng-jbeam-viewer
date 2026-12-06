@@ -428,6 +428,74 @@ export class SkinView {
     return u && { color: `#${(u.lineColor!.value as THREE.Color).getHexString()}`, opacity: u.lineOpacity!.value as number, contrast: u.lineContrast!.value === 1 };
   }
 
+  /**
+   * The whole skin image rendered at w×h into RGBA bytes (rows top first), for PNGs an agent or the user looks at.
+   * `guides` off: the skin as it will look (colour on its background). On: the mask contrast (what the game never
+   * shows darkened) and the UV layout lines, contrasted, like the flat view; meshes the user hid with Hide mesh are
+   * left out of both, since the layout and coverage are built without them. Never the reference, the part focus,
+   * a hover outline or the locate markers.
+   */
+  renderImage(w: number, h: number, guides: boolean): Uint8Array {
+    const keep = {
+      dim: this.quad.material.uniforms.dim!.value as number,
+      cover: this.cover.visible,
+      focus: this.focus.visible,
+      lines: this.lines?.visible ?? false,
+      lineOpacity: this.lines ? ((this.lines.material as THREE.ShaderMaterial).uniforms.lineOpacity!.value as number) : 0,
+      lineContrast: this.lines ? ((this.lines.material as THREE.ShaderMaterial).uniforms.lineContrast!.value as number) : 0,
+      highlight: this.highlight?.visible ?? false,
+      locate: this.locate.group.visible,
+      hasRef: this.shared.hasRef!.value as number,
+      channel: this.shared.channel!.value as number,
+      background: this.scene.background,
+    };
+    const masking = guides && this.cover.children.length > 0;
+    this.quad.material.uniforms.dim!.value = masking ? 1 : 0;
+    this.cover.visible = masking;
+    this.focus.visible = false;
+    if (this.lines) {
+      this.lines.visible = guides;
+      const u = (this.lines.material as THREE.ShaderMaterial).uniforms;
+      u.lineOpacity!.value = 0.6;
+      u.lineContrast!.value = 1;
+    }
+    if (this.highlight) this.highlight.visible = false;
+    this.locate.group.visible = false;
+    this.shared.hasRef!.value = 0;
+    this.shared.channel!.value = 0;
+    this.scene.background = null;
+    const cam = new THREE.OrthographicCamera(0, this.aspect, 0, -1, -10, 10);
+    const rt = new THREE.WebGLRenderTarget(w, h, { samples: 4, colorSpace: THREE.SRGBColorSpace });
+    const out = new Uint8Array(w * h * 4);
+    const clear = { color: this.renderer.getClearColor(new THREE.Color()), alpha: this.renderer.getClearAlpha() };
+    try {
+      this.renderer.setRenderTarget(rt);
+      this.renderer.setClearColor(0x000000, 1);
+      this.renderer.clear();
+      this.renderer.render(this.scene, cam);
+      this.renderer.readRenderTargetPixels(rt, 0, 0, w, h, out);
+    } finally {
+      this.renderer.setRenderTarget(null);
+      this.renderer.setClearColor(clear.color, clear.alpha);
+      rt.dispose();
+      this.quad.material.uniforms.dim!.value = keep.dim;
+      this.cover.visible = keep.cover;
+      this.focus.visible = keep.focus;
+      if (this.lines) {
+        this.lines.visible = keep.lines;
+        const u = (this.lines.material as THREE.ShaderMaterial).uniforms;
+        u.lineOpacity!.value = keep.lineOpacity;
+        u.lineContrast!.value = keep.lineContrast;
+      }
+      if (this.highlight) this.highlight.visible = keep.highlight;
+      this.locate.group.visible = keep.locate;
+      this.shared.hasRef!.value = keep.hasRef;
+      this.shared.channel!.value = keep.channel;
+      this.scene.background = keep.background;
+    }
+    return flipRows(out, w, h);
+  }
+
   /** 0 colour, 1 metallic, 2 roughness */
   setChannel(c: number): void {
     this.shared.channel!.value = c;
@@ -602,4 +670,25 @@ export class SkinView {
       { passive: false },
     );
   }
+}
+
+/** GL reads rows bottom first; images are top first. Alpha made opaque (the image covers the whole target). */
+export function flipRows(px: Uint8Array, w: number, h: number): Uint8Array {
+  const out = new Uint8Array(px.length);
+  const row = w * 4;
+  for (let y = 0; y < h; y++) out.set(px.subarray((h - 1 - y) * row, (h - y) * row), y * row);
+  for (let i = 3; i < out.length; i += 4) out[i] = 255;
+  return out;
+}
+
+/** RGBA bytes (rows top first) -> PNG bytes. */
+export async function encodePng(px: Uint8Array, w: number, h: number): Promise<Uint8Array> {
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  c.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(px.buffer, px.byteOffset, px.length), w, h), 0, 0);
+  const blob = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/png'));
+  c.width = c.height = 0;
+  if (!blob) throw new Error(`could not encode a ${w}×${h} PNG`);
+  return new Uint8Array(await blob.arrayBuffer());
 }

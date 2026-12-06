@@ -3159,6 +3159,73 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(s.undo).toBe(undo1);
   }, 30_000);
 
+  it('Skin render PNGs (S6a): the flat skin plain and with the mask and layout, and the car from five sides, sent for the project renders folder', async () => {
+    type V = { __beamngViewer: { setMode(m: string): void } };
+    const next = async <T extends WebviewToHost['type']>(type: T, from: number): Promise<Extract<WebviewToHost, { type: T }>> => {
+      for (let i = 0; i < 400; i++) {
+        const m = h.fromWebview.slice(from).find((x) => x.type === type);
+        if (m) return m as Extract<WebviewToHost, { type: T }>;
+        await h.page.waitForTimeout(25);
+      }
+      throw new Error(`no ${type} from the webview`);
+    };
+    /** a rendered PNG's size and its pixels at some UVs, decoded in the browser */
+    const look = async (bytes: unknown, uvs: Array<[number, number]>): Promise<{ w: number; h: number; px: number[][] }> => {
+      const arr = bytes instanceof Uint8Array ? Array.from(bytes) : Object.values(bytes as Record<string, number>);
+      return h.page.evaluate(
+        async ([a, at]) => {
+          const bmp = await createImageBitmap(new Blob([new Uint8Array(a as number[])], { type: 'image/png' }));
+          const c = document.createElement('canvas');
+          c.width = bmp.width;
+          c.height = bmp.height;
+          const ctx = c.getContext('2d')!;
+          ctx.drawImage(bmp, 0, 0);
+          const px = (at as Array<[number, number]>).map(([u, v]) => Array.from(ctx.getImageData(Math.min(bmp.width - 1, Math.floor(u * bmp.width)), Math.min(bmp.height - 1, Math.floor(v * bmp.height)), 1, 1).data));
+          return { w: bmp.width, h: bmp.height, px };
+        },
+        [arr, uvs] as const,
+      );
+    };
+    for (const m of MESSAGES) await h.send(m);
+    await h.nextFrames(2);
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    const doc: SkinDoc = {
+      version: 1,
+      name: 'police',
+      vehicle: 'fixture',
+      width: 1024,
+      height: 512,
+      background: { color: '#ffffff', metallic: 0, roughness: 0.5 },
+      layers: [{ id: 'l1', name: 'red', visible: true, locked: false, opacity: 1, type: 'shape', kind: 'rect', rotation: 0, box: { x: 0.5, y: 0.5, w: 0.2, h: 0.2 }, material: { color: '#ff0000', metallic: 0, roughness: 0.5 } }],
+    };
+    await h.send({ type: 'skin/result', action: 'open', ok: true, path: 'D:/mods/police/skins/police.skin.json', doc });
+    await h.nextFrames(2);
+    const at = h.fromWebview.length;
+    await h.page.click('#skinRender');
+    const r = await next('skin/render', at);
+    expect(r.path).toBe('D:/mods/police/skins/police.skin.json');
+    expect(r.files.map((f) => f.name)).toEqual(['police_flat.png', 'police_flat_mask.png', ...['left', 'right', 'front', 'rear', 'top'].map((v) => `police_car_${v}.png`)]);
+    // the flat skin: the export's proportions; the red rectangle in the middle, white around it
+    const corner: [number, number] = [0.995, 0.995];
+    const flat = await look(r.files[0]!.bytes, [[0.5, 0.5], corner]);
+    expect([flat.w, flat.h]).toEqual([1024, 512]);
+    expect(flat.px[0]!.slice(0, 3)).toEqual([255, 0, 0]);
+    expect(flat.px[1]!.slice(0, 3)).toEqual([255, 255, 255]);
+    // with the mask: where no skin part lies (the sheet's far corner) the skin is darkened
+    const mask = await look(r.files[1]!.bytes, [corner]);
+    expect(Math.max(...mask.px[0]!.slice(0, 3))).toBeLessThan(160);
+    // the car views: wide pictures with the car in them (not one flat colour)
+    for (const f of r.files.slice(2)) {
+      const car = await look(f.bytes, [[0.5, 0.5], [0.02, 0.02]]);
+      expect([car.w, car.h]).toEqual([1280, 720]);
+      expect(car.px[0]).not.toEqual(car.px[1]);
+    }
+    await h.send({ type: 'skin/result', action: 'render', ok: true, path: r.path, files: r.files.map((f) => `D:/mods/police/skins/police/renders/${f.name}`) });
+    await h.nextFrames(1);
+    expect(((await h.state()) as unknown as { skin: { note: string } }).skin.note).toMatch(/^Rendered 7 pictures to D:\/mods\/police\/skins\/police\/renders: police_flat\.png, /);
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
+
   it('Skin presets (S5): built-ins and saved presets fill the selection and new shapes; save / delete go to the host; a picture tile comes along', async () => {
     type V = { __beamngViewer: { setMode(m: string): void; skinUvScreen(u: number, v: number): [number, number] } };
     type M = { color: string; metallic: number; pattern?: { tile: string; size: number } };

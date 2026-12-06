@@ -27,7 +27,7 @@ import { affectsView, Debouncer, planReload, type ChangeType, type FileChange } 
 import type { DiagnosticMsg, MaterialMsg } from './protocol/messages';
 import { openPanels, ViewerPanel, type SkinRequest } from './viewer/ViewerPanel';
 import type { HostToWebview, SkinAction } from './protocol/messages';
-import { ImageStore, readProject, writeExport, writeProject } from './skin/files';
+import { ImageStore, readProject, writeExport, writeProject, writeRenders } from './skin/files';
 import { faceBytes, scanFonts, type InstalledFace } from './skin/fontScan';
 import { parsePartPairs, type AllPartPairs, type PartPairs } from './skin/partPairs';
 import { BUILTIN_PRESETS, IMAGE_EXTS, parsePresets, PROJECT_EXT, type DataMode, type SkinPreset } from './skin/project';
@@ -519,6 +519,7 @@ function skinActionOf(m: SkinRequest): SkinAction {
   if (m.type === 'skin/pasteImages') return 'pasteLayers';
   if (m.type === 'skin/savePreset' || m.type === 'skin/deletePreset') return 'preset';
   if (m.type === 'skin/savePairs') return 'pairs';
+  if (m.type === 'skin/render') return 'render';
   return m.type === 'skin/save' ? (m.saveAs ? 'saveAs' : 'save') : m.type === 'skin/open' ? 'open' : m.type === 'skin/new' ? 'new' : 'export';
 }
 
@@ -650,6 +651,14 @@ async function handleSkin(s: ViewSession, m: SkinRequest): Promise<void> {
       const { written, missing } = await s.skinImages.writeFor(file, doc);
       log.appendLine(`Saved skin project ${file}${written.length ? ` + ${written.length} picture(s)` : ''}${missing.length ? ` (no picture for ${missing.join(', ')})` : ''}`);
       return reply({ action, ok: true, path: file, doc, missing, message: missing.length ? `no picture for ${missing.join(', ')}` : undefined });
+    }
+    case 'skin/render': {
+      const files = await writeRenders(
+        m.path,
+        m.files.map((f) => ({ name: f.name, bytes: toBytes(f.bytes) })),
+      );
+      log.appendLine(`Rendered ${files.length} pictures: ${files.join(', ')}`);
+      return reply({ action, ok: true, path: m.path, files });
     }
     case 'skin/export': {
       const t0 = Date.now();
