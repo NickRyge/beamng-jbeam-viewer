@@ -43,7 +43,7 @@ try {
     ...(codeExe ? { vscodeExecutablePath: codeExe } : { version: 'stable' }),
     extensionDevelopmentPath: root,
     extensionTestsPath: path.join(root, 'dist-test/suite.js'),
-    extensionTestsEnv: { BEAMNG_TEST_RESULT: resultFile, BEAMNG_TEST_CONFIG: process.env.BEAMNG_TEST_CONFIG ?? '', BEAMNG_TEST_RELOAD_PC: reloadPc },
+    extensionTestsEnv: { BEAMNG_VIEWER_AGENT_PORT: '0', BEAMNG_TEST_RESULT: resultFile, BEAMNG_TEST_CONFIG: process.env.BEAMNG_TEST_CONFIG ?? '', BEAMNG_TEST_RELOAD_PC: reloadPc },
     launchArgs: [
       workspaceFile,
       '--disable-extensions',

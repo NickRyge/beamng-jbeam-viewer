@@ -88,7 +88,7 @@ The user confirms in the viewer; nothing is exported without asking.
 | S3 | Image layers (place, scale, rotate), material per image | The POLITI logos can be placed |
 | S4 | Patterns, fades (gradients), repeat | The reflective yellow and the tick rows match the original |
 | S5 | On-car selection and dragging; material presets | Small adjustments on the car work |
-| S6 | Agent functions (CLI/MCP) + named regions + render-to-PNG. S6a render to PNG built (2026-12-06); then S6b named regions (mock first), S6c agent functions over a local MCP server talking to the open editor (user picked "live", 2026-12-06), S6d acceptance | An agent can lay out a skin the user checks |
+| S6 | Agent functions (CLI/MCP) + named regions + render-to-PNG. S6a render to PNG built (2026-12-06); S6c agent functions over a local MCP server talking to the open editor built (2026-12-06, [agent-mcp.md](agent-mcp.md)); named regions are the car's parts (list_parts: each skin mesh's UV bounds, centre, partner; layer_parts: the parts a layer lies over), no separate region editor; S6d acceptance | An agent can lay out a skin the user checks |
 | Text | Text layers in any font of the computer (user, 2026-12-06, before S6): T tool, typing on the skin, Text section with a font picker that tries fonts live | "POLITI" and "112" can be set in the police skin's fonts |
 | later | Symmetry, DDS export, "new skin" scaffolding, PSD import | |
 

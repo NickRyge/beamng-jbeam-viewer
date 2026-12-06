@@ -9,6 +9,7 @@ Start here, whether you are a human or an agent.
 | [beamng-handbook.md](beamng-handbook.md) | **BeamNG knowledge for newcomers:** paths, file formats, loader/material/rendering facts, modding traps, how to discover more. |
 | [code-map.md](code-map.md) | Where each piece of code lives and what it does. |
 | [texture-editor-spec.md](texture-editor-spec.md) | Spec for the skin editor (flat canvas, shapes/images/groups, materials with patterns, export, AI functions). Draft. |
+| [agent-mcp.md](agent-mcp.md) | **Agent access to the skin editor (MCP server):** setup, how a tool call travels from Claude Code to the webview and back, every file and tool, how to add a tool, tests. |
 | [editor-spec.md](editor-spec.md) | Spec for the in-viewer jbeam editor (focus, decluttering, gizmo, write-back). Draft. |
 | [ideas.md](ideas.md) | Nice-to-haves for later, roughly by value. |
 | [DESIGN.md](DESIGN.md) | The full design: the BeamNG domain primer, architecture, milestones and open questions. |

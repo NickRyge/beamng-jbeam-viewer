@@ -213,6 +213,41 @@ export async function run(): Promise<void> {
         api.skinProbe(2000);
         await waitFor(() => api.logLines.some((l) => l.includes('skin probe (')), 40_000, 'skin probe');
         step(api.logLines.find((l) => l.includes('skin probe ('))!);
+        // the agent (MCP) server: a real HTTP client, as Claude Code would connect, through to the skin editor
+        const agent = api.agentServer();
+        if (!agent) throw new Error('the agent (MCP) server is not listening');
+        let rpcId = 0;
+        const rpc = async (method: string, params: Record<string, unknown> = {}): Promise<any> => {
+          const res = await fetch(agent.url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${agent.token}` },
+            body: JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method, params }),
+          });
+          const body = (await res.json()) as { result?: any; error?: { message: string } };
+          if (!res.ok || body.error) throw new Error(`MCP ${method}: ${res.status} ${body.error?.message ?? ''}`);
+          return body.result;
+        };
+        const tool = async (name: string, args: Record<string, unknown> = {}) => {
+          const r = await rpc('tools/call', { name, arguments: args });
+          if (r.isError) throw new Error(`MCP ${name}: ${r.content[0].text}`);
+          return r.content as Array<{ type: string; text?: string; data?: string }>;
+        };
+        const init = await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'vscode-test', version: '1' } });
+        if (init.serverInfo.name !== 'beamng-skin') throw new Error(`MCP initialize: ${JSON.stringify(init)}`);
+        const state = JSON.parse((await tool('get_editor_state'))[0]!.text!) as { project: { name: string }; outline: unknown[] };
+        if (state.project.name !== 'vs_test') throw new Error(`MCP get_editor_state: ${JSON.stringify(state.project)}`);
+        const parts = JSON.parse((await tool('list_parts'))[0]!.text!) as { parts: Array<{ mesh: string; centre: [number, number] }> };
+        if (!parts.parts.length) throw new Error('MCP list_parts: no parts');
+        const [pu, pv] = parts.parts[0]!.centre;
+        const made = JSON.parse((await tool('edit_skin', { ops: [{ op: 'add', ref: 'a', layer: { type: 'shape', kind: 'rect', name: 'agent test', box: { x: pu, y: pv, w: 0.01, h: 0.01 }, material: { color: '#00ff00' } } }] }))[0]!.text!) as { refs: { a: string } };
+        const covers = JSON.parse((await tool('layer_parts', { ids: [made.refs.a] }))[0]!.text!) as Array<{ parts: Array<{ part: string }> }>;
+        if (covers[0]!.parts[0]!.part !== parts.parts[0]!.mesh) throw new Error(`MCP layer_parts: ${JSON.stringify(covers)} (expected ${parts.parts[0]!.mesh})`);
+        const pics = await tool('render_skin', { views: ['flat', 'left'], width: 256 });
+        if (pics.filter((c) => c.type === 'image' && c.data?.startsWith('iVBOR')).length !== 2) throw new Error('MCP render_skin: no PNGs');
+        await tool('undo');
+        const after = JSON.parse((await tool('get_editor_state'))[0]!.text!) as { outline: Array<{ id: string }> };
+        if (after.outline.some((o) => o.id === made.refs.a)) throw new Error('MCP undo: the layer is still there');
+        step(`agent (MCP) server: ${parts.parts.length} parts, edit / layer_parts / render / undo through ${agent.url}`);
         const errors = api.panels().flatMap((p) => p.webviewErrors);
         if (errors.length) throw new Error(`Webview errors in the skin editor:\n${errors.join('\n')}`);
         const problems = api.logLines.filter((l) => l.startsWith('ERROR') || l.startsWith('WARN skin'));

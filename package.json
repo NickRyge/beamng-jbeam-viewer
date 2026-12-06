@@ -62,6 +62,11 @@
         "command": "beamngViewer.open",
         "title": "Open Vehicle",
         "category": "BeamNG Viewer"
+      },
+      {
+        "command": "beamngViewer.agentSetup",
+        "title": "Set Up Agent Access (MCP)",
+        "category": "BeamNG Viewer"
       }
     ],
     "menus": {
@@ -135,6 +140,16 @@
           },
           "default": ["Car", "Truck", "Heavy Machinery"],
           "description": "Vehicle types (info.json \"Type\") listed in the Vehicles view and Pick Vehicle. Others: Prop, Trailer, Traffic, Debug. Vehicles your workspace mod touches are always listed."
+        },
+        "beamngViewer.agent.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Run the agent (MCP) server: an agent such as Claude Code can read and edit the open skin editor (localhost only, with a token). 'BeamNG Viewer: Set Up Agent Access (MCP)' copies the line that connects Claude Code."
+        },
+        "beamngViewer.agent.port": {
+          "type": "number",
+          "default": 47815,
+          "description": "Port of the agent (MCP) server on 127.0.0.1."
         }
       }
     }

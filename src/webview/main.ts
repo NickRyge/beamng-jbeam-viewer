@@ -26,6 +26,7 @@ import { SkinLayout } from './skinLayout';
 import { SkinPanel } from './skinPanel';
 import { SkinTools, TOOL_KEYS, type Handle, type SkinTool, type ToolHost } from './skinTools';
 import { encodePng, flipRows, SkinView } from './skinView';
+import { SkinAgent } from './agent';
 import { fontProblems, SkinFonts, TextBoxes } from './skinText';
 import { centre, groupTransform, mirrorPartNames, mirrorPartner, mirrorX, selectionAxes, type Vec3 } from './groupEdit';
 import { MeshLayer, type Instance, type MaterialInfo, type MeshTier, type ViewLayer } from './meshes';
@@ -1934,6 +1935,44 @@ function skinFileAction(action: SkinAction): void {
   renderHud();
 }
 
+/** The agent (MCP) tools' side in the editor (agent.ts, docs/agent-mcp.md). */
+const skinAgent = new SkinAgent({
+  ensureSkin: () => {
+    if (!data) return false;
+    if (!skinMode) setMode('skin');
+    return skinMode && !!skinDoc && !!skinInfo?.materials.length;
+  },
+  doc: () => skinDoc,
+  vehicle: () => (summary ? `${summary.model}${summary.config ? ` (${summary.config})` : ''}` : (skinDoc?.vehicle ?? '')),
+  project: () => ({ path: skinPath, dirty: skinDirty }),
+  selection: () => skinTools?.selection ?? [],
+  select: (ids) => skinTools?.select(ids),
+  edit: (fn) => skinHost.edit(fn),
+  undo: (steps) => {
+    let n = 0;
+    for (; n < steps && skinUndo.length; n++) undoSkin();
+    return n;
+  },
+  mirrorSelection: () => {
+    mirrorSkinSelection();
+    return skinNote;
+  },
+  parts: () => (skinInfo ? { tris: skinInfo.tris, hidden: [...hiddenUvMeshes].sort() } : undefined),
+  partner: (mesh) => partnerOfPart(mesh),
+  renderFlat: (w, h, guides) => {
+    skinRenderPending = true;
+    flushSkinRender();
+    return skinView!.renderImage(w, h, guides);
+  },
+  renderCar: (view, w, h) => {
+    skinRenderPending = true;
+    flushSkinRender();
+    return renderCarView(CAR_VIEWS[view as keyof typeof CAR_VIEWS], w, h);
+  },
+  encodePng,
+  fontsReady: () => (skinDoc ? skinFonts.whenReady(fontsUsed(skinDoc)) : Promise.resolve()),
+});
+
 /** The car views of Render PNGs: the camera's direction from the car (viewer space: +X the car's left, +Z its front, +Y up). */
 const CAR_VIEWS: Record<'left' | 'right' | 'front' | 'rear' | 'top', [number, number, number]> = {
   left: [1, 0, 0],
@@ -3610,6 +3649,13 @@ function handleMessage(m: HostToWebview): void {
       break;
     case 'skin/fontData':
       void skinFonts.onData(m.id, m.bytes, m.error);
+      break;
+    case 'agent/request':
+      // an agent's tool call (MCP, docs/agent-mcp.md), answered with the same id
+      skinAgent
+        .handle(m.req)
+        .then((result) => send({ type: 'agent/reply', id: m.id, ok: true, result }))
+        .catch((e: unknown) => send({ type: 'agent/reply', id: m.id, ok: false, error: e instanceof Error ? e.message : String(e) }));
       break;
     case 'skin/pairs':
       if (JSON.stringify(m.pairs) !== JSON.stringify(allPairs)) {

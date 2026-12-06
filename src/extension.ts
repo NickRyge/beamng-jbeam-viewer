@@ -26,6 +26,7 @@ import { namespaceOfPath } from './scene/reload';
 import { affectsView, Debouncer, planReload, type ChangeType, type FileChange } from './scene/reload';
 import type { DiagnosticMsg, MaterialMsg } from './protocol/messages';
 import { openPanels, ViewerPanel, type SkinRequest } from './viewer/ViewerPanel';
+import { AgentHost } from './agent/host';
 import type { HostToWebview, SkinAction } from './protocol/messages';
 import { ImageStore, readHistory, readProject, writeExport, writeHistory, writeProject, writeRenders } from './skin/files';
 import { faceBytes, scanFonts, type InstalledFace } from './skin/fontScan';
@@ -213,6 +214,8 @@ interface ViewSession {
   skinImages: ImageStore;
 }
 const sessions = new Set<ViewSession>();
+/** The agent (MCP) server: src/agent, docs/agent-mcp.md. */
+let agentHost: AgentHost | undefined;
 
 /** (Re)load a session against a mount. `reload` keeps the webview's camera/visibility/selection/layer. */
 function loadSession(s: ViewSession, m: Mounted, reload?: { changed: string[] }): Promise<void> {
@@ -367,6 +370,7 @@ async function openViewer(context: vscode.ExtensionContext, model: string, confi
       }
       postFocus(session);
     },
+    onAgentReply: (m) => agentHost?.onReply(m),
     onSkin: (msg) => {
       handleSkin(session, msg).catch((e) => {
         const message = e instanceof Error ? e.message : String(e);
@@ -797,6 +801,8 @@ export interface TestApi {
   skinCommand(action: SkinAction, opts?: { width?: number; data?: DataMode }): void;
   /** Performance probe in every open viewer: drag a shape for `ms` and log the frame timings. */
   skinProbe(ms: number): void;
+  /** The agent (MCP) server's address and token (undefined while it isn't listening). */
+  agentServer(): { url: string; token: string } | undefined;
 }
 
 export function activate(context: vscode.ExtensionContext): { testApi: TestApi } {
@@ -813,6 +819,17 @@ export function activate(context: vscode.ExtensionContext): { testApi: TestApi }
     show: (preserveFocus?: boolean) => channel.show(preserveFocus),
   };
   log.appendLine('BeamNG Viewer activated');
+  // the agent (MCP) server: an agent such as Claude Code works in the open skin editor through it
+  const agent = new AgentHost(context, log, () => [...sessions].map((s) => s.panel));
+  agentHost = agent;
+  void agent.start();
+  context.subscriptions.push(
+    agent,
+    vscode.commands.registerCommand('beamngViewer.agentSetup', () => agent.showSetup()),
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('beamngViewer.agent')) void agent.start();
+    }),
+  );
   problems = new IndexProblems();
   const cacheFile = path.join(context.globalStorageUri.fsPath, 'skim-cache.json');
   skimCache = JsonFileSkimCache.load(cacheFile).catch(() => new MemorySkimCache());
@@ -926,6 +943,7 @@ export function activate(context: vscode.ExtensionContext): { testApi: TestApi }
       skinProbe: (ms) => {
         for (const s of sessions) s.panel.post({ type: 'debug/skinProbe', ms });
       },
+      agentServer: () => (agent.url ? { url: agent.url, token: agent.token } : undefined),
     },
   };
 }

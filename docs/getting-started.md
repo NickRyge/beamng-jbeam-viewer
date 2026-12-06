@@ -36,6 +36,8 @@ To use a different mod, edit the last entry of `args` in `.vscode/launch.json`, 
 | `beamngViewer.gamePath` | `""` | Game install folder. When empty, the viewer tries common Steam paths (including `D:/Steam/...`). |
 | `beamngViewer.userFolder` | `""` | BeamNG user folder. When empty, uses `%LOCALAPPDATA%/BeamNG/BeamNG.drive/current`. Its `temp/vehicles` holds the game's compiled `.cdae` of mod meshes. |
 | `beamngViewer.extraMods` | `[]` | Extra mod folders or `.zip` files, layered above the game and below the workspace. Earlier entries win. |
+| `beamngViewer.agent.enabled` | `true` | Run the agent (MCP) server on 127.0.0.1 (token required) so an agent such as Claude Code can work in the open skin editor. See [agent-mcp.md](agent-mcp.md). |
+| `beamngViewer.agent.port` | `47815` | Its port. The command **BeamNG Viewer: Set Up Agent Access (MCP)** copies the `claude mcp add` line. |
 | `beamngViewer.vehicleTypes` | `["Car","Truck","Heavy Machinery"]` | `info.json` "Type" values listed in the Vehicles view and Pick Vehicle (others: Prop, Trailer, Traffic, Debug). Vehicles your workspace mod touches are always listed. |
 
 Layer priority: workspace folder(s) that contain `vehicles/` (100) > `extraMods` (50) > game zips (0).

@@ -20,6 +20,8 @@ export class ViewerPanel {
   private readonly panel: vscode.WebviewPanel;
   ready = false;
   disposed = false;
+  /** when the panel was last the active editor (the agent works on the most recent one) */
+  lastActive = Date.now();
   private pending: HostToWebview[] = [];
   /** Errors the webview reported (uncaught exceptions etc.). */
   readonly webviewErrors: string[] = [];
@@ -40,6 +42,7 @@ export class ViewerPanel {
       onMoveNodes?: (moves: Array<{ node: number; delta: [number, number, number] }>) => void;
       onEditPin?: (pinned: boolean) => void;
       onSkin?: (m: SkinRequest) => void;
+      onAgentReply?: (m: Extract<WebviewToHost, { type: 'agent/reply' }>) => void;
     },
   ) {
     this.panel = vscode.window.createWebviewPanel('beamngViewer', title, vscode.ViewColumn.Active, {
@@ -50,6 +53,9 @@ export class ViewerPanel {
     this.panel.webview.html = this.html();
     this.panel.webview.onDidReceiveMessage((m: WebviewToHost) => this.onMessage(m));
     openPanels.add(this);
+    this.panel.onDidChangeViewState((e) => {
+      if (e.webviewPanel.active) this.lastActive = Date.now();
+    });
     this.panel.onDidDispose(() => {
       this.disposed = true;
       openPanels.delete(this);
@@ -135,6 +141,9 @@ export class ViewerPanel {
       case 'skin/fontData':
       case 'skin/render':
         this.handlers.onSkin?.(m);
+        break;
+      case 'agent/reply':
+        this.handlers.onAgentReply?.(m);
         break;
       case 'capabilities':
         this.log.appendLine(`[webview] compressed texture support: ${m.compressed.join(', ') || 'none'}`);

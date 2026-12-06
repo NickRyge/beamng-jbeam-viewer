@@ -85,6 +85,14 @@ src/
                             <name>/renders/), write an export into
                             <project dir>/<name>/ after checking PNG sizes and the "never over a used texture" guard;
                             ImageStore (picture bytes of image layers: unique names, write to / read from <name>/images/)
+  skin/agentOps.ts          Agent operations on a skin document (pure): applyAgentOps (the edit_skin ops on a copy, checked by
+                            parseSkinDoc; refs "$name"), agentView (rounded layer JSON), layerOutline (id + group path)
+  agent/                    Agent (MCP) access to the skin editor, see docs/agent-mcp.md
+    mcpServer.ts            McpServer: MCP over HTTP on 127.0.0.1 (JSON-RPC, token, Origin/Host checks); no vscode
+    tools.ts                The MCP tools (skinTools) and guide resource; EditorBridge; no vscode
+    guide.ts                SKIN_GUIDE: how to make a skin with the editor, for the agent (keep in step with project.ts)
+    host.ts                 AgentHost (vscode): server from the settings, token, bridge to the active viewer's webview,
+                            the "Set Up Agent Access (MCP)" command
   protocol/
     messages.ts             Typed host <-> webview messages (PROTOCOL_VERSION)
   viewer/
@@ -97,6 +105,8 @@ src/
                             visibility, Problems tab, hover/click picking -> 'reveal'; JBeam mode (Render|JBeam switch,
                             edit bar, HUD, part overview, click cards, back/forward history, Frame / F, move gizmo -> edit/moveNodes); the extension
                             tracks the jbeam text cursor (cursorOf/postFocus/focusPart in extension.ts)
+    agent.ts                SkinAgent: the agent requests on the live skin editor (state, parts, layer parts, apply, render,
+                            mirror, select, undo); AgentContext is what main.ts hands in
     groupEdit.ts            E3 math (pure): group transform about a pivot, mirror partners (l/r name, else -x), centre
     skinEdit.ts             shapePath (shape -> Path2D in image pixels); SkinRaster: draws a skin document per map (colour/metallic/roughness) into live CanvasTextures
                             at the live quality's width (LIVE_QUALITY; capped at the export size and the GPU limit)

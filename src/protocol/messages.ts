@@ -301,6 +301,8 @@ export type HostToWebview =
   | { type: 'skin/fonts'; faces: FontListEntry[] }
   /** One face's bytes (answer to skin/fontData): a font file of its own; error: it can't be read. */
   | { type: 'skin/fontData'; id: number; bytes?: Uint8Array; error?: string }
+  /** An agent's request (MCP) for the skin editor; the webview answers with 'agent/reply' and the same id. */
+  | { type: 'agent/request'; id: number; req: AgentRequest }
   /**
    * Answer to a skin file action. ok false + cancelled: the user closed a dialog. open/new: `doc` is the
    * document to edit (new: null = a blank skin). save/export: `path` is the project file; export: `files` written.
@@ -328,6 +330,21 @@ export type HostToWebview =
       /** save: it was an autosave */
       auto?: boolean;
     };
+
+/**
+ * A request from the agent (MCP tools, src/agent/tools.ts) to the skin editor; answered by 'agent/reply'.
+ * See docs/agent-mcp.md.
+ */
+export type AgentRequest =
+  | { op: 'state'; layers: boolean }
+  | { op: 'layers'; ids: string[] }
+  | { op: 'parts' }
+  | { op: 'layerParts'; ids?: string[] }
+  | { op: 'render'; views: string[]; width: number }
+  | { op: 'apply'; ops: unknown }
+  | { op: 'mirror'; ids: string[] }
+  | { op: 'select'; ids: string[] }
+  | { op: 'undo'; steps: number };
 
 export type WebviewToHost =
   | { type: 'ready'; version: number }
@@ -371,6 +388,8 @@ export type WebviewToHost =
   | { type: 'skin/fonts'; refresh?: boolean }
   /** The bytes of one listed face. */
   | { type: 'skin/fontData'; id: number }
+  /** The answer to 'agent/request': a JSON-able result (render: PNG bytes, turned into base64 by the host) or an error. */
+  | { type: 'agent/reply'; id: number; ok: boolean; result?: unknown; error?: string }
   /** Write rendered pictures (the flat skin, the car from fixed cameras) into the project's <name>/renders/ folder. */
   | { type: 'skin/render'; path: string; files: Array<{ name: string; bytes: Uint8Array }> }
   /** Write the rasterized maps (PNG bytes) into the saved project's export folder. */

@@ -3,7 +3,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { PROTOCOL_VERSION, type EditFocusMsg, type HostToWebview, type MeshDataMsg, type WebviewToHost } from '../../src/protocol/messages';
+import { PROTOCOL_VERSION, type AgentRequest, type EditFocusMsg, type HostToWebview, type MeshDataMsg, type WebviewToHost } from '../../src/protocol/messages';
 import type { SkinDoc } from '../../src/skin/project';
 import { findBrowser, WebviewHarness } from './harness';
 
@@ -3314,6 +3314,83 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(((await h.state()) as unknown as { skin: { tool: string } }).skin.tool).toBe('rect');
     await h.page.keyboard.press('v');
 
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    expect(h.problems()).toEqual([]);
+  }, 30_000);
+
+  it('Agent (MCP) requests: state enters Skin mode; parts, edit as one undo step with refs, what parts a layer covers, renders as PNG, errors change nothing, select, undo', async () => {
+    type V = { __beamngViewer: { setMode(m: string): void } };
+    type Reply = { ok: boolean; result?: any; error?: string };
+    let seq = 9000;
+    const ask = async (req: AgentRequest): Promise<Reply> => {
+      const id = ++seq;
+      const from = h.fromWebview.length;
+      await h.send({ type: 'agent/request', id, req });
+      for (let i = 0; i < 400; i++) {
+        const m = h.fromWebview.slice(from).find((x) => x.type === 'agent/reply' && x.id === id) as Reply | undefined;
+        if (m) return m;
+        await h.page.waitForTimeout(25);
+      }
+      throw new Error(`no agent/reply to ${req.op}`);
+    };
+    type Skin = { doc: SkinDoc; selection: string[]; undo: number; mode: boolean };
+    const skin = async () => ((await h.state()) as unknown as { skin: Skin }).skin;
+    for (const m of MESSAGES) await h.send(m);
+    await h.nextFrames(2);
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    // the first request takes the viewer into Skin mode
+    let r = await ask({ op: 'state', layers: false });
+    expect(r).toMatchObject({ ok: true });
+    expect((await skin()).mode).toBe(true);
+    const doc: SkinDoc = { version: 1, name: 'agent', vehicle: 'fixture', width: 2048, height: 1024, background: { color: '#ffffff', metallic: 0, roughness: 0.5 }, layers: [] };
+    await h.send({ type: 'skin/result', action: 'open', ok: true, doc });
+    await h.nextFrames(1);
+    r = await ask({ op: 'state', layers: true });
+    expect(r.result).toMatchObject({ project: { name: 'agent', width: 2048, height: 1024, file: null }, outline: [], layers: [] });
+    // the parts: the fixture's skin mesh with its UV bounds
+    r = await ask({ op: 'parts' });
+    const part = r.result.parts[0] as { mesh: string; uvBox: number[]; centre: number[]; share: number };
+    expect(part.mesh).toBe('skinned');
+    expect(part.share).toBeGreaterThan(0);
+    const [cu, cv] = part.centre as [number, number];
+    // one call: a group clipped to the part, a rectangle in it (through the ref), and one far off the parts
+    const undo0 = (await skin()).undo;
+    r = await ask({
+      op: 'apply',
+      ops: [
+        { op: 'add', ref: 'g', layer: { type: 'group', name: 'On skinned', clip: { parts: ['skinned'] } } },
+        { op: 'add', parent: '$g', ref: 'r', layer: { type: 'shape', kind: 'rect', box: { x: cu, y: cv, w: 0.02, h: 0.02 }, material: { color: '#0000ff' } } },
+        { op: 'add', layer: { type: 'shape', kind: 'ellipse', name: 'Off the car', box: { x: 0.99, y: 0.99, w: 0.01, h: 0.01 } } },
+      ],
+    });
+    expect(r.ok).toBe(true);
+    let s = await skin();
+    expect(s.undo).toBe(undo0 + 1);
+    expect(s.selection).toEqual(r.result.made);
+    expect(s.doc.layers.map((l) => l.name)).toEqual(['On skinned', 'Off the car']);
+    const rid = r.result.refs.r as string;
+    // which parts each layer lies over
+    r = await ask({ op: 'layerParts' });
+    const lp = r.result as Array<{ id: string; name: string; parts: Array<{ part: string; share: number }> }>;
+    expect(lp.find((x) => x.id === rid)!.parts[0]).toEqual({ part: 'skinned', share: 1 });
+    expect(lp.find((x) => x.name === 'Off the car')!.parts[0]!.part).toMatch(/no part/);
+    // renders: PNGs of the asked size
+    r = await ask({ op: 'render', views: ['flat_mask', 'left'], width: 512 });
+    const ims = r.result.images as Array<{ view: string; width: number; height: number; bytes: unknown }>;
+    expect(ims.map((x) => [x.view, x.width, x.height])).toEqual([['flat_mask', 512, 256], ['left', 512, 288]]);
+    const b0 = Object.values(ims[0]!.bytes as Record<string, number>).slice(0, 4);
+    expect(b0).toEqual([0x89, 0x50, 0x4e, 0x47]);
+    // a wrong operation: nothing changes, the reason comes back
+    r = await ask({ op: 'apply', ops: [{ op: 'rename', id: rid, name: 'ok' }, { op: 'delete', id: 'nope' }] });
+    expect(r).toMatchObject({ ok: false, error: expect.stringContaining('Nothing changed: ops[1].id: no layer "nope"') });
+    expect((await skin()).undo).toBe(undo0 + 1);
+    // select and undo
+    r = await ask({ op: 'select', ids: [rid] });
+    expect((await skin()).selection).toEqual([rid]);
+    r = await ask({ op: 'undo', steps: 1 });
+    expect(r.result).toEqual({ undone: 1 });
+    s = await skin();
+    expect(s.doc.layers).toEqual([]);
     await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
     expect(h.problems()).toEqual([]);
   }, 30_000);
