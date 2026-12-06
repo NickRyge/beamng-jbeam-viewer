@@ -266,5 +266,6 @@ _Last updated: 2026-12-05_
 4. **Skin texture quality** picker for the live preview (only the skin canvases): low / medium / high / native.
 5. **Draw on one part:** click a mesh, and everything placed there is clipped to that part (hidden where it sticks out).
 6. **Mirror across the car:** UV maps are often not symmetrical, so no half-width flip. Through the 3D model and/or preconfigured part pairs per vehicle, with the user able to set which parts go together.
+- **Performance pass (2026-12-06, user: GPU coil whine in a 1 s on / 1 s off pulse with the Skin view open, maybe the car view too).** Cause: the webview drew the car, the flat skin and both 2D overlays every frame, even idle. Now it **renders on demand** (`src/webview/frame.ts`): a frame is drawn only after an input event, a host message, a resize, a texture arriving, a waiting skin change, while the camera still moves (damping) or while locate markers blink. Next, if needed: skip mipmap rebuilds while dragging.
 - Parked: Edit on car works but is laggy and buggy (user, 2026-11-30); revisit after the pass.
 - After the pass: S6 agent functions (CLI/MCP), named regions, render to PNG. Still awaiting the user's check: E2, triangles, E3, and copy/paste of layers in VS Code by hand. E4 is deferred. Later ideas are in [ideas.md](ideas.md).

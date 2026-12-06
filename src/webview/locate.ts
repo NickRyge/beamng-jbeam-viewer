@@ -1,6 +1,7 @@
 // "Where is this?" markers for the skin editor: Ctrl+click a spot on the car or on the flat skin, and the same
 // spot blinks in both views. One ring sprite per spot, drawn on top of everything; blinks, then stays until cleared.
 import * as THREE from 'three';
+import { invalidate } from './frame';
 
 /** How long the markers blink before they stay steady (ms). */
 export const BLINK_MS = 3000;
@@ -54,10 +55,17 @@ export class LocateMarkers {
       this.group.add(s);
     }
     this.start = performance.now();
+    invalidate();
   }
 
   clear(): void {
     this.group.clear();
+    invalidate();
+  }
+
+  /** Still blinking: the views keep drawing until it stops. */
+  get blinking(): boolean {
+    return this.group.children.length > 0 && performance.now() - this.start < BLINK_MS + 100;
   }
 
   get count(): number {

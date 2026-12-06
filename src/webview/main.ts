@@ -21,6 +21,7 @@ import { MirrorError, mirrorLayer, partnerNames, remirror, type MirrorPlace } fr
 import { ANY_PART, pairOf, pairPartners, setPair, type AllPartPairs, type PartPairs } from '../skin/partPairs';
 import { clipGroupOf, effectiveFlags, EXPORT_WIDTHS, findLayer, groupLayers, idMaker, imageFiles, insertLayers, mirrorOf, walkLayers, LAYER_CLIP_MARK, outermost, parseLayerClip, type LayerClip, type SkinGroup, type SkinLayer, type SkinPreset } from '../skin/project';
 import { LocateMarkers } from './locate';
+import { invalidate, takeFrame } from './frame';
 import { SkinLayout } from './skinLayout';
 import { SkinPanel } from './skinPanel';
 import { SkinTools, TOOL_KEYS, type Handle, type SkinTool, type ToolHost } from './skinTools';
@@ -187,6 +188,7 @@ function resize(): void {
   renderer.setSize(w, h, false);
   camera.aspect = w / Math.max(h, 1);
   camera.updateProjectionMatrix();
+  invalidate();
 }
 window.addEventListener('resize', resize);
 resize();
@@ -218,11 +220,24 @@ function timed<T>(key: string, fn: () => T): T {
   return r;
 }
 
+// Render on demand (frame.ts): any input, host message or resize asks for frames; so do a moving camera
+// (damping), blinking markers and a waiting skin change. Idle, nothing is drawn.
+for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointerout', 'wheel', 'keydown', 'keyup', 'input', 'change', 'click']) {
+  window.addEventListener(type, invalidate, { capture: true, passive: true });
+}
+// back from a hidden tab: draw again
+document.addEventListener('visibilitychange', invalidate);
+window.addEventListener('focus', invalidate);
 renderer.setAnimationLoop(() => {
+  const moving = controls.update();
+  const blinking = carLocate.blinking || !!skinView?.locate.blinking;
+  if (!takeFrame() && !moving && !blinking && !(skinMode && skinRenderPending)) {
+    lastFrame = 0;
+    return;
+  }
   const now = performance.now();
   if (lastFrame) perf.frame = perf.frame === undefined ? now - lastFrame : perf.frame * 0.9 + (now - lastFrame) * 0.1;
   lastFrame = now;
-  controls.update();
   updateClipPlanes();
   carLocate.update();
   // the skin canvases first, so the car and the flat view show the same state
@@ -2990,6 +3005,7 @@ for (const cb of [showNodes, showBeams, colorByPart, showMeshes, showHidden, sho
 
 // ---------------------------------------------------------------- messages
 window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
+  invalidate();
   try {
     handleMessage(ev.data);
   } catch (e) {

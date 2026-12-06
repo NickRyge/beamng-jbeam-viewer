@@ -2,6 +2,7 @@
 // each WebGL context needs its own texture objects).
 import * as THREE from 'three';
 import type { TextureMsg } from '../protocol/messages';
+import { invalidate } from './frame';
 
 const FORMATS: Record<string, { format: THREE.CompressedPixelFormat; ext: string }> = {
   bc1: { format: THREE.RGBA_S3TC_DXT1_Format, ext: 'WEBGL_compressed_texture_s3tc' },
@@ -68,5 +69,6 @@ export async function makeTexture(
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
   tex.needsUpdate = true;
+  invalidate(); // the caller binds it before the next frame
   return tex;
 }
