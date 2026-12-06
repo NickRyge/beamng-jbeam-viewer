@@ -1108,6 +1108,8 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     const save = await next('skin/save', at);
     expect(save.path).toBeUndefined();
     expect(save.doc.background).toEqual({ color: '#336699', metallic: 1, roughness: 0.2 });
+    // the undo steps go along, for the history file next to the project
+    expect(save.history?.undo.length).toBeGreaterThan(0);
     at = h.fromWebview.length;
     await result({ action: 'save', ok: true, path: 'C:\\mods\\police\\skins\\test.skin.json', doc: { ...save.doc, name: 'test' } });
     let exp = await next('skin/export', at);
@@ -1124,12 +1126,15 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(s.doc.name).toBe('test');
     expect(s.note).toBe('Exported 3 PNGs to C:\\mods\\police\\skins\\test: test.png, test_metallic.png, test_roughness.png');
 
-    // a saved project exports straight away; grey data maps
+    // a saved project is saved again by every export (to its own file, no dialog); grey data maps
     await set('skinData', 'grey');
     at = h.fromWebview.length;
     await h.page.click('#skinExport');
+    const again = await next('skin/save', at);
+    expect([again.path, again.saveAs, again.auto]).toEqual(['C:\\mods\\police\\skins\\test.skin.json', false, undefined]);
+    expect(h.fromWebview.slice(at).some((m) => m.type === 'skin/export')).toBe(false);
+    await result({ action: 'save', ok: true, path: again.path, doc: again.doc });
     exp = await next('skin/export', at);
-    expect(h.fromWebview.slice(at).some((m) => m.type === 'skin/save')).toBe(false);
     expect(await pixel(exp.files[1]!.bytes)).toEqual([255, 255, 255, 255, 1024, h2]);
     await result({ action: 'export', ok: true, path: exp.path, files: [] });
 
@@ -1147,17 +1152,28 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(await h.page.locator('#skinColor').inputValue()).toBe('#00ff00');
     expect(s.note).toBe('Opened other.skin.json (made for fixture)');
 
-    // New with unsaved changes: the host asks; cancelled keeps everything, confirmed gives a blank skin
+    // New on a saved project with changes: they're saved first, nothing to ask
     await set('skinColor', '#123456');
+    at = h.fromWebview.length;
+    await h.page.click('#skinNew');
+    const before = await next('skin/save', at);
+    expect([before.auto, before.path, before.doc.background.color]).toEqual([true, '/m/skins/other.skin.json', '#123456']);
+    expect((await next('skin/new', at)).dirty).toBe(false);
+    await result({ action: 'new', ok: true, doc: null });
+    s = await skin();
+    expect([s.dirty, s.path, s.doc.name, s.doc.background.color]).toEqual([false, undefined, 'new_skin', '#ffffff']);
+    // the answer for the project that was closed changes nothing
+    await result({ action: 'save', ok: true, auto: true, path: '/m/skins/other.skin.json', doc: { ...before.doc, name: 'other' } });
+    expect([(await skin()).path, (await skin()).doc.name]).toEqual([undefined, 'new_skin']);
+
+    // New on a never-saved project with changes: the host asks; cancelled keeps everything
+    await set('skinColor', '#654321');
     at = h.fromWebview.length;
     await h.page.click('#skinNew');
     expect((await next('skin/new', at)).dirty).toBe(true);
     await result({ action: 'new', ok: false, cancelled: true });
     s = await skin();
-    expect([s.dirty, s.doc.background.color, s.note]).toEqual([true, '#123456', '']);
-    await result({ action: 'new', ok: true, doc: null });
-    s = await skin();
-    expect([s.dirty, s.path, s.doc.name, s.doc.background.color]).toEqual([false, undefined, 'new_skin', '#ffffff']);
+    expect([s.dirty, s.doc.background.color, s.note]).toEqual([true, '#654321', '']);
 
     // a failed save is shown, not swallowed; Save as from the host (the VS Code test path)
     at = h.fromWebview.length;
@@ -1170,6 +1186,67 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect((await next('skin/save', at)).saveAs).toBe(true);
     await result({ action: 'saveAs', ok: false, cancelled: true });
     expect(await h.page.locator('#hud').innerText()).toContain('🎨 new_skin (not saved)');
+
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    expect(h.problems()).toEqual([]);
+  }, 60_000);
+
+  it('Skin autosave + history file: a saved project saves itself after a change (not mid-change) with its undo steps; reopened, undo goes on', async () => {
+    type V = { __beamngViewer: { setMode(m: string): void } };
+    type SkinFile = { doc: SkinDoc; path?: string; dirty: boolean; note: string; undo: number; redo: number };
+    const skin = async () => ((await h.state()) as unknown as { skin: SkinFile }).skin;
+    const hud = () => h.page.locator('#hud').innerText();
+    const saves = (from: number) => h.fromWebview.slice(from).filter((m): m is Extract<WebviewToHost, { type: 'skin/save' }> => m.type === 'skin/save');
+    const bg = (color: string) => ({ color, metallic: 0, roughness: 0.5 });
+    const snap = (color: string) => JSON.stringify({ width: 1024, height: 512, background: bg(color), layers: [] });
+
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    const doc: SkinDoc = { version: 1, name: 'auto', vehicle: 'fixture', width: 1024, height: 512, background: bg('#0000ff'), layers: [] };
+    // opened with its history file: two steps to undo (red, then green), one to redo (yellow)
+    await h.send({ type: 'skin/result', action: 'open', ok: true, path: 'D:/mods/police/skins/auto.skin.json', doc, history: { undo: [snap('#ff0000'), snap('#00ff00')], redo: [snap('#ffff00')] } });
+    await h.nextFrames(1);
+    let s = await skin();
+    expect([s.undo, s.redo, s.dirty]).toEqual([2, 1, false]);
+    expect(await hud()).toContain('🎨 auto · saved');
+
+    // a colour still being picked is not saved, however long it takes
+    const at = h.fromWebview.length;
+    const colour = h.page.locator('#skinColor');
+    await colour.evaluate((el: HTMLInputElement) => {
+      el.value = '#808080';
+      el.dispatchEvent(new Event('input'));
+    });
+    expect(await hud()).toContain('🎨 auto · saving…');
+    await h.page.waitForTimeout(2500);
+    expect(saves(at)).toEqual([]);
+    // picked: saved by itself shortly after, with the undo steps (a new one on top; the redo step is gone)
+    await colour.evaluate((el: HTMLInputElement) => el.dispatchEvent(new Event('change')));
+    for (let i = 0; i < 160 && !saves(at).length; i++) await h.page.waitForTimeout(25);
+    const [save, ...more] = saves(at);
+    expect(more).toEqual([]);
+    expect([save!.auto, save!.path, save!.saveAs, save!.doc.background.color]).toEqual([true, 'D:/mods/police/skins/auto.skin.json', false, '#808080']);
+    expect(save!.history).toEqual({ undo: [snap('#ff0000'), snap('#00ff00'), snap('#0000ff')], redo: [] });
+    // changed again while it was being written: still unsaved when the answer comes, and saved again
+    const at2 = h.fromWebview.length;
+    await h.page.locator('#skinUndo').click();
+    await h.send({ type: 'skin/result', action: 'save', ok: true, auto: true, path: save!.path, doc: save!.doc });
+    await h.nextFrames(1);
+    s = await skin();
+    expect([s.dirty, s.doc.background.color]).toEqual([true, '#0000ff']);
+    expect(s.note).not.toMatch(/Saved/); // an autosave says nothing (the project line says saved)
+    for (let i = 0; i < 160 && !saves(at2).length; i++) await h.page.waitForTimeout(25);
+    expect(saves(at2)[0]).toMatchObject({ auto: true, history: { undo: [snap('#ff0000'), snap('#00ff00')], redo: [snap('#808080')] } });
+    await h.send({ type: 'skin/result', action: 'save', ok: true, auto: true, path: save!.path, doc: saves(at2)[0]!.doc });
+    await h.nextFrames(1);
+    expect((await skin()).dirty).toBe(false);
+    // and the steps from the file undo like any other: back to green, then red
+    await h.page.locator('#skinUndo').click();
+    await h.page.locator('#skinUndo').click();
+    expect((await skin()).doc.background.color).toBe('#ff0000');
+    // a failed autosave is shown
+    await h.send({ type: 'skin/result', action: 'save', ok: false, auto: true, path: save!.path, message: 'disk full' });
+    await h.nextFrames(1);
+    expect((await skin()).note).toBe('⚠ Autosave failed: disk full');
 
     await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
     expect(h.problems()).toEqual([]);
@@ -3206,6 +3283,11 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.nextFrames(2);
     const at = h.fromWebview.length;
     await h.page.click('#skinRender');
+    // saved first (to its own file), then rendered
+    const saved = await next('skin/save', at);
+    expect([saved.path, saved.saveAs]).toEqual(['D:/mods/police/skins/police.skin.json', false]);
+    expect(h.fromWebview.slice(at).some((m) => m.type === 'skin/render')).toBe(false);
+    await h.send({ type: 'skin/result', action: 'save', ok: true, path: saved.path, doc: saved.doc });
     const r = await next('skin/render', at);
     expect(r.path).toBe('D:/mods/police/skins/police.skin.json');
     expect(r.files.map((f) => f.name)).toEqual(['police_flat.png', 'police_flat_mask.png', ...['left', 'right', 'front', 'rear', 'top'].map((v) => `police_car_${v}.png`)]);

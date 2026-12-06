@@ -80,7 +80,8 @@ src/
   skin/transform.ts         Skin geometry in document pixels (pure): extent with repeats, resize a box by a handle, rotate/scale layers about a
                             pivot, flip h/v in place (drawn bounds with repeats; a picture's flip flag), polygon point move/insert/remove,
                             placement (centre/size/rotation) get/set
-  skin/files.ts             Skin project files on disk (no vscode): save/open the .skin.json, writeRenders (pictures into
+  skin/files.ts             Skin project files on disk (no vscode): save/open the .skin.json (writeFileSafely: temp file +
+                            rename), the undo history <name>/history.json (write/readHistory), writeRenders (pictures into
                             <name>/renders/), write an export into
                             <project dir>/<name>/ after checking PNG sizes and the "never over a used texture" guard;
                             ImageStore (picture bytes of image layers: unique names, write to / read from <name>/images/)

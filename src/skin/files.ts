@@ -2,14 +2,63 @@
 // Exports go into a folder next to the project, named after it, and never over a file the vehicle uses.
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { exportFileNames, imageFiles, IMAGES_DIR, nameFromFile, parseSkinDoc, safeImageName, serializeSkinDoc, SKIN_MAPS, type SkinDoc, type SkinMap } from './project';
+import {
+  exportFileNames,
+  imageFiles,
+  IMAGES_DIR,
+  nameFromFile,
+  parseSkinDoc,
+  parseSkinHistory,
+  safeImageName,
+  serializeSkinDoc,
+  serializeSkinHistory,
+  SKIN_MAPS,
+  type SkinDoc,
+  type SkinHistory,
+  type SkinMap,
+} from './project';
+
+/**
+ * Write a file whole or not at all: into a temporary file next to it, then renamed over it, so a crash or a full
+ * disk mid-write leaves the old file (autosave writes often). Where the rename is refused (the file held open
+ * elsewhere on Windows), it is written in place.
+ */
+export async function writeFileSafely(file: string, data: string | Uint8Array): Promise<void> {
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  await fs.writeFile(tmp, data);
+  try {
+    await fs.rename(tmp, file);
+  } catch {
+    await fs.rm(tmp, { force: true });
+    await fs.writeFile(file, data);
+  }
+}
 
 /** Write the project file; the project takes the file's name. Returns the document as written. */
 export async function writeProject(file: string, doc: SkinDoc): Promise<SkinDoc> {
   const saved: SkinDoc = { ...doc, name: nameFromFile(file) };
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  await fs.writeFile(file, serializeSkinDoc(saved), 'utf8');
+  await writeFileSafely(file, serializeSkinDoc(saved));
   return saved;
+}
+
+/** The undo history of a project: `<dir>/<name>/history.json`, next to its images and exports. */
+export function historyFile(projectFile: string): string {
+  return path.join(exportDir(projectFile), 'history.json');
+}
+
+/** Save the newest undo / redo steps next to the project (so undo still works after closing or a crash). */
+export async function writeHistory(projectFile: string, h: SkinHistory): Promise<void> {
+  await writeFileSafely(historyFile(projectFile), serializeSkinHistory(h));
+}
+
+/** The saved undo history of a project (empty if there is none, or it doesn't fit the project). */
+export async function readHistory(projectFile: string, doc: SkinDoc): Promise<SkinHistory> {
+  try {
+    return parseSkinHistory(await fs.readFile(historyFile(projectFile), 'utf8'), doc);
+  } catch {
+    return { undo: [], redo: [] };
+  }
 }
 
 /** Read and check a project file; the project takes the file's name. */

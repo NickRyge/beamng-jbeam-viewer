@@ -815,3 +815,55 @@ export function serializeSkinDoc(doc: SkinDoc): string {
   const d: SkinDoc = { version: 1, name: doc.name, vehicle: doc.vehicle, width: doc.width, height: doc.height, background: doc.background, layers: doc.layers };
   return `${JSON.stringify(d, null, 2)}\n`;
 }
+
+// ---------------------------------------------------------------- history file
+
+/** Undo steps kept on disk next to the project (the editor keeps more while it runs). */
+export const HISTORY_STEPS = 30;
+
+/**
+ * Undo / redo steps: each a document snapshot (size, background, layers) as JSON text, oldest first; the last
+ * undo step is the one Ctrl+Z goes back to, the last redo step the one Ctrl+Y brings back.
+ */
+export interface SkinHistory {
+  undo: string[];
+  redo: string[];
+}
+
+/** The snapshot of a document an undo step holds (the same in the editor and the history file). */
+export function skinSnapshot(d: Pick<SkinDoc, 'width' | 'height' | 'background' | 'layers'>): string {
+  return JSON.stringify({ width: d.width, height: d.height, background: d.background, layers: d.layers });
+}
+
+/** The history file's text: the newest HISTORY_STEPS of each list, as JSON objects (readable, diffable). */
+export function serializeSkinHistory(h: SkinHistory): string {
+  const steps = (l: string[]) => l.slice(-HISTORY_STEPS).map((s) => JSON.parse(s) as unknown);
+  return `${JSON.stringify({ version: 1, undo: steps(h.undo), redo: steps(h.redo) })}\n`;
+}
+
+/**
+ * Read a history file for a project. Each step is checked like a project file; a bad step ends its list there
+ * (the steps before it can't be reached without it), so only the newest good ones are kept. A missing or broken
+ * file is an empty history, never an error: the project itself is what matters.
+ */
+export function parseSkinHistory(text: string, doc: Pick<SkinDoc, 'name' | 'vehicle'>): SkinHistory {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return { undo: [], redo: [] };
+  }
+  const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  if (o.version !== 1) return { undo: [], redo: [] };
+  const list = (v: unknown): string[] => {
+    if (!Array.isArray(v)) return [];
+    const out: string[] = [];
+    for (const step of v.slice(-HISTORY_STEPS)) {
+      const r = step && typeof step === 'object' ? parseSkinDoc(JSON.stringify({ ...step, version: 1, name: doc.name, vehicle: doc.vehicle })) : undefined;
+      if (r && 'doc' in r) out.push(skinSnapshot(r.doc));
+      else out.length = 0; // a bad step: drop it and everything older
+    }
+    return out;
+  };
+  return { undo: list(o.undo), redo: list(o.redo) };
+}

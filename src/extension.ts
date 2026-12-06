@@ -27,7 +27,7 @@ import { affectsView, Debouncer, planReload, type ChangeType, type FileChange } 
 import type { DiagnosticMsg, MaterialMsg } from './protocol/messages';
 import { openPanels, ViewerPanel, type SkinRequest } from './viewer/ViewerPanel';
 import type { HostToWebview, SkinAction } from './protocol/messages';
-import { ImageStore, readProject, writeExport, writeProject, writeRenders } from './skin/files';
+import { ImageStore, readHistory, readProject, writeExport, writeHistory, writeProject, writeRenders } from './skin/files';
 import { faceBytes, scanFonts, type InstalledFace } from './skin/fontScan';
 import { parsePartPairs, type AllPartPairs, type PartPairs } from './skin/partPairs';
 import { BUILTIN_PRESETS, IMAGE_EXTS, parsePresets, PROJECT_EXT, type DataMode, type SkinPreset } from './skin/project';
@@ -591,8 +591,9 @@ async function handleSkin(s: ViewSession, m: SkinRequest): Promise<void> {
       const other = r.doc.vehicle.toLowerCase() !== s.model.toLowerCase();
       const { images, missing } = await s.skinImages.readFor(uri.fsPath, r.doc);
       const notes = [other ? `made for ${r.doc.vehicle}, shown on ${s.model}` : '', missing.length ? `pictures not found in images/: ${missing.join(', ')}` : ''].filter(Boolean);
-      log.appendLine(`Opened skin project ${uri.fsPath}${notes.length ? ` (${notes.join('; ')})` : ''}`);
-      return reply({ action, ok: true, path: uri.fsPath, doc: r.doc, images, missing, message: notes.join('; ') || undefined });
+      const history = await readHistory(uri.fsPath, r.doc);
+      log.appendLine(`Opened skin project ${uri.fsPath}${notes.length ? ` (${notes.join('; ')})` : ''}; ${history.undo.length} undo step(s) saved with it`);
+      return reply({ action, ok: true, path: uri.fsPath, doc: r.doc, images, missing, history, message: notes.join('; ') || undefined });
     }
     case 'skin/savePreset': {
       const name = m.preset.name.trim();
@@ -647,10 +648,18 @@ async function handleSkin(s: ViewSession, m: SkinRequest): Promise<void> {
         if (!uri) return reply({ action, ok: false, cancelled: true });
         file = uri.fsPath;
       }
-      const doc = await writeProject(file, m.doc);
-      const { written, missing } = await s.skinImages.writeFor(file, doc);
-      log.appendLine(`Saved skin project ${file}${written.length ? ` + ${written.length} picture(s)` : ''}${missing.length ? ` (no picture for ${missing.join(', ')})` : ''}`);
-      return reply({ action, ok: true, path: file, doc, missing, message: missing.length ? `no picture for ${missing.join(', ')}` : undefined });
+      try {
+        const doc = await writeProject(file, m.doc);
+        const { written, missing } = await s.skinImages.writeFor(file, doc);
+        if (m.history) await writeHistory(file, m.history);
+        log.appendLine(
+          `${m.auto ? 'Autosaved' : 'Saved'} skin project ${file}${written.length ? ` + ${written.length} picture(s)` : ''}${missing.length ? ` (no picture for ${missing.join(', ')})` : ''}`,
+        );
+        return reply({ action, ok: true, auto: m.auto, path: file, doc, missing, message: missing.length ? `no picture for ${missing.join(', ')}` : undefined });
+      } catch (e) {
+        log.appendLine(`Saving skin project ${file} failed: ${e instanceof Error ? e.message : String(e)}`);
+        return reply({ action, ok: false, auto: m.auto, path: file, message: e instanceof Error ? e.message : String(e) });
+      }
     }
     case 'skin/render': {
       const files = await writeRenders(

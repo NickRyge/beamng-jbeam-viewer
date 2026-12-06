@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { exportDir, ImageStore, imageKind, pngSize, readProject, writeExport, writeProject, writeRenders } from '../src/skin/files';
+import { exportDir, historyFile, ImageStore, imageKind, pngSize, readHistory, readProject, writeExport, writeHistory, writeProject, writeRenders } from '../src/skin/files';
 import {
   ancestors,
   blankSkin,
@@ -10,6 +10,7 @@ import {
   effectiveFlags,
   exportFileNames,
   groupLayers,
+  HISTORY_STEPS,
   idMaker,
   imageFiles,
   insertLayers,
@@ -19,9 +20,12 @@ import {
   outermost,
   parseLayerClip,
   parseSkinDoc,
+  parseSkinHistory,
   safeImageName,
   safeName,
   serializeSkinDoc,
+  serializeSkinHistory,
+  skinSnapshot,
   ungroupLayers,
   type SkinDoc,
   type SkinLayer,
@@ -304,5 +308,40 @@ describe('skin project files', () => {
     expect(pngSize(fs.readFileSync(written[1]!))).toEqual({ width: 32, height: 18 });
     await expect(writeRenders(file, [{ name: '../escape.png', bytes: fakePng(1, 1) }])).rejects.toThrow('plain PNG file name');
     await expect(writeRenders(file, [{ name: 'x.png', bytes: new Uint8Array(40) }])).rejects.toThrow('not a PNG');
+  });
+});
+
+describe('skin project history file', () => {
+  const docWith = (color: string): SkinDoc => ({ ...blankSkin('car', 2, 1024), background: { color, metallic: 0, roughness: 0.5 } });
+  const step = (color: string) => skinSnapshot(docWith(color));
+
+  it('keeps the newest 30 undo and redo steps, and reads them back as the editor holds them', () => {
+    const undo = Array.from({ length: 40 }, (_, i) => step(`#0000${(i + 16).toString(16)}`));
+    const redo = [step('#ff0000')];
+    const back = parseSkinHistory(serializeSkinHistory({ undo, redo }), docWith('#ffffff'));
+    expect(back.undo).toEqual(undo.slice(-HISTORY_STEPS));
+    expect(back.redo).toEqual(redo);
+  });
+
+  it('a bad step drops it and everything older (those can not be reached without it); a broken file is no history', () => {
+    const o = JSON.parse(serializeSkinHistory({ undo: [step('#000001'), step('#000002'), step('#000003')], redo: [] })) as { undo: Array<Record<string, unknown>> };
+    o.undo[1]!.width = -5;
+    expect(parseSkinHistory(JSON.stringify(o), docWith('#ffffff')).undo).toEqual([step('#000003')]);
+    expect(parseSkinHistory('{ not json', docWith('#ffffff'))).toEqual({ undo: [], redo: [] });
+    expect(parseSkinHistory('{"version":7,"undo":[]}', docWith('#ffffff'))).toEqual({ undo: [], redo: [] });
+  });
+
+  it('is written next to the project (in <name>/), whole, and a project without one opens with no history', async () => {
+    const file = path.join(tmp, 'hist', 'Politi.skin.json');
+    const doc = docWith('#123456');
+    expect(await readHistory(file, doc)).toEqual({ undo: [], redo: [] });
+    await writeProject(file, doc);
+    await writeHistory(file, { undo: [step('#000001')], redo: [] });
+    await writeHistory(file, { undo: [step('#000001'), step('#000002')], redo: [step('#000003')] });
+    expect(historyFile(file)).toBe(path.join(tmp, 'hist', 'Politi', 'history.json'));
+    expect(await readHistory(file, doc)).toEqual({ undo: [step('#000001'), step('#000002')], redo: [step('#000003')] });
+    // written through a temporary file that is renamed over the old one: nothing left behind
+    expect(fs.readdirSync(path.join(tmp, 'hist')).sort()).toEqual(['Politi', 'Politi.skin.json']);
+    expect(fs.readdirSync(path.join(tmp, 'hist', 'Politi'))).toEqual(['history.json']);
   });
 });

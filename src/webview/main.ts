@@ -19,7 +19,7 @@ import { TriangleLayer } from './triangles';
 import { blankSkin, isLiveQuality, SkinRaster, type SkinDoc } from './skinEdit';
 import { MirrorError, mirrorLayer, partnerNames, remirror, type MirrorPlace } from '../skin/mirror';
 import { ANY_PART, pairOf, pairPartners, setPair, type AllPartPairs, type PartPairs } from '../skin/partPairs';
-import { clipGroupOf, effectiveFlags, EXPORT_WIDTHS, findLayer, fontsUsed, groupLayers, idMaker, imageFiles, insertLayers, mirrorOf, walkLayers, LAYER_CLIP_MARK, outermost, parseLayerClip, type LayerClip, type SkinGroup, type SkinLayer, type SkinPreset } from '../skin/project';
+import { clipGroupOf, effectiveFlags, EXPORT_WIDTHS, findLayer, fontsUsed, groupLayers, HISTORY_STEPS, idMaker, skinSnapshot, imageFiles, insertLayers, mirrorOf, walkLayers, LAYER_CLIP_MARK, outermost, parseLayerClip, type LayerClip, type SkinGroup, type SkinLayer, type SkinPreset } from '../skin/project';
 import { LocateMarkers } from './locate';
 import { invalidate, takeFrame } from './frame';
 import { SkinLayout } from './skinLayout';
@@ -782,8 +782,6 @@ function flushSkinRender(): void {
   skinRaster.render(skinDoc);
   skinRaster.upload(skinView ? [renderer, skinView.renderer] : [renderer]);
 }
-
-const skinSnapshot = (d: SkinDoc) => JSON.stringify({ width: d.width, height: d.height, background: d.background, layers: d.layers });
 
 function pushSkinUndo(snap: string): void {
   skinUndo.push(snap);
@@ -1795,9 +1793,61 @@ function clearLocate(): void {
 }
 
 function markSkinDirty(): void {
+  skinVersion++;
+  scheduleAutosave();
   if (skinDirty) return;
   skinDirty = true;
   renderHud();
+}
+
+// ---------------------------------------------------------------- saving (autosave, history file)
+
+/** Autosave this long after the last change (a saved project only; never mid-drag or while typing). */
+const AUTOSAVE_MS = 1500;
+let autosaveTimer: ReturnType<typeof setTimeout> | undefined;
+/** counts changes; a save in flight remembers the count it saved, so a change made meanwhile stays unsaved */
+let skinVersion = 0;
+let savingVersion: number | undefined;
+
+function scheduleAutosave(): void {
+  if (autosaveTimer !== undefined) clearTimeout(autosaveTimer);
+  autosaveTimer = skinPath ? setTimeout(autosave, AUTOSAVE_MS) : undefined;
+}
+
+function cancelAutosave(): void {
+  if (autosaveTimer !== undefined) clearTimeout(autosaveTimer);
+  autosaveTimer = undefined;
+}
+
+/** Save now if a saved project has changes; wait while a change is still in progress or a save is on its way. */
+function autosave(): void {
+  autosaveTimer = undefined;
+  if (!skinDoc || !skinPath || !skinDirty) return;
+  if (savingVersion !== undefined || skinBusy || skinLiveBefore !== undefined || skinTools?.typingText !== undefined) {
+    scheduleAutosave();
+    return;
+  }
+  sendSkinSave({ auto: true });
+}
+
+// the panel hidden (another tab, VS Code closing): don't wait for the timer
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && autosaveTimer !== undefined) autosave();
+});
+
+/** Send the project to the host to write: the document and the newest undo steps (written next to it). */
+function sendSkinSave(o: { saveAs?: boolean; auto?: boolean } = {}): void {
+  if (!skinDoc) return;
+  cancelAutosave();
+  savingVersion = skinVersion;
+  send({
+    type: 'skin/save',
+    doc: skinDoc,
+    path: skinPath,
+    saveAs: !!o.saveAs,
+    ...(o.auto ? { auto: true } : {}),
+    history: { undo: skinUndo.slice(-HISTORY_STEPS), redo: skinRedo.slice(-HISTORY_STEPS) },
+  });
 }
 
 /** Export width (height keeps the aspect); stored in the project. */
@@ -1817,29 +1867,27 @@ function skinFileAction(action: SkinAction): void {
   switch (action) {
     case 'new':
     case 'open':
-      send({ type: action === 'new' ? 'skin/new' : 'skin/open', dirty: skinDirty });
+      // a saved project keeps its changes (saved now) instead of asking to discard them
+      if (skinPath && skinDirty) sendSkinSave({ auto: true });
+      send({ type: action === 'new' ? 'skin/new' : 'skin/open', dirty: skinDirty && !skinPath });
       break;
     case 'save':
     case 'saveAs':
-      send({ type: 'skin/save', doc: skinDoc, path: skinPath, saveAs: action === 'saveAs' });
+      sendSkinSave({ saveAs: action === 'saveAs' });
       break;
     case 'image':
       skinTools?.cancelDrawing();
       send({ type: 'skin/image' });
       break;
     case 'export':
-      if (!skinPath) {
-        // exports live next to the project file, so a new project is saved first
-        exportAfterSave = true;
-        send({ type: 'skin/save', doc: skinDoc });
-      } else void exportSkin();
+      // every export saves the project first (a new project: the host asks where; exports live next to it)
+      exportAfterSave = true;
+      sendSkinSave();
       break;
     case 'render':
-      if (!skinPath) {
-        // renders live next to the project file too
-        renderAfterSave = true;
-        send({ type: 'skin/save', doc: skinDoc });
-      } else void renderSkinPngs();
+      // renders live next to the project file too, and show what was saved
+      renderAfterSave = true;
+      sendSkinSave();
       break;
   }
   renderHud();
@@ -2173,9 +2221,13 @@ async function placeSkinImage(im: { file: string; name: string; bytes: Uint8Arra
 
 function onSkinResult(r: Extract<HostToWebview, { type: 'skin/result' }>): void {
   if (r.action === 'export' || r.action === 'render') skinBusy = false;
+  const sentVersion = savingVersion;
+  if (r.action === 'save' || r.action === 'saveAs') savingVersion = undefined;
   if (!r.ok) {
     if (r.action === 'save' || r.action === 'saveAs') exportAfterSave = renderAfterSave = false;
-    skinNote = r.cancelled ? '' : `⚠ ${r.action === 'saveAs' ? 'Save as' : r.action[0]!.toUpperCase() + r.action.slice(1)} failed: ${r.message ?? 'unknown error'}`;
+    // a failed autosave is tried again at the next change
+    const what = r.auto ? 'Autosave' : r.action === 'saveAs' ? 'Save as' : r.action[0]!.toUpperCase() + r.action.slice(1);
+    skinNote = r.cancelled ? '' : `⚠ ${what} failed: ${r.message ?? 'unknown error'}`;
     renderHud();
     return;
   }
@@ -2190,16 +2242,27 @@ function onSkinResult(r: Extract<HostToWebview, { type: 'skin/result' }>): void 
       if (r.images?.length) void loadSkinPictures(r.images);
       skinNote = r.action === 'open' ? `Opened ${baseName(r.path ?? '')}${r.message ? ` (${r.message})` : ''}` : 'New blank skin';
       resetSkinHistory();
+      // undo goes on where it ended when the project was last saved (its history file)
+      if (r.history) {
+        skinUndo.push(...r.history.undo);
+        skinRedo.push(...r.history.redo);
+      }
       skinChanged();
       skinDirty = false;
+      cancelAutosave();
+      savingVersion = undefined; // an answer for the project before is ignored (its path differs)
       flushSkinRender();
       break;
     case 'save':
     case 'saveAs':
+      // an autosave of a project that was closed meanwhile (New / Open): nothing here changes
+      if (r.auto && r.path !== skinPath) break;
       skinPath = r.path;
       if (skinDoc && r.doc) skinDoc.name = r.doc.name;
-      skinDirty = false;
-      skinNote = `Saved ${baseName(r.path ?? '')}${r.missing?.length ? ` · ⚠ no picture for ${r.missing.join(', ')}` : ''}`;
+      // changed while it was being written: still unsaved (and saved again shortly)
+      skinDirty = sentVersion !== undefined && skinVersion !== sentVersion;
+      if (skinDirty) scheduleAutosave();
+      if (!r.auto || r.missing?.length) skinNote = `Saved ${baseName(r.path ?? '')}${r.missing?.length ? ` · ⚠ no picture for ${r.missing.join(', ')}` : ''}`;
       if (exportAfterSave) {
         exportAfterSave = false;
         void exportSkin();
@@ -2319,7 +2382,7 @@ function skinHud(): string[] {
   const info = skinInfo;
   const st = skinView?.state();
   // always: the project, what a running tool needs, warnings and notes
-  if (skinDoc) lines.push(`🎨 ${skinDoc.name}${skinPath ? '' : ' (not saved)'}${skinDirty ? ' · unsaved changes' : ''}`);
+  if (skinDoc) lines.push(`🎨 ${skinDoc.name}${skinPath ? '' : ' (not saved)'}${!skinDirty ? (skinPath ? ' · saved' : '') : skinPath ? ' · saving…' : ' · unsaved changes'}`);
   else lines.push('🎨 Skin editor');
   if (skinTools?.drawingPoints) lines.push(`${skinTools.drawingPoints} points; Enter or click the first point to close, Esc cancels`);
   if (!info || !info.materials.length) {

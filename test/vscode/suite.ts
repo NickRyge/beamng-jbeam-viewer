@@ -176,10 +176,14 @@ export async function run(): Promise<void> {
         const layers = (JSON.parse(fs.readFileSync(project, 'utf8')) as { layers: Array<{ type: string; file?: string }> }).layers;
         if (!layers.some((l) => l.type === 'image' && l.file === 'POLITI_logo.png')) throw new Error(`no image layer saved: ${JSON.stringify(layers)}`);
         if (!fs.readFileSync(path.join(dir, 'vs_test', 'images', 'POLITI_logo.png')).equals(fs.readFileSync(logo))) throw new Error('the picture was not copied into vs_test/images/');
+        // the undo steps are saved next to the project (placing the picture was one)
+        const hist = JSON.parse(fs.readFileSync(path.join(dir, 'vs_test', 'history.json'), 'utf8')) as { undo: unknown[] };
+        if (!hist.undo.length) throw new Error('no undo steps in vs_test/history.json');
         api.skinCommand('open');
         await waitFor(() => api.logLines.some((l) => l.startsWith('Opened skin project')), 10_000, 'skin project opened');
         const opened = api.logLines.find((l) => l.startsWith('Opened skin project'))!;
         if (opened.includes('not found')) throw new Error(`pictures missing on open: ${opened}`);
+        if (!/; [1-9]\d* undo step\(s\) saved with it$/.test(opened)) throw new Error(`the history file was not read on open: ${opened}`);
         // Ctrl+V reaches the webview through VS Code's paste command (text on the clipboard: "no picture")
         const clip = await vscode.env.clipboard.readText();
         await vscode.env.clipboard.writeText('not a picture');

@@ -3,7 +3,7 @@
  * Both sides import this file. Bump PROTOCOL_VERSION on breaking changes.
  */
 import type { AllPartPairs, PartPairs } from '../skin/partPairs';
-import type { DataMode, SkinDoc, SkinMap, SkinPreset } from '../skin/project';
+import type { DataMode, SkinDoc, SkinHistory, SkinMap, SkinPreset } from '../skin/project';
 import type { FontListEntry } from '../skin/fonts';
 
 export const PROTOCOL_VERSION = 11;
@@ -323,6 +323,10 @@ export type HostToWebview =
       purpose?: SkinImagePurpose;
       /** pasteLayers: the project file name each pasted picture got (old -> new) */
       renamed?: Record<string, string>;
+      /** open: the project's saved undo history */
+      history?: SkinHistory;
+      /** save: it was an autosave */
+      auto?: boolean;
     };
 
 export type WebviewToHost =
@@ -344,8 +348,11 @@ export type WebviewToHost =
   | { type: 'edit/moveNodes'; moves: Array<{ node: number; delta: [number, number, number] }> }
   /** Keep the current focus while the cursor moves elsewhere. */
   | { type: 'edit/pin'; pinned: boolean }
-  /** Write the project file: to `path`, or ask where (no path, or saveAs). */
-  | { type: 'skin/save'; doc: SkinDoc; path?: string; saveAs?: boolean }
+  /**
+   * Write the project file: to `path`, or ask where (no path, or saveAs). `history`: the undo steps, saved next to
+   * it; `auto`: an autosave (echoed in the result).
+   */
+  | { type: 'skin/save'; doc: SkinDoc; path?: string; saveAs?: boolean; auto?: boolean; history?: SkinHistory }
   /** Open / start a project; `dirty`: ask before dropping unsaved changes. */
   | { type: 'skin/open'; dirty: boolean }
   | { type: 'skin/new'; dirty: boolean }
