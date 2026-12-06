@@ -3181,6 +3181,143 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect((await skin()).doc.layers[0]!.clip).toBeUndefined();
   }, 30_000);
 
+  it('Skin box select (Q2) and points (Q3): a box selects the layers wholly inside it; with a polygon selected it selects points, which drag together, G / S / R with typed values, Esc goes back, Delete removes them; the points box scales them', async () => {
+    type V = { __beamngViewer: { setMode(m: string): void; skinUvScreen(u: number, v: number): [number, number]; skinHandles(): Array<{ kind: string; index?: number; pts?: boolean; at: [number, number] }> } };
+    type L = { id: string; type: string; points?: Array<[number, number]> };
+    type Skin = { doc: { width: number; height: number; layers: L[] }; selection: string[]; points: number[]; pointBox: boolean; transform?: string; undo: number; note: string };
+    const skin = async () => ((await h.state()) as unknown as { skin: Skin }).skin;
+    const at = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinUvScreen(a!, b!), [u, v]);
+    const drag = async (a: [number, number], b: [number, number]) => {
+      const [x0, y0] = await at(...a);
+      const [x1, y1] = await at(...b);
+      await h.page.mouse.move(x0, y0);
+      await h.page.mouse.down();
+      await h.page.mouse.move(x1, y1, { steps: 4 });
+      await h.page.mouse.up();
+      await h.nextFrames(1);
+    };
+    const poly = async () => (await skin()).doc.layers.find((l) => l.id === 'p1')!.points!;
+    const near = (a: Array<[number, number]>, b: Array<[number, number]>) => a.every((p, i) => Math.abs(p[0] - b[i]![0]) < 1e-4 && Math.abs(p[1] - b[i]![1]) < 1e-4);
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    const mat = { color: '#ff0000', metallic: 0, roughness: 0.5 };
+    const rect = (id: string, x: number) => ({ id, name: id, visible: true, locked: false, opacity: 1, type: 'shape', kind: 'rect', rotation: 0, box: { x, y: 0.3, w: 0.04, h: 0.04 }, material: mat });
+    const doc: SkinDoc = {
+      version: 1,
+      name: 'boxsel',
+      vehicle: 'fixture',
+      width: 2048,
+      height: 1024,
+      background: { color: '#ffffff', metallic: 0, roughness: 0.5 },
+      layers: [
+        rect('r1', 0.2),
+        rect('r2', 0.35),
+        { id: 'p1', name: 'p1', visible: true, locked: false, opacity: 1, type: 'shape', kind: 'polygon', rotation: 0, points: [[0.5, 0.5], [0.6, 0.5], [0.6, 0.6], [0.5, 0.6]], material: mat },
+      ] as SkinDoc['layers'],
+    };
+    await h.send({ type: 'skin/result', action: 'open', ok: true, doc });
+    await h.page.click('#skinFit');
+    await h.nextFrames(1);
+
+    // Q2: a box from an empty spot selects what is wholly inside it; partly inside is left out; Shift adds
+    await drag([0.15, 0.24], [0.4, 0.36]);
+    expect((await skin()).selection).toEqual(['r1', 'r2']);
+    await drag([0.15, 0.24], [0.3, 0.36]);
+    expect((await skin()).selection).toEqual(['r1']);
+    await h.page.keyboard.down('Shift');
+    await drag([0.32, 0.24], [0.4, 0.36]);
+    await h.page.keyboard.up('Shift');
+    expect((await skin()).selection).toEqual(['r1', 'r2']);
+    // a click on an empty spot still unselects
+    const [ex, ey] = await at(0.8, 0.1);
+    await h.page.mouse.click(ex, ey);
+    expect((await skin()).selection).toEqual([]);
+
+    // Q3: the polygon selected, a box picks its points (the polygon stays selected)
+    const [px, py] = await at(0.55, 0.55);
+    await h.page.mouse.click(px, py);
+    expect((await skin()).selection).toEqual(['p1']);
+    await drag([0.58, 0.45], [0.65, 0.65]);
+    let s = await skin();
+    expect([s.selection, s.points]).toEqual([['p1'], [1, 2]]);
+    // dragging one selected point moves both
+    const [hx, hy] = await at(0.6, 0.5);
+    const [tx, ty] = await at(0.62, 0.5);
+    await h.page.mouse.move(hx, hy);
+    await h.page.mouse.down();
+    await h.page.mouse.move(tx, ty, { steps: 3 });
+    await h.page.mouse.up();
+    await h.nextFrames(1);
+    let p = await poly();
+    expect(near(p, [[0.5, 0.5], [0.62, 0.5], [0.62, 0.6], [0.5, 0.6]])).toBe(true);
+    // S, a typed 2, Enter: twice as far from their centre (one undo step)
+    const undo0 = (await skin()).undo;
+    await h.page.keyboard.press('s');
+    expect((await skin()).transform).toMatch(/^Scale /);
+    await h.page.keyboard.type('2');
+    await h.page.keyboard.press('Enter');
+    s = await skin();
+    expect(s.transform).toBeUndefined();
+    expect(s.undo).toBe(undo0 + 1);
+    p = await poly();
+    expect(near(p, [[0.5, 0.5], [0.62, 0.45], [0.62, 0.65], [0.5, 0.6]])).toBe(true);
+    // R 90, then Esc: back as it was, no undo step
+    await h.page.keyboard.press('r');
+    await h.page.keyboard.type('90');
+    expect(near(await poly(), p)).toBe(false);
+    await h.page.keyboard.press('Escape');
+    expect(near(await poly(), p)).toBe(true);
+    expect((await skin()).undo).toBe(undo0 + 1);
+    // G X 20, Enter: 20 image pixels along X only (R did not make a rectangle: the points took it)
+    await h.page.keyboard.press('g');
+    await h.page.keyboard.press('x');
+    await h.page.keyboard.type('20');
+    await h.page.keyboard.press('Enter');
+    const du = 20 / 2048;
+    expect(near(await poly(), [[0.5, 0.5], [0.62 + du, 0.45], [0.62 + du, 0.65], [0.5, 0.6]])).toBe(true);
+    expect((await skin()).doc.layers).toHaveLength(3);
+    // the points box: two points selected, scale corners and a rotate handle that act on the points
+    await h.page.click('#skinPointBox');
+    expect((await skin()).pointBox).toBe(true);
+    const hs = await h.page.evaluate(() => (window as unknown as V).__beamngViewer.skinHandles());
+    expect(hs.filter((x) => x.pts).map((x) => x.kind)).toEqual(['scale', 'scale', 'scale', 'scale', 'rotate']);
+    // drag the bottom-right corner of the points' box away by its own size: the points twice as far apart
+    const before = await poly();
+    const br = hs.find((x) => x.pts && x.kind === 'scale' && (x as { corner?: number }).corner === 2)!;
+    const tl = hs.find((x) => x.pts && x.kind === 'scale' && (x as { corner?: number }).corner === 0)!;
+    await h.page.mouse.move(br.at[0], br.at[1]);
+    await h.page.mouse.down();
+    await h.page.mouse.move(2 * br.at[0] - tl.at[0], 2 * br.at[1] - tl.at[1], { steps: 3 });
+    await h.page.mouse.up();
+    await h.nextFrames(1);
+    p = await poly();
+    expect(p[2]![1] - p[1]![1]).toBeCloseTo(2 * (before[2]![1] - before[1]![1]), 3);
+    expect(near([p[0]!, p[3]!], [before[0]!, before[3]!])).toBe(true);
+    await h.page.click('#skinPointBox');
+    // Shift+click a point adds it; Esc unselects the points, not the polygon
+    const pt0 = (await h.page.evaluate(() => (window as unknown as V).__beamngViewer.skinHandles())).find((x) => x.kind === 'point' && x.index === 0)!;
+    await h.page.keyboard.down('Shift');
+    await h.page.mouse.click(pt0.at[0], pt0.at[1]);
+    await h.page.keyboard.up('Shift');
+    expect((await skin()).points).toEqual([0, 1, 2]);
+    await h.page.keyboard.press('Escape');
+    s = await skin();
+    expect([s.selection, s.points]).toEqual([['p1'], []]);
+    // Delete removes selected points (the polygon keeps at least 3)
+    await h.page.mouse.click(pt0.at[0], pt0.at[1]);
+    expect((await skin()).points).toEqual([0]);
+    await h.page.keyboard.press('Delete');
+    s = await skin();
+    expect((await poly()).length).toBe(3);
+    expect(s.doc.layers).toHaveLength(3);
+    // with no points selected, R is the rectangle tool again
+    await h.page.keyboard.press('r');
+    expect(((await h.state()) as unknown as { skin: { tool: string } }).skin.tool).toBe('rect');
+    await h.page.keyboard.press('v');
+
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    expect(h.problems()).toEqual([]);
+  }, 30_000);
+
   it('Skin text layers: T places a text and typing fills it; the fonts come from the host; the Text section sets size; the font picker tries and goes back; an empty text is dropped; a missing font is drawn in a stand-in and said', async () => {
     type V = { __beamngViewer: { setMode(m: string): void; skinUvScreen(u: number, v: number): [number, number]; skinSample(u: number, v: number): { color: number[] } } };
     type T = { id: string; name: string; type: string; text: string; size: number; font: { family: string; style: string }; box: { x: number; y: number; w: number; h: number } };
@@ -3311,7 +3448,8 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     for (const m of MESSAGES) await h.send(m);
     await h.nextFrames(2);
     const lightsShown = async () => ((await h.state()) as unknown as { lightsShown: number }).lightsShown;
-    // lights on in the Render tab (an earlier case may have switched them off)
+    // lights on in the Render tab (an earlier case may have left Skin mode on, or switched them off)
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
     await h.page.locator('#showLights').evaluate((el: HTMLInputElement) => {
       if (!el.checked) el.click();
     });

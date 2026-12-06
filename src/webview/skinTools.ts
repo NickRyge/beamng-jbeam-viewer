@@ -30,6 +30,7 @@ import {
 } from '../skin/project';
 import { clearStyle, copyStyle, pasteStyle, type LayerStyle } from '../skin/style';
 import {
+  drawnBox,
   flipLayers,
   insertPoint,
   layerBox,
@@ -91,11 +92,37 @@ const ROT_SNAP = Math.PI / 12;
  */
 export type Handle =
   | { kind: 'resize'; hx: number; hy: number; at: Px; dir: Px }
-  | { kind: 'point'; index: number; at: Px }
-  | { kind: 'scale'; corner: number; at: Px; dir: Px }
-  | { kind: 'rotate'; at: Px; from: Px }
+  | { kind: 'point'; index: number; at: Px; on?: boolean }
+  /** pts: the handles box around the selected points of a polygon/line (Q3), not the layers */
+  | { kind: 'scale'; corner: number; at: Px; dir: Px; pts?: boolean }
+  | { kind: 'rotate'; at: Px; from: Px; pts?: boolean }
   | { kind: 'fade'; end: 0 | 1; at: Px }
   | { kind: 'repeat'; at: Px; from: Px };
+
+/** Blender-style move / scale / rotate of the selected points (Q3): G, S, R. */
+export type PointMode = 'grab' | 'scale' | 'rotate';
+
+/** The stored setting: a box with scale/rotate handles around the selected points. */
+const POINT_BOX_KEY = 'beamngViewer.pointBox';
+
+/** Pixel bounds of some points. */
+function pointsBox(pts: Px[]): PxBox {
+  const xs = pts.map((p) => p[0]);
+  const ys = pts.map((p) => p[1]);
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+}
+
+/** Move some points of a shape through `f` (pixels). */
+function mapPoints(l: SkinShape, idx: number[], f: (p: Px) => Px, W: number, H: number): void {
+  const pts = [...(l.points ?? [])];
+  for (const i of idx) {
+    const q = pts[i];
+    if (!q) continue;
+    const [x, y] = f([q[0] * W, q[1] * H]);
+    pts[i] = [x / W, y / H];
+  }
+  l.points = pts;
+}
 
 /** What the handles act on. */
 type Target = { kind: 'box'; shape: BoxLayer } | { kind: 'points'; shape: SkinShape } | { kind: 'bounds'; layers: SkinLayer[]; box: PxBox };
@@ -161,10 +188,27 @@ export class SkinTools {
   private poly: UV[] | undefined;
   /** pointer in UV (for the polygon's rubber band) */
   private hover: UV | undefined;
+  /**
+   * Selected points (Q3) of the one polygon/line selected (`pointsOf`), by index: dragged together, moved / scaled
+   * / rotated with G / S / R or the handles box, deleted with Delete. Cleared when the selection changes.
+   */
+  points: number[] = [];
+  private pointsOf: string | undefined;
+  /** the handles box around selected points (a toggle on the tool rail, remembered) */
+  private boxOn = (() => {
+    try {
+      return localStorage.getItem(POINT_BOX_KEY) === '1';
+    } catch {
+      return false;
+    }
+  })();
+  /** G / S / R in progress: the shape as it was, the points, the pivot and where the pointer started (pixels) */
+  private modal: { mode: PointMode; id: string; json: string; idx: number[]; pivot: Px; start: Px; cur: Px; axis?: 'x' | 'y'; typed: string } | undefined;
   private drag:
     | { kind: 'move'; start: UV; orig: Map<string, string>; moved: boolean; x: number; y: number }
+    | { kind: 'box'; start: UV; at: UV; x: number; y: number; shift: boolean; base: string[]; basePts: number[]; ptsOf?: string; moved: boolean }
     | { kind: 'draw'; start: UV; id?: string; x: number; y: number; shift: boolean; into?: string }
-    | { kind: 'handle'; handle: Handle; orig: Map<string, string>; pivot: Px; a0: number; base: number; c0: Px; moved: boolean; x: number; y: number }
+    | { kind: 'handle'; handle: Handle; orig: Map<string, string>; pivot: Px; a0: number; base: number; c0: Px; moved: boolean; x: number; y: number; idx?: number[] }
     | undefined;
 
   constructor(
@@ -202,14 +246,64 @@ export class SkinTools {
     this.host.changed();
   }
 
-  /** Drop ids that no longer exist (after undo, delete, open). */
+  /** Drop ids that no longer exist (after undo, delete, open), and selected points the shape no longer has. */
   prune(): void {
     const doc = this.host.doc();
     this.selection = doc ? this.selection.filter((id) => findLayer(doc, id)) : [];
+    const n = this.pointShape(doc)?.points?.length ?? 0;
+    this.points = this.points.filter((i) => i < n);
   }
 
   select(ids: string[]): void {
     this.selection = ids;
+    // the selected points belong to the one shape selected; anything else drops them
+    if (!(ids.length === 1 && ids[0] === this.pointsOf)) this.points = [];
+    this.host.changed();
+  }
+
+  /** The polygon/line whose points can be selected now: the one shape selected (and editable), if it has points. */
+  private pointShape(doc: SkinDoc | undefined): SkinShape | undefined {
+    const t = doc && this.target(doc);
+    return t?.kind === 'points' ? t.shape : undefined;
+  }
+
+  /** The selected points of the selected polygon/line (indices). */
+  private selectedPoints(doc: SkinDoc | undefined): number[] {
+    const s = this.pointShape(doc);
+    return s && s.id === this.pointsOf ? this.points.filter((i) => i < (s.points?.length ?? 0)) : [];
+  }
+
+  private setPoints(id: string | undefined, idx: number[]): void {
+    this.pointsOf = id;
+    this.points = [...new Set(idx)].sort((a, b) => a - b);
+    this.host.changed();
+  }
+
+  /** The handles box around selected points: their bounds with a margin, so its handles never sit on a point. */
+  private pointsBoxOf(shape: SkinShape, idx: number[], W: number, H: number): PxBox {
+    const b = pointsBox(idx.map((i) => shape.points![i]!).map(([u, v]) => [u * W, v * H] as Px));
+    const m = (10 * H) / this.view.screenMap().k; // 10 screen pixels
+    return [b[0] - m, b[1] - m, b[2] + m, b[3] + m];
+  }
+
+  /** Esc with points selected: unselect them (the shape stays selected). */
+  clearPoints(): boolean {
+    if (!this.selectedPoints(this.host.doc()).length) return false;
+    this.setPoints(this.pointsOf, []);
+    return true;
+  }
+
+  /** The handles box around selected points (two or more): shown or not (remembered). */
+  get pointBox(): boolean {
+    return this.boxOn;
+  }
+  set pointBox(on: boolean) {
+    this.boxOn = on;
+    try {
+      localStorage.setItem(POINT_BOX_KEY, on ? '1' : '0');
+    } catch {
+      // no storage: just for now
+    }
     this.host.changed();
   }
 
@@ -358,6 +452,13 @@ export class SkinTools {
   }
 
   private down(e: PointerEvent): void {
+    // G / S / R in progress: left click keeps it, right click goes back
+    if (this.modal) {
+      if (e.button === 0) this.endTransform(true);
+      else if (e.button === 2) this.endTransform(false);
+      e.preventDefault();
+      return;
+    }
     // left button only; Ctrl = locate, Alt = pan (skinView)
     if (e.button !== 0 || e.ctrlKey || e.metaKey || e.altKey) return;
     const uv = this.uvOf(e);
@@ -379,13 +480,25 @@ export class SkinTools {
     this.canvas.setPointerCapture(e.pointerId);
     if (this.tool === 'select') {
       const handle = this.handleAt(e); // Shift on a handle: keep proportions / snap, not add to the selection
+      if (handle?.kind === 'point') {
+        // points (Q3): Shift+click adds / takes off; a click selects it (unless it is selected) and drags them all
+        const id = this.pointShape(doc)!.id;
+        const sel = this.selectedPoints(doc);
+        if (e.shiftKey) {
+          this.setPoints(id, sel.includes(handle.index) ? sel.filter((i) => i !== handle.index) : [...sel, handle.index]);
+          return;
+        }
+        if (!sel.includes(handle.index)) this.setPoints(id, [handle.index]);
+      }
       if (handle) {
         this.startHandle(doc, handle, uv, e);
         return;
       }
       const hit = this.pickLayer(uv);
       if (!hit) {
-        if (!e.shiftKey) this.select([]);
+        // empty spot: a drag selects with a box (Q2; a polygon/line's points when one is selected), a click unselects
+        const ptsOf = this.pointShape(doc)?.id;
+        this.drag = { kind: 'box', start: uv, at: uv, x: e.clientX, y: e.clientY, shift: e.shiftKey, base: [...this.selection], basePts: this.selectedPoints(doc), ptsOf, moved: false };
         return;
       }
       if (e.shiftKey) {
@@ -423,6 +536,10 @@ export class SkinTools {
 
   private move(e: PointerEvent): void {
     this.hover = this.uvOf(e);
+    if (this.modal) {
+      this.moveTransform(this.hover);
+      return;
+    }
     const d = this.drag;
     if (!d) {
       if (this.tool === 'select') this.canvas.style.cursor = this.cursorFor(this.handleAt(e));
@@ -434,6 +551,13 @@ export class SkinTools {
       if (!d.moved && !far) return;
       d.moved = true;
       this.dragHandle(d, uv, e.shiftKey);
+      return;
+    }
+    if (d.kind === 'box') {
+      if (!d.moved && !far) return;
+      d.moved = true;
+      d.at = uv;
+      this.boxSelect(d);
       return;
     }
     if (d.kind === 'move') {
@@ -466,10 +590,168 @@ export class SkinTools {
       if (d.moved) this.host.endLive(true);
       return;
     }
+    if (d.kind === 'box') {
+      // a click on an empty spot: nothing selected (Shift: as it was)
+      if (!d.moved && !d.shift) this.select([]);
+      else this.host.changed();
+      return;
+    }
     if (!d.id) return; // a click with a drawing tool: nothing drawn
     this.host.endLive(true);
     this.select([d.id]);
     if (!e.shiftKey) this.setTool('select');
+  }
+
+  /**
+   * The selection box (Q2), live while it is dragged: the layers wholly inside it (what they draw, repeats
+   * included; visible and unlocked; at the top level), Shift adds them to what was selected. With a polygon/line
+   * selected, its points inside the box instead (Q3), when there are any.
+   */
+  private boxSelect(d: Extract<NonNullable<SkinTools['drag']>, { kind: 'box' }>): void {
+    const doc = this.host.doc();
+    if (!doc) return;
+    const W = doc.width;
+    const H = doc.height;
+    const r: PxBox = [Math.min(d.start[0], d.at[0]) * W, Math.min(d.start[1], d.at[1]) * H, Math.max(d.start[0], d.at[0]) * W, Math.max(d.start[1], d.at[1]) * H];
+    const inside = (b: PxBox | undefined) => !!b && b[0] >= r[0] && b[1] >= r[1] && b[2] <= r[2] && b[3] <= r[3];
+    const shape = d.ptsOf ? findLayer(doc, d.ptsOf)?.layer : undefined;
+    if (shape?.type === 'shape' && shape.points) {
+      const hit = shape.points.flatMap(([u, v], i) => (inside([u * W, v * H, u * W, v * H]) ? [i] : []));
+      if (hit.length) {
+        this.selection = [shape.id];
+        this.setPoints(shape.id, d.shift ? [...d.basePts, ...hit] : hit);
+        return;
+      }
+    }
+    const inBox = doc.layers.filter((l) => {
+      const f = effectiveFlags(doc, l.id);
+      return f.visible && !f.locked && inside(drawnBox(l, W, H));
+    });
+    const ids = d.shift ? [...new Set([...d.base, ...inBox.map((l) => l.id)])] : inBox.map((l) => l.id);
+    if (ids.length !== this.selection.length || ids.some((id, i) => id !== this.selection[i]) || this.points.length) this.select(ids);
+  }
+
+  /** The selection box being dragged, in UV (for the overlay). */
+  get selectionBox(): [UV, UV] | undefined {
+    const d = this.drag;
+    return d?.kind === 'box' && d.moved ? [d.start, d.at] : undefined;
+  }
+
+  // ------------------------------------------------------------------ G / S / R on points (Q3)
+
+  /** What the status line says during G / S / R. */
+  get transformText(): string | undefined {
+    const m = this.modal;
+    if (!m) return undefined;
+    const v = this.transformValue(m);
+    const what =
+      m.mode === 'grab'
+        ? `Move ${Math.round(v.d[0])}, ${Math.round(v.d[1])} px`
+        : m.mode === 'scale'
+          ? `Scale ${v.s.toFixed(3)}`
+          : `Rotate ${((v.a * 180) / Math.PI).toFixed(1)}°`;
+    const axis = m.axis ? ` along ${m.axis.toUpperCase()}` : '';
+    const typed = m.typed ? ` [${m.typed}]` : '';
+    return `${what}${axis}${typed} · ${this.points.length} point(s): move the mouse${m.mode === 'rotate' ? '' : ', X / Y for an axis'}, or type a number; click or Enter keeps, Esc or right-click goes back`;
+  }
+
+  /** Start moving (G), scaling (S) or rotating (R) the selected points about their centre. False: no points selected. */
+  startTransform(mode: PointMode): boolean {
+    const doc = this.host.doc();
+    const shape = this.pointShape(doc);
+    const idx = this.selectedPoints(doc);
+    if (!doc || !shape || !idx.length || this.drag || this.typing) return false;
+    if (this.modal) {
+      // another key during one: switch to it, from the same start
+      this.modal.mode = mode;
+      this.modal.axis = undefined;
+      this.modal.typed = '';
+      this.applyTransform();
+      return true;
+    }
+    const W = doc.width;
+    const H = doc.height;
+    const b = pointsBox(idx.map((i) => shape.points![i]!).map(([u, v]) => [u * W, v * H] as Px));
+    const pivot: Px = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
+    const at: Px = this.hover ? [this.hover[0] * W, this.hover[1] * H] : [pivot[0] + 1, pivot[1]];
+    // a pointer right on the centre gives no direction to scale or turn from
+    const start: Px = Math.hypot(at[0] - pivot[0], at[1] - pivot[1]) < 1e-6 ? [pivot[0] + 1, pivot[1]] : at;
+    this.modal = { mode, id: shape.id, json: JSON.stringify(shape), idx, pivot, start, cur: start, typed: '' };
+    this.applyTransform();
+    return true;
+  }
+
+  /** A key during G / S / R (all keys go here while it runs). */
+  transformKey(e: KeyboardEvent): boolean {
+    const m = this.modal;
+    if (!m) return false;
+    const k = e.key;
+    if (k === 'Escape') this.endTransform(false);
+    else if (k === 'Enter') this.endTransform(true);
+    else if (!e.ctrlKey && !e.metaKey && !e.altKey && (k === 'g' || k === 's' || k === 'r')) this.startTransform(k === 'g' ? 'grab' : k === 's' ? 'scale' : 'rotate');
+    else if ((k === 'x' || k === 'y') && m.mode !== 'rotate') {
+      m.axis = m.axis === k ? undefined : k;
+      this.applyTransform();
+    } else if (/^[0-9.]$/.test(k) || (k === '-' && !m.typed)) {
+      m.typed += k;
+      this.applyTransform();
+    } else if (k === 'Backspace') {
+      m.typed = m.typed.slice(0, -1);
+      this.applyTransform();
+    }
+    e.preventDefault();
+    return true;
+  }
+
+  private moveTransform(uv: UV): void {
+    const m = this.modal;
+    const doc = this.host.doc();
+    if (!m || !doc) return;
+    m.cur = [uv[0] * doc.width, uv[1] * doc.height];
+    if (!m.typed) this.applyTransform();
+  }
+
+  /** The move (pixels), scale and angle the pointer or the typed number give now. */
+  private transformValue(m: NonNullable<SkinTools['modal']>): { d: Px; s: number; a: number } {
+    const n = Number(m.typed);
+    const typed = m.typed !== '' && m.typed !== '-' && Number.isFinite(n) ? n : undefined;
+    const rel = (p: Px): Px => [p[0] - m.pivot[0], p[1] - m.pivot[1]];
+    const [sx, sy] = rel(m.start);
+    const [cx, cy] = rel(m.cur);
+    let d: Px = typed !== undefined ? (m.axis === 'y' ? [0, typed] : [typed, 0]) : [m.cur[0] - m.start[0], m.cur[1] - m.start[1]];
+    if (m.axis === 'x') d = [d[0], 0];
+    if (m.axis === 'y') d = [0, d[1]];
+    const s = typed ?? Math.hypot(cx, cy) / Math.max(1e-6, Math.hypot(sx, sy));
+    const a = typed !== undefined ? (typed * Math.PI) / 180 : Math.atan2(cy, cx) - Math.atan2(sy, sx);
+    return { d, s, a };
+  }
+
+  private applyTransform(): void {
+    const m = this.modal;
+    if (!m) return;
+    const v = this.transformValue(m);
+    const f = (p: Px): Px => {
+      if (m.mode === 'grab') return [p[0] + v.d[0], p[1] + v.d[1]];
+      if (m.mode === 'rotate') return rotatePx(p, v.a, m.pivot);
+      const kx = m.axis === 'y' ? 1 : v.s;
+      const ky = m.axis === 'x' ? 1 : v.s;
+      return [m.pivot[0] + (p[0] - m.pivot[0]) * kx, m.pivot[1] + (p[1] - m.pivot[1]) * ky];
+    };
+    this.host.live((doc) => {
+      const at = findLayer(doc, m.id);
+      if (!at) return;
+      const l = JSON.parse(m.json) as SkinShape;
+      mapPoints(l, m.idx, f, doc.width, doc.height);
+      at.list[at.index] = l;
+    });
+  }
+
+  /** G / S / R done: keep it (one undo step) or put the points back. */
+  endTransform(keep: boolean): void {
+    if (!this.modal) return;
+    this.modal = undefined;
+    this.host.endLive(keep);
+    this.host.changed();
   }
 
   /** Rect/ellipse from corner to corner (Shift: square/circle on the image); line from start to end. */
@@ -548,15 +830,23 @@ export class SkinTools {
       top = scr(rotatePx([c[0], c[1] - hh], s.rotation, c));
       up = [Math.sin(s.rotation), -Math.cos(s.rotation)];
     } else {
-      const box = t.kind === 'points' ? layerBox(t.shape, W, H)! : t.box;
-      if (t.kind === 'points') (t.shape.points ?? []).forEach(([u, v], index) => out.push({ kind: 'point', index, at: scr([u * W, v * H]) }));
-      else {
+      let box = t.kind === 'points' ? layerBox(t.shape, W, H)! : t.box;
+      const sel = t.kind === 'points' ? this.selectedPoints(doc) : [];
+      // the handles box (Q3, a toggle): scale and rotate the selected points, not the shape
+      const ptsBox = sel.length >= 2 && this.boxOn && t.kind === 'points';
+      if (t.kind === 'points') (t.shape.points ?? []).forEach(([u, v], index) => out.push({ kind: 'point', index, at: scr([u * W, v * H]), on: sel.includes(index) }));
+      if (ptsBox) box = this.pointsBoxOf(t.shape, sel, W, H);
+      if (t.kind !== 'points' || ptsBox) {
         const corners: Px[] = [[box[0], box[1]], [box[2], box[1]], [box[2], box[3]], [box[0], box[3]]];
         const dirs: Px[] = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
-        corners.forEach((p, corner) => out.push({ kind: 'scale', corner, at: scr(p), dir: dirs[corner]! }));
+        corners.forEach((p, corner) => out.push({ kind: 'scale', corner, at: scr(p), dir: dirs[corner]!, ...(ptsBox ? { pts: true } : {}) }));
       }
       top = scr([(box[0] + box[2]) / 2, box[1]]);
       up = [0, -1];
+      if (ptsBox) {
+        out.push({ kind: 'rotate', from: top, at: [top[0], top[1] - ROT_GAP], pts: true });
+        return out;
+      }
     }
     out.push({ kind: 'rotate', from: top, at: [top[0] + up[0] * ROT_GAP, top[1] + up[1] * ROT_GAP] });
     // one faded layer: where its fade starts and ends (after the others, so a tie goes to resizing)
@@ -621,7 +911,11 @@ export class SkinTools {
     const H = doc.height;
     const orig = new Map<string, string>();
     for (const l of t.kind === 'bounds' ? t.layers : [t.shape]) orig.set(l.id, JSON.stringify(l));
-    const box = t.kind === 'bounds' ? t.box : layerBox(t.shape, W, H)!;
+    // selected points (Q3): a point handle drags them all; the handles box scales / turns them about their bounds
+    const sel = this.selectedPoints(doc);
+    const idx = handle.kind === 'point' ? (sel.includes(handle.index) ? sel : [handle.index]) : (handle.kind === 'scale' || handle.kind === 'rotate') && handle.pts ? sel : undefined;
+    const ptsBox = (handle.kind === 'scale' || handle.kind === 'rotate') && handle.pts && t.kind === 'points';
+    const box = ptsBox ? this.pointsBoxOf(t.shape, sel, W, H) : t.kind === 'bounds' ? t.box : layerBox(t.shape, W, H)!;
     // rotate about the shape's centre (a box) or the bounds' centre; scale about the opposite corner
     let pivot: Px = t.kind === 'box' ? [t.shape.box!.x * W, t.shape.box!.y * H] : [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2];
     let c0: Px = pivot;
@@ -642,6 +936,7 @@ export class SkinTools {
       moved: false,
       x: e.clientX,
       y: e.clientY,
+      ...(idx ? { idx } : {}),
     };
   }
 
@@ -657,7 +952,23 @@ export class SkinTools {
         const l = JSON.parse(json) as SkinLayer;
         // images keep their proportions on a corner unless Shift; shapes the other way round
         if (h.kind === 'resize' && l.type !== 'group') resizeBox(l, h.hx, h.hy, p, isBoxed(l) ? !shift : shift, W, H);
-        else if (h.kind === 'point' && l.type === 'shape') setPoint(l, h.index, p, W, H);
+        else if (h.kind === 'point' && l.type === 'shape') {
+          // the selected points move with the one dragged (it follows the pointer)
+          const o = l.points?.[h.index];
+          if (o && d.idx && d.idx.length > 1) mapPoints(l, d.idx, (q) => [q[0] + p[0] - o[0] * W, q[1] + p[1] - o[1] * H], W, H);
+          else setPoint(l, h.index, p, W, H);
+        } else if ((h.kind === 'rotate' || h.kind === 'scale') && h.pts && l.type === 'shape' && d.idx) {
+          if (h.kind === 'rotate') {
+            let a = Math.atan2(p[1] - d.pivot[1], p[0] - d.pivot[0]) - d.a0;
+            if (shift) a = Math.round(a / ROT_SNAP) * ROT_SNAP;
+            mapPoints(l, d.idx, (q) => rotatePx(q, a, d.pivot), W, H);
+          } else {
+            const v: Px = [d.c0[0] - d.pivot[0], d.c0[1] - d.pivot[1]];
+            const len2 = v[0] * v[0] + v[1] * v[1];
+            const k = len2 > 0 ? Math.max(0.01, ((p[0] - d.pivot[0]) * v[0] + (p[1] - d.pivot[1]) * v[1]) / len2) : 1;
+            mapPoints(l, d.idx, (q) => [d.pivot[0] + (q[0] - d.pivot[0]) * k, d.pivot[1] + (q[1] - d.pivot[1]) * k], W, H);
+          }
+        }
         else if (h.kind === 'fade' && l.fade) l.fade[h.end ? 'to' : 'from'] = [uv[0], uv[1]];
         else if (h.kind === 'repeat' && l.repeat) {
           // the second copy's centre follows the pointer
@@ -946,6 +1257,10 @@ export class SkinTools {
 
   /** Esc: drop the polygon being drawn. Returns whether there was one. */
   cancelDrawing(): boolean {
+    if (this.modal) {
+      this.endTransform(false);
+      return true;
+    }
     if (this.drag?.kind === 'draw' && this.drag.id) this.host.endLive(false);
     this.drag = undefined;
     if (!this.poly) return false;
@@ -1069,6 +1384,16 @@ export class SkinTools {
 
   nudge(du: number, dv: number): void {
     const doc = this.host.doc();
+    const pts = this.selectedPoints(doc);
+    if (doc && pts.length) {
+      // selected points (Q3): just them
+      const id = this.pointsOf!;
+      this.host.edit((d) => {
+        const f = findLayer(d, id);
+        if (f?.layer.type === 'shape') mapPoints(f.layer, pts, (q) => [q[0] + du * d.width, q[1] + dv * d.height], d.width, d.height);
+      });
+      return;
+    }
     if (doc && this.followsNote(doc)) return;
     if (!doc || !this.editable(doc).length) return;
     this.host.edit((d) => {
@@ -1078,6 +1403,20 @@ export class SkinTools {
 
   deleteSelection(): void {
     const doc = this.host.doc();
+    const pts = this.selectedPoints(doc);
+    if (doc && pts.length) {
+      // selected points (Q3): those points, as long as the shape keeps enough to be one
+      const id = this.pointsOf!;
+      let kept = 0;
+      this.host.edit((d) => {
+        const f = findLayer(d, id);
+        if (f?.layer.type !== 'shape') return;
+        for (const i of [...pts].sort((a, b) => b - a)) if (!removePoint(f.layer, i)) kept++;
+      });
+      this.setPoints(id, []);
+      if (kept) this.host.note(`${kept} point(s) kept: a ${(findLayer(doc, id)?.layer as SkinShape | undefined)?.kind === 'line' ? 'line needs 2' : 'polygon needs 3'}`);
+      return;
+    }
     if (!doc || !this.arrangeable(doc).length) return;
     this.host.edit((d) => {
       for (const l of this.arrangeable(d)) {
@@ -1162,6 +1501,20 @@ export class SkinTools {
       }
     }
     this.drawHandles(ctx, dpr);
+    const sb = this.selectionBox;
+    if (sb) {
+      // the selection box (Q2)
+      ctx.setTransform(dpr, 0, 0, dpr, dpr * ox, dpr * oy);
+      const [x0, y0] = [Math.min(sb[0][0], sb[1][0]) * W, Math.min(sb[0][1], sb[1][1]) * H];
+      const [bw, bh] = [Math.abs(sb[1][0] - sb[0][0]) * W, Math.abs(sb[1][1] - sb[0][1]) * H];
+      ctx.fillStyle = 'rgba(62,166,255,0.12)';
+      ctx.fillRect(x0, y0, bw, bh);
+      ctx.setLineDash([4, 3]);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = '#3ea6ff';
+      ctx.strokeRect(x0, y0, bw, bh);
+      ctx.setLineDash([]);
+    }
     if (this.poly) {
       ctx.setTransform(dpr, 0, 0, dpr, dpr * ox, dpr * oy);
       const p = new Path2D();
@@ -1249,7 +1602,9 @@ export class SkinTools {
         ctx.stroke();
         continue;
       }
-      const r = h.kind === 'point' ? 3.5 : 4;
+      const r = h.kind === 'point' ? (h.on ? 4.5 : 3.5) : 4;
+      // a selected point (Q3): filled blue
+      if (h.kind === 'point' && h.on) ctx.fillStyle = '#3ea6ff';
       ctx.fillRect(h.at[0] - r, h.at[1] - r, r * 2, r * 2);
       ctx.strokeRect(h.at[0] - r, h.at[1] - r, r * 2, r * 2);
     }

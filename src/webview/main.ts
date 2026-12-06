@@ -858,6 +858,7 @@ const skinHost: ToolHost = {
     renderHud();
   },
   changed: () => {
+    pointBoxBtn.classList.toggle('on', !!skinTools?.pointBox);
     skinPanel?.render();
     for (const b of document.querySelectorAll<HTMLButtonElement>('#skinTools [data-tool]')) b.classList.toggle('on', b.dataset.tool === skinTools?.tool);
     renderHud();
@@ -865,6 +866,11 @@ const skinHost: ToolHost = {
 };
 for (const b of document.querySelectorAll<HTMLButtonElement>('#skinTools [data-tool]')) b.addEventListener('click', () => skinTools?.setTool(b.dataset.tool as SkinTool));
 $<HTMLButtonElement>('skinFlipH').addEventListener('click', () => skinTools?.flipSelection('h'));
+// the handles box around selected points (Q3), on or off
+const pointBoxBtn = $<HTMLButtonElement>('skinPointBox');
+pointBoxBtn.addEventListener('click', () => {
+  if (skinTools) skinTools.pointBox = !skinTools.pointBox;
+});
 $<HTMLButtonElement>('skinFlipV').addEventListener('click', () => skinTools?.flipSelection('v'));
 $<HTMLButtonElement>('skinUndo').addEventListener('click', () => undoSkin());
 $<HTMLButtonElement>('skinRedo').addEventListener('click', () => undoSkin(true));
@@ -875,6 +881,8 @@ function skinKey(e: KeyboardEvent): boolean {
   if (!t) return false;
   const ctrl = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
+  // G / S / R on points in progress (Q3): every key goes to it
+  if (t.transformKey(e)) return true;
   // the layer's style (U3): Ctrl+Alt, as Ctrl+C / Ctrl+V copy and paste whole layers
   if (ctrl && e.altKey && key === 'c') {
     t.copyStyleOfSelection();
@@ -901,12 +909,16 @@ function skinKey(e: KeyboardEvent): boolean {
     return true;
   }
   if (ctrl || e.altKey) return false;
+  // with points of a polygon/line selected (Q3): G moves, S scales, R rotates them, like Blender (else G groups,
+  // R is the rectangle)
+  if (!e.shiftKey && (key === 'g' || key === 's' || key === 'r') && t.startTransform(key === 'g' ? 'grab' : key === 's' ? 'scale' : 'rotate')) return true;
   if (e.key === 'Escape') {
     if (skinView?.pickMesh) {
       setHideMeshMode(false);
       return true;
     }
     if (t.cancelDrawing()) return true;
+    if (t.clearPoints()) return true;
     if (patternPasteArmed) {
       patternPasteArmed = false;
       skinNote = '';
@@ -2413,6 +2425,7 @@ function skinHud(): string[] {
   // always: the project, what a running tool needs, warnings and notes
   if (skinDoc) lines.push(`🎨 ${skinDoc.name}${skinPath ? '' : ' (not saved)'}${!skinDirty ? (skinPath ? ' · saved' : '') : skinPath ? ' · saving…' : ' · unsaved changes'}`);
   else lines.push('🎨 Skin editor');
+  if (skinTools?.transformText) lines.push(skinTools.transformText);
   if (skinTools?.drawingPoints) lines.push(`${skinTools.drawingPoints} points; Enter or click the first point to close, Esc cancels`);
   if (!info || !info.materials.length) {
     lines.push('No skin to paint: the config equips none, and no materials.json of the vehicle defines a <material>.skin.<name> on the skin UV.');
@@ -3292,6 +3305,9 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
       live: { quality: skinRaster.quality, size: [skinRaster.color.width, skinRaster.color.height] },
       uploads: { ...skinRaster.uploads },
       selection: skinTools?.selection ?? [],
+      points: skinTools?.points ?? [],
+      pointBox: skinTools?.pointBox ?? false,
+      transform: skinTools?.transformText,
       undo: skinUndo.length,
       redo: skinRedo.length,
       centre: skinMode ? (flushSkinRender(), skinRaster.sample(0.5, 0.5)) : undefined,
@@ -3342,11 +3358,11 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
     const r = flatCanvas.getBoundingClientRect();
     return (skinTools?.handles() ?? []).map((h) => ({ ...h, at: [r.left + h.at[0], r.top + h.at[1]] }));
   },
-  /** Screen point (client px) on the flat view inside a mesh's skin UV (the hide-mesh pick). */
   /** A part picked in the pick mode as a click would (`add`: Shift held), for parts the fixture can't click apart. */
   skinPick: (mesh: string, add: boolean): void => {
     if (skinView?.pickMesh) pickedMesh(mesh, add);
   },
+  /** Screen point (client px) on the flat view inside a mesh's skin UV (the hide-mesh pick). */
   skinMeshClient: (mesh: string): number[] | undefined => {
     const p = skinView?.meshPoint(mesh);
     return p && skinView!.toClient(p[0], p[1]);

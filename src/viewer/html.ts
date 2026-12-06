@@ -319,7 +319,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
 <div id="pairsBox"></div>
 <canvas id="carOverlay"></canvas>
 <div id="skinTools" title="Tools (keys in brackets). Shift while drawing: square / circle; Shift after a shape keeps the tool.">
-  <button id="toolSelect" type="button" data-tool="select" title="Select and move (V). Shift+click adds. Handles: resize (Shift keeps proportions), rotate (Shift snaps to 15°), polygon/line points (double-click a point to remove it, an edge to add one).">▸</button>
+  <button id="toolSelect" type="button" data-tool="select" title="Select and move (V). Shift+click adds; drag on an empty spot selects what is wholly inside the box. Handles: resize (Shift keeps proportions), rotate (Shift snaps to 15°), polygon/line points: click or box-select points (Shift adds), drag them together, G / S / R moves / scales / rotates them (X / Y: axis, type a number), Delete removes them; double-click a point to remove it, an edge to add one.">▸</button>
   <button id="toolRect" type="button" data-tool="rect" title="Rectangle (R): drag corner to corner">▭</button>
   <button id="toolEllipse" type="button" data-tool="ellipse" title="Ellipse (E): drag corner to corner">◯</button>
   <button id="toolPolygon" type="button" data-tool="polygon" title="Polygon (P): click points; click the first point, double-click or Enter to close; Backspace removes the last point">⬠</button>
@@ -329,6 +329,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <hr>
   <button id="skinFlipH" type="button" title="Flip the selection left/right (Shift+H), in place">⇋</button>
   <button id="skinFlipV" type="button" title="Flip the selection upside down (Shift+V), in place">⇵</button>
+  <button id="skinPointBox" type="button" title="Points box: with two or more points of a polygon/line selected, a box with scale and rotate handles around them">⬚</button>
   <hr>
   <button id="skinUndo" type="button" title="Undo (Ctrl+Z)">↶</button>
   <button id="skinRedo" type="button" title="Redo (Ctrl+Y / Ctrl+Shift+Z)">↷</button>
