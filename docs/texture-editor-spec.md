@@ -76,6 +76,8 @@ The editor's operations are host functions on the JSON document, so the UI, a CL
 - **Write:** add/edit/delete/reorder elements and groups; set materials; place an image in a region (fit, centre, rotate to the panel's direction); apply a preset.
 - **Look:** render the flat canvas and the car (camera presets: left, right, front, rear, top; unlit or lit) to PNG, so an agent can check its own work before the user does.
 - **Export** as above.
+- **Guide (user, 2026-12-06):** the MCP server delivers a guide for the agent on how to make a car skin (the three maps, UV sheet and mask, layers/groups/clips, materials, how to check its work with renders).
+- **Organise (user, 2026-12-06):** the agent can regroup, reorder and rename layers and groups sensibly; it learns what each layer is partly from the renders and partly from **the meshes the layer lies over** (a read function per layer).
 The user confirms in the viewer; nothing is exported without asking.
 
 ## 6. Steps
