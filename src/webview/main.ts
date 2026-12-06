@@ -19,7 +19,7 @@ import { TriangleLayer } from './triangles';
 import { blankSkin, isLiveQuality, SkinRaster, type SkinDoc } from './skinEdit';
 import { MirrorError, mirrorLayer, partnerNames, remirror, type MirrorPlace } from '../skin/mirror';
 import { ANY_PART, pairOf, pairPartners, setPair, type AllPartPairs, type PartPairs } from '../skin/partPairs';
-import { clipGroupOf, effectiveFlags, EXPORT_WIDTHS, findLayer, fontsUsed, groupLayers, HISTORY_STEPS, idMaker, skinSnapshot, imageFiles, insertLayers, mirrorOf, walkLayers, LAYER_CLIP_MARK, outermost, parseLayerClip, type LayerClip, type SkinGroup, type SkinLayer, type SkinPreset } from '../skin/project';
+import { clipGroupOf, clipLabel, effectiveFlags, EXPORT_WIDTHS, findLayer, fontsUsed, groupLayers, HISTORY_STEPS, idMaker, skinSnapshot, imageFiles, insertLayers, mirrorOf, toggleClipPart, walkLayers, LAYER_CLIP_MARK, outermost, parseLayerClip, type LayerClip, type SkinGroup, type SkinLayer, type SkinPreset } from '../skin/project';
 import { LocateMarkers } from './locate';
 import { invalidate, takeFrame } from './frame';
 import { SkinLayout } from './skinLayout';
@@ -1146,7 +1146,8 @@ const HIDE_HELP = 'Hide mesh: click a mesh on the flat skin (yellow under the po
 /** What a click on a mesh does while picking: hide it, or draw on it (item 5). */
 let pickMode: 'hide' | 'draw' | undefined;
 const drawOnPartBtn = $<HTMLButtonElement>('skinDrawOnPart');
-const DRAW_HELP = 'Draw on part: click a part on the flat skin (yellow under the pointer) or on the car. Selected layers go into a group clipped to it (else a new empty one). Esc ends.';
+const DRAW_HELP =
+  'Draw on part: click a part on the flat skin (yellow under the pointer) or on the car. Selected layers go into a group clipped to it (else a new empty one); a selected clipped group gets the part added. Shift+click picks several parts (again: takes one off). Esc ends.';
 function setPickMode(mode: 'hide' | 'draw' | undefined): void {
   if (!skinView) return;
   pickMode = mode;
@@ -1161,29 +1162,49 @@ function setPickMode(mode: 'hide' | 'draw' | undefined): void {
 function setHideMeshMode(on: boolean): void {
   setPickMode(on ? 'hide' : undefined);
 }
-function pickedMesh(mesh: string): void {
-  if (pickMode === 'draw') drawOnPart(mesh);
+function pickedMesh(mesh: string, add = false): void {
+  if (pickMode === 'draw') drawOnPart(mesh, add);
   else hideUvMesh(mesh);
 }
 /**
- * Draw on one part (item 5): one selected unclipped group gets the clip; other selected layers are grouped
- * into a new group clipped to the part; with nothing selected a new empty one goes on top. It becomes the
- * selection, so new shapes go into it. One undo step.
+ * Draw on parts (item 5, Q1): a selected clipped group gets the part added (Shift: added, or taken off if it has
+ * it); one selected unclipped group gets the clip; other selected layers are grouped into a new group clipped to
+ * the part; with nothing selected a new empty one goes on top. It becomes the selection, so new shapes go into
+ * it, and so the next Shift+click adds to it. A plain click ends the picking, Shift+click keeps it going. One undo
+ * step each.
  */
-function drawOnPart(part: string): void {
+function drawOnPart(part: string, add = false): void {
   const doc = skinDoc;
   const t = skinTools;
-  setPickMode(undefined);
+  if (!add) setPickMode(undefined);
   if (!doc || !t) return;
   const ids = outermost(doc, t.selection).filter((id) => !effectiveFlags(doc, id).locked);
   const only = ids.length === 1 ? findLayer(doc, ids[0]!)?.layer : undefined;
+  const more = add ? ' Shift+click more parts to add them (again: takes one off); Esc ends.' : '';
+  if (only?.type === 'group' && only.clip) {
+    const was = only.clip.parts;
+    const parts = add ? toggleClipPart(was, part) : was.includes(part) ? was : [...was, part];
+    if (!parts) return skinHost.note(`"${only.name}" has to show on at least one part; ${part} is its last.${more}`);
+    if (parts !== was) {
+      skinHost.edit((d) => {
+        const g = findLayer(d, only.id)?.layer;
+        if (g?.type !== 'group') return;
+        g.clip = { parts };
+        // a name the editor gave follows the parts
+        if (g.name === `On ${clipLabel(was)}`) g.name = `On ${clipLabel(parts)}`;
+      });
+    }
+    t.select([only.id]);
+    skinHost.note(`"${findLayer(skinDoc!, only.id)?.layer.name ?? only.name}" shows only on ${parts.join(', ')}.${more}`);
+    return;
+  }
   let id: string | undefined;
   let name = `On ${part}`;
   skinHost.edit((d) => {
     if (only?.type === 'group' && !only.clip) {
       const g = findLayer(d, only.id)?.layer;
       if (g?.type === 'group') {
-        g.clip = { part };
+        g.clip = { parts: [part] };
         id = g.id;
         name = g.name;
       }
@@ -1197,18 +1218,22 @@ function drawOnPart(part: string): void {
     }
     const g = id ? findLayer(d, id)?.layer : undefined;
     if (g?.type === 'group') {
-      g.clip = { part };
+      g.clip = { parts: [part] };
       g.name = name;
     }
   });
   if (!id) return;
   t.select([id]);
-  skinHost.note(`Drawing on ${part}: "${name}" shows only on that part, and new shapes go into it while it (or a layer in it) is selected. Select something outside it, or Esc, to draw on the whole skin.`);
+  skinHost.note(
+    add
+      ? `Drawing on ${part}: "${name}" shows only there.${more}`
+      : `Drawing on ${part}: "${name}" shows only on that part, and new shapes go into it while it (or a layer in it) is selected. Select something outside it, or Esc, to draw on the whole skin.`,
+  );
 }
 /** The flat view dims all but the part of the clipped group being drawn into (item 5). */
 function updatePartFocus(): void {
   if (!skinView || !skinDoc || !skinTools || !skinInfo) return;
-  skinView.setFocusPart(skinTools.drawGroup(skinDoc)?.clip?.part, skinInfo.parts);
+  skinView.setFocusPart(skinTools.drawGroup(skinDoc)?.clip?.parts, skinInfo.parts);
 }
 drawOnPartBtn.addEventListener('click', () => setPickMode(pickMode === 'draw' ? undefined : 'draw'));
 function hideUvMesh(mesh: string): void {
@@ -1228,6 +1253,10 @@ const skinParts = (): Set<string> => new Set(skinInfo ? skinInfo.tris.keys() : [
 /** The partner candidates the mirror uses: the user's pair, else the name's, else any part (by shape). */
 function mirrorPartners(): (mesh: string) => string[] {
   return pairPartners(vehiclePairs(), skinParts());
+}
+/** The part a part mirrors onto, if known (its pair, yours or by name): a multi-part clip's other parts (Q1). */
+function partnerOfPart(part: string): string | undefined {
+  return mirrorPartners()(part)[0];
 }
 function pairsChanged(): void {
   refitMirrors();
@@ -1333,13 +1362,13 @@ let swallowCarClick = false;
 canvas.addEventListener(
   'pointerdown',
   (ev) => {
-    if (!skinMode || !skinView?.pickMesh || ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey) return;
+    if (!skinMode || !skinView?.pickMesh || ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.altKey) return;
     const at = skinUvFromCar(ev);
     if (!at) return;
     ev.stopImmediatePropagation();
     ev.preventDefault();
     swallowCarClick = true;
-    pickedMesh(at.mesh);
+    pickedMesh(at.mesh, ev.shiftKey);
   },
   { capture: true },
 );
@@ -1655,7 +1684,7 @@ function mirrorSkinSelection(): void {
   const landed = ls.map(() => ({}) as { part?: string });
   try {
     const next = idMaker(doc);
-    made = ls.map((l, i) => mirrorLayer(l, place, W, H, next, 'forwards', landed[i]));
+    made = ls.map((l, i) => mirrorLayer(l, place, W, H, next, 'forwards', landed[i], partnerOfPart));
   } catch (e) {
     if (e instanceof MirrorError) return skinHost.note(`Not mirrored: ${e.message}`);
     throw e;
@@ -1670,11 +1699,11 @@ function mirrorSkinSelection(): void {
       // lands on (one there already, else a new one right above the original's group), not next to its original
       const g = clipGroupOf(d, f.layer.id);
       const part = landed[i]!.part;
-      if (g && g.id !== f.layer.id && part && part !== g.clip!.part) {
-        let into = [...walkLayers(d.layers)].find((w) => w.layer.type === 'group' && w.layer.clip?.part === part && !effectiveFlags(d, w.layer.id).locked)?.layer as SkinGroup | undefined;
+      if (g && g.id !== f.layer.id && part && !g.clip!.parts.includes(part)) {
+        let into = [...walkLayers(d.layers)].find((w) => w.layer.type === 'group' && !!w.layer.clip?.parts.includes(part) && !effectiveFlags(d, w.layer.id).locked)?.layer as SkinGroup | undefined;
         if (!into) {
           const gf = findLayer(d, g.id)!;
-          into = { id: idMaker(d)(), name: `On ${part}`, visible: true, locked: false, opacity: 1, type: 'group', children: [], open: true, clip: { part } };
+          into = { id: idMaker(d)(), name: `On ${part}`, visible: true, locked: false, opacity: 1, type: 'group', children: [], open: true, clip: { parts: [part] } };
           gf.list.splice(gf.index + 1, 0, into);
         }
         into.children.push(m);
@@ -1758,7 +1787,7 @@ function followMirrors(doc: SkinDoc): boolean {
     mirrorSeen.set(m.id, key);
     lookup ??= mirrorPlaceFor(doc).place;
     try {
-      const fresh = remirror(original, m, lookup, W, H, idMaker(doc));
+      const fresh = remirror(original, m, lookup, W, H, idMaker(doc), partnerOfPart);
       const f = findLayer(doc, m.id);
       if (f) f.list[f.index] = fresh;
       mirrorTrouble.delete(m.id);
@@ -3314,6 +3343,10 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
     return (skinTools?.handles() ?? []).map((h) => ({ ...h, at: [r.left + h.at[0], r.top + h.at[1]] }));
   },
   /** Screen point (client px) on the flat view inside a mesh's skin UV (the hide-mesh pick). */
+  /** A part picked in the pick mode as a click would (`add`: Shift held), for parts the fixture can't click apart. */
+  skinPick: (mesh: string, add: boolean): void => {
+    if (skinView?.pickMesh) pickedMesh(mesh, add);
+  },
   skinMeshClient: (mesh: string): number[] | undefined => {
     const p = skinView?.meshPoint(mesh);
     return p && skinView!.toClient(p[0], p[1]);

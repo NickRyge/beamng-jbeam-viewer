@@ -133,7 +133,8 @@ export class SkinView {
   onChange: () => void = () => undefined;
   /** "Hide mesh" pick mode: hovering highlights the mesh under the pointer, a left click reports it here. */
   pickMesh = false;
-  onPickMesh: (mesh: string) => void = () => undefined;
+  /** a part picked (Hide mesh / Draw on part); `add`: Shift was held (Draw on part: add or take off a part) */
+  onPickMesh: (mesh: string, add: boolean) => void = () => undefined;
   /** The mesh under the pointer while picking changed (undefined: none). */
   onHoverMesh: (mesh: string | undefined) => void = () => undefined;
   private meshTris = new Map<string, Float32Array>();
@@ -339,10 +340,11 @@ export class SkinView {
   /** Draw on one part (item 5): the part shown at full brightness, the rest of the sheet dimmed; undefined: off. */
   private readonly focus = new THREE.Group();
   private focusName: string | undefined;
-  setFocusPart(name: string | undefined, parts: SkinPart[]): void {
+  setFocusPart(names: readonly string[] | undefined, parts: SkinPart[]): void {
+    const name = names?.length ? names.join(' + ') : undefined;
     if (name === this.focusName && (!name || this.focus.children.length)) return;
     this.focusName = name;
-    this.fillCover(this.focus, name ? parts.filter((p) => p.mesh === name) : [], false);
+    this.fillCover(this.focus, names?.length ? parts.filter((p) => names.includes(p.mesh)) : [], false);
     if (!this.focus.parent) {
       this.focus.renderOrder = 2;
       this.scene.add(this.focus);
@@ -619,13 +621,13 @@ export class SkinView {
   private attachPanZoom(): void {
     let drag: { x: number; y: number; vx: number; vy: number } | undefined;
     this.canvas.addEventListener('pointerdown', (e) => {
-      if (this.pickMesh && e.button === 0 && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+      if (this.pickMesh && e.button === 0 && !e.ctrlKey && !e.metaKey && !e.altKey) {
         // the pick mode owns the left click: the drawing tools (registered after this) never see it
         e.stopImmediatePropagation();
         e.preventDefault();
         const [u, v] = this.toUV(e.clientX, e.clientY);
         const mesh = this.meshAt(u, v);
-        if (mesh) this.onPickMesh(mesh);
+        if (mesh) this.onPickMesh(mesh, e.shiftKey);
         return;
       }
       if (e.button === 0 && (e.ctrlKey || e.metaKey) && !e.altKey) {

@@ -31,7 +31,7 @@ SkinProject
   background: Material
   layers: Layer[]            (top of the list = drawn last)
 Layer  = Group | Shape | Image | Text
-Group  { name, visible, locked, opacity, children: Layer[] }
+Group  { name, visible, locked, opacity, children: Layer[], clip?: { parts: mesh names } }
 Shape  { kind: rect | ellipse | polygon | path | line, points/rect in UV (0..1), rotation,
          material: Material, opacity, fade?: Gradient, repeat?: Repeat }
 Image  { file (copied into the project), placement (UV rect + rotation), material overrides, opacity }

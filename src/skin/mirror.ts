@@ -150,9 +150,20 @@ function outline(l: SkinLayer, W: number, H: number): Px[] {
  * of the skin under the layer's centre. The same shape (kind, proportions), moved, turned, sized evenly and
  * flipped where the piece is flipped; a picture reads forwards on the other side unless `pictures: 'mirrored'`.
  * A group goes as one, its layers keeping their places in it. Throws MirrorError when it can't. `landed`, when
- * given, gets the part the mirror lands on.
+ * given, gets the part the mirror lands on. A clipped group's parts go to their partners: one part to the part
+ * the mirror lands on; of several, the one under the layer to where it lands, the others through `partnerOf`
+ * (a part without a known partner, e.g. the bonnet, stays: it is its own mirror).
  */
-export function mirrorLayer(l: SkinLayer, place: MirrorPlace, W: number, H: number, nextId: () => string, pictures: 'forwards' | 'mirrored' = 'forwards', landed?: { part?: string }): SkinLayer {
+export function mirrorLayer(
+  l: SkinLayer,
+  place: MirrorPlace,
+  W: number,
+  H: number,
+  nextId: () => string,
+  pictures: 'forwards' | 'mirrored' = 'forwards',
+  landed?: { part?: string },
+  partnerOf: (part: string) => string | undefined = () => undefined,
+): SkinLayer {
   const pts = outline(l, W, H);
   if (!pts.length) throw new MirrorError(`"${l.name}": nothing in it to mirror`);
   const xs = pts.map((p) => p[0]);
@@ -165,10 +176,10 @@ export function mirrorLayer(l: SkinLayer, place: MirrorPlace, W: number, H: numb
   const o: Overlay = { anchor, at, S: similar(r.M) };
   const out = placeLayer(l, o, W, H, nextId, pictures);
   out.name = `${l.name} (mirror)`;
-  // drawn on one part (item 5): the mirror is clipped to the part it lands on
+  // drawn on parts (item 5, Q1): the mirror is clipped to where the parts land
   const clipTo = (x: SkinLayer) => {
     if (x.type !== 'group') return;
-    if (x.clip) x.clip = { part: r.part };
+    if (x.clip) x.clip = { parts: mirrorParts(x.clip.parts, r.from, r.part, partnerOf) };
     x.children.forEach(clipTo);
   };
   clipTo(out);
@@ -230,8 +241,16 @@ function placeLayer(l: SkinLayer, o: Overlay, W: number, H: number, nextId: () =
  * also for the layers inside a mirrored group as long as the group has the same layers in the same order
  * (otherwise those get new ids from nextId). Throws MirrorError like mirrorLayer.
  */
-export function remirror(original: SkinLayer, old: SkinLayer, place: MirrorPlace, W: number, H: number, nextId: () => string): SkinLayer {
-  const fresh = mirrorLayer(original, place, W, H, nextId, old.mirror?.mirrored ? 'mirrored' : 'forwards');
+export function remirror(
+  original: SkinLayer,
+  old: SkinLayer,
+  place: MirrorPlace,
+  W: number,
+  H: number,
+  nextId: () => string,
+  partnerOf?: (part: string) => string | undefined,
+): SkinLayer {
+  const fresh = mirrorLayer(original, place, W, H, nextId, old.mirror?.mirrored ? 'mirrored' : 'forwards', undefined, partnerOf);
   const keep = (n: SkinLayer, o: SkinLayer) => {
     n.id = o.id;
     n.name = o.name;
@@ -244,4 +263,10 @@ export function remirror(original: SkinLayer, old: SkinLayer, place: MirrorPlace
   keep(fresh, old);
   if (old.mirror) fresh.mirror = { ...old.mirror };
   return fresh;
+}
+
+/** A clip's parts on the other side of the car (see mirrorLayer): each once, in the same order. */
+export function mirrorParts(parts: string[], from: string, to: string, partnerOf: (part: string) => string | undefined): string[] {
+  if (parts.length === 1) return [to];
+  return [...new Set(parts.map((p) => (p === from ? to : (partnerOf(p) ?? p))))];
 }

@@ -3062,8 +3062,10 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
   }, 30_000);
 
   it('Skin draw on one part (item 5): Draw on part makes a group clipped to the clicked part; new shapes go into it; the flat view dims the rest; the clip can be changed or taken off', async () => {
-    type V = { __beamngViewer: { setMode(m: string): void; skinUvScreen(u: number, v: number): [number, number]; skinMeshClient(mesh: string): number[] | undefined } };
-    type L = { id: string; name: string; type: string; clip?: { part: string }; children?: L[] };
+    type V = {
+      __beamngViewer: { setMode(m: string): void; skinUvScreen(u: number, v: number): [number, number]; skinMeshClient(mesh: string): number[] | undefined; skinPick(mesh: string, add: boolean): void };
+    };
+    type L = { id: string; name: string; type: string; clip?: { parts: string[] }; children?: L[] };
     type Skin = { doc: { layers: L[] }; selection: string[]; note: string; clip: { focus?: string; drawGroup?: string; picking?: string }; hiddenUv: { meshes: string[] } };
     const skin = async () => ((await h.state()) as unknown as { skin: Skin }).skin;
     const at = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinUvScreen(a!, b!), [u, v]);
@@ -3088,12 +3090,12 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(s.clip.picking).toBeUndefined();
     expect(s.doc.layers).toHaveLength(1);
     const g = s.doc.layers[0]!;
-    expect(g).toMatchObject({ type: 'group', name: `On ${part}`, clip: { part } });
+    expect(g).toMatchObject({ type: 'group', name: `On ${part}`, clip: { parts: [part] } });
     expect(s.selection).toEqual([g.id]);
     expect(s.clip).toMatchObject({ focus: part, drawGroup: g.id });
     expect(s.note).toContain(`Drawing on ${part}`);
     expect(await h.page.locator('#secClip').isVisible()).toBe(true);
-    expect(await h.page.locator('#clipPart').inputValue()).toBe(part);
+    expect(await h.page.locator('#clipParts .clipRow span').allTextContents()).toEqual([part]);
     expect(await h.page.locator('.lrow .ctag').first().textContent()).toBe(`✂ ${part}`);
     // a new rectangle goes into the group, and the next one too (the new shape is selected, inside it); the part's
     // mask is made once, and each change only redraws the new shape's area (not the whole group)
@@ -3124,7 +3126,7 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(s.clip).toMatchObject({ focus: undefined, drawGroup: undefined });
     // the group's clip taken off in its style
     await h.page.locator('.lrow', { hasText: `On ${part}` }).first().click();
-    await h.page.locator('#clipPart').selectOption('');
+    await h.page.locator('#clipParts .clipRow button').click();
     s = await skin();
     expect(s.doc.layers[0]!.clip).toBeUndefined();
     expect(s.clip.focus).toBeUndefined();
@@ -3133,7 +3135,50 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.page.mouse.click(p[0]!, p[1]!);
     s = await skin();
     expect(s.doc.layers).toHaveLength(1);
-    expect(s.doc.layers[0]!.clip).toEqual({ part });
+    expect(s.doc.layers[0]!.clip).toEqual({ parts: [part] });
+
+    // several parts (Q1): Shift+click adds a part to the selected clipped group and keeps picking; again takes it
+    // off. (The fixture car has one skin mesh: the second part is one it lacks, picked through the call a click
+    // makes; such a part is kept, listed as missing, and the clip shows on the parts the car has.)
+    const part2 = 'door_RL';
+    await h.page.click('#skinDrawOnPart');
+    await h.page.evaluate((m) => (window as unknown as V).__beamngViewer.skinPick(m, true), part2);
+    s = await skin();
+    expect(s.doc.layers[0]!.clip).toEqual({ parts: [part, part2] });
+    expect(s.doc.layers[0]!.name).toBe(`On ${part} + ${part2}`);
+    expect(s.clip.picking).toBe('draw');
+    expect(s.clip.focus).toBe(`${part} + ${part2}`);
+    expect(await h.page.locator('.lrow .ctag').first().textContent()).toBe(`✂ ${part} + ${part2}`);
+    // a real Shift+click on the flat skin: takes the clicked part off, again puts it back, and the picking goes on
+    await h.page.keyboard.down('Shift');
+    await h.page.mouse.click(p[0]!, p[1]!);
+    s = await skin();
+    expect([s.doc.layers[0]!.clip, s.clip.picking]).toEqual([{ parts: [part2] }, 'draw']);
+    await h.page.mouse.click(p[0]!, p[1]!);
+    expect((await skin()).doc.layers[0]!.clip).toEqual({ parts: [part2, part] });
+    await h.page.evaluate((m) => (window as unknown as V).__beamngViewer.skinPick(m, true), part2);
+    // the last part can't be taken off this way
+    await h.page.mouse.click(p[0]!, p[1]!);
+    s = await skin();
+    expect(s.doc.layers[0]!.clip).toEqual({ parts: [part] });
+    expect(s.note).toContain('at least one part');
+    await h.page.keyboard.up('Shift');
+    await h.page.keyboard.press('Escape');
+    expect((await skin()).clip.picking).toBeUndefined();
+    // the style's list: each part with ×, a missing one marked; × takes one off (the name follows); Add lists the
+    // car's parts the group doesn't have yet
+    await h.page.click('#skinDrawOnPart');
+    await h.page.evaluate((m) => (window as unknown as V).__beamngViewer.skinPick(m, true), part2);
+    await h.page.keyboard.press('Escape');
+    await h.page.locator('.lrow', { hasText: `On ${part}` }).first().click();
+    expect(await h.page.locator('#clipParts .clipRow span').allTextContents()).toEqual([part, `${part2} (not on this car)`]);
+    expect(await h.page.locator('#clipNote').textContent()).toContain(`Not on this car (or hidden): ${part2}`);
+    expect(await h.page.locator('#clipAdd option').count()).toBe(1);
+    await h.page.locator('#clipParts .clipRow', { hasText: part2 }).locator('button').click();
+    expect((await skin()).doc.layers[0]).toMatchObject({ name: `On ${part}`, clip: { parts: [part] } });
+    // the last ×: whole skin again
+    await h.page.locator('#clipParts .clipRow button').click();
+    expect((await skin()).doc.layers[0]!.clip).toBeUndefined();
   }, 30_000);
 
   it('Skin text layers: T places a text and typing fills it; the fonts come from the host; the Text section sets size; the font picker tries and goes back; an empty text is dropped; a missing font is drawn in a stand-in and said', async () => {
@@ -3266,6 +3311,10 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     for (const m of MESSAGES) await h.send(m);
     await h.nextFrames(2);
     const lightsShown = async () => ((await h.state()) as unknown as { lightsShown: number }).lightsShown;
+    // lights on in the Render tab (an earlier case may have switched them off)
+    await h.page.locator('#showLights').evaluate((el: HTMLInputElement) => {
+      if (!el.checked) el.click();
+    });
     expect(await lightsShown()).toBe(1);
     await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
     // light markers are a Render-tab aid: the skin editor (and its renders) shows the car only

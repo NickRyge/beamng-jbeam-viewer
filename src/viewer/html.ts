@@ -207,6 +207,10 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   .fontPicker .fpRow.on, .fontPicker .fpRow:hover { background: var(--vscode-list-hoverBackground, #2a2d2e); }
   .fontPicker .fpRow.cur { outline: 1px solid var(--vscode-focusBorder, #3ea6ff); }
   .fontPicker .fpFoot { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 5px 6px; font-size: 11px; opacity: .85; border-top: 1px solid var(--vscode-editorWidget-border, #454545); }
+  #clipParts .clipRow { display: flex; align-items: center; gap: 4px; padding: 1px 0; }
+  #clipParts .clipRow span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #clipParts .clipRow.missing span { color: var(--vscode-editorWarning-foreground, #cca700); }
+  #clipParts .clipRow button { padding: 0 5px; line-height: 1.2; }
   #clipNote.bad { color: var(--vscode-editorWarning-foreground, #cca700); }
   .lrow .ctag { font-size: 10px; opacity: .85; white-space: nowrap; color: var(--vscode-charts-blue, #75beff); }
   #secMirror b { font-weight: 600; }
@@ -354,10 +358,11 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
         <button id="mirGo" type="button"></button>
       </div>
     </div>
-    <div class="ssec" id="secClip" data-sec="clip" title="Draw on one part: everything in a group shows only on the part it is clipped to (Draw on part in the skin bar makes such a group)">
+    <div class="ssec" id="secClip" data-sec="clip" title="Draw on parts: everything in a group shows only on the parts it is clipped to (Draw on part in the skin bar makes such a group; Shift+click there picks several)">
       <div class="sh"><span class="tw">▾</span><span class="st">Draw on part</span></div>
       <div class="sb">
-        <label title="The part this group is clipped to; whole skin = not clipped">Clip to <select id="clipPart"></select></label>
+        <div id="clipParts" title="The parts this group shows on (hover: outlined on the skin; ×: taken off, the last one makes the group whole-skin)"></div>
+        <label title="Add a part the group shows on">Add <select id="clipAdd"></select></label>
         <div id="clipNote"></div>
       </div>
     </div>

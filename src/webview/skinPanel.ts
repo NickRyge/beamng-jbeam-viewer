@@ -4,7 +4,7 @@
 // the list; the pane folds from its header and stays as it was left. Effects show as lines under each layer
 // (like Photoshop's fx lines); right-click a row for its menu (it does not select the layer).
 // Edits go through the tool host (undo). New shapes take the last fill used.
-import { BUILTIN_PRESETS, clipGroupOf, effectiveFlags, findLayer, formatStops, linkedMirror, mirrorOf, moveLayers, outermost, walkLayers, parseStops, type DropPlace, type SkinDoc, type SkinImage, type SkinLayer, type SkinLeaf, type SkinMaterial, type SkinPattern, type SkinPreset, type SkinText } from '../skin/project';
+import { BUILTIN_PRESETS, clipGroupOf, clipLabel, effectiveFlags, findLayer, formatStops, linkedMirror, mirrorOf, moveLayers, outermost, walkLayers, parseStops, type DropPlace, type SkinDoc, type SkinImage, type SkinLayer, type SkinLeaf, type SkinMaterial, type SkinPattern, type SkinPreset, type SkinText } from '../skin/project';
 import { boxCentre, extentBox, layerBox, layersBox, placement, setPlacement, translateLayer } from '../skin/transform';
 import type { SkinTools, ToolHost } from './skinTools';
 import { matchFace } from '../skin/fonts';
@@ -140,23 +140,14 @@ export class SkinPanel {
       }),
     );
     this.mir.go.addEventListener('click', () => this.mirGoTo && this.tools.select([this.mirGoTo]));
-    // draw on one part: the selected group's clip
-    const clipSel = $<HTMLSelectElement>(root, '#clipPart');
-    clipSel.addEventListener('change', () => {
-      const doc = this.host.doc();
-      const g = doc && this.clipShown(doc);
-      if (!g) return;
-      const part = clipSel.value;
-      this.host.edit((d) => {
-        const l = findLayer(d, g.id)?.layer;
-        if (l?.type !== 'group') return;
-        if (part) l.clip = { part };
-        else delete l.clip;
-      });
-      this.host.note(part ? `${g.name} now shows only on ${part}` : `${g.name} is no longer clipped`);
+    // draw on parts: the selected group's clip (a part added from the list, or taken off with its ×)
+    const clipAdd = $<HTMLSelectElement>(root, '#clipAdd');
+    clipAdd.addEventListener('change', () => {
+      const part = clipAdd.value;
+      clipAdd.value = '';
+      if (part) this.setClipParts((parts) => (parts.includes(part) ? parts : [...parts, part]));
     });
-    clipSel.addEventListener('focus', () => this.onShowPart(clipSel.value || undefined));
-    clipSel.addEventListener('blur', () => this.onShowPart(undefined));
+    $(root, '#clipParts').addEventListener('mouseleave', () => this.onShowPart(undefined));
     // the whole pane header folds / opens the pane (the button in it is only the visible arrow)
     $(root, '#styleCard .ch').addEventListener('click', () => this.setCardClosed(!this.cardClosed));
     this.loadPane();
@@ -823,20 +814,64 @@ export class SkinPanel {
     return clipGroupOf(doc, l.id);
   }
 
-  /** The Draw on part section: the group's clip (a list of the car's parts), or where a layer inside one shows. */
+  /** Change the shown group's clip parts (none left: the group is no longer clipped). One undo step. */
+  private setClipParts(fn: (parts: string[]) => string[]): void {
+    const doc = this.host.doc();
+    const g = doc && this.clipShown(doc);
+    if (!g) return;
+    const was = g.clip?.parts ?? [];
+    const parts = fn(was);
+    if (parts.length === was.length && parts.every((p, i) => p === was[i])) return;
+    this.host.edit((d) => {
+      const l = findLayer(d, g.id)?.layer;
+      if (l?.type !== 'group') return;
+      if (parts.length) l.clip = { parts };
+      else delete l.clip;
+      // a name the editor gave follows the parts
+      if (was.length && parts.length && l.name === `On ${clipLabel(was)}`) l.name = `On ${clipLabel(parts)}`;
+    });
+    this.onShowPart(undefined);
+    this.host.note(parts.length ? `${g.name} now shows only on ${parts.join(', ')}` : `${g.name} is no longer clipped`);
+  }
+
+  /** The Draw on part section: the group's parts (each with ×; hover outlines it), Add a part, or where a layer inside one shows. */
   private renderClip(doc: SkinDoc): void {
     const box = $(this.root, '#secClip');
-    const sel = $<HTMLSelectElement>(this.root, '#clipPart');
+    const list = $(this.root, '#clipParts');
+    const add = $<HTMLSelectElement>(this.root, '#clipAdd');
     const note = $(this.root, '#clipNote');
     const g = this.bgSelected ? undefined : this.clipShown(doc);
     box.classList.toggle('on', !!g);
     if (!g) return;
-    const parts = this.skinParts();
-    const cur = g.clip?.part ?? '';
-    const missing = !!cur && !parts.includes(cur);
-    const opts: Array<[string, string]> = [['', 'whole skin (not clipped)'], ...(missing ? [[cur, `${cur} (not on this car)`] as [string, string]] : []), ...parts.map((p) => [p, p] as [string, string])];
-    if (sel.options.length !== opts.length || opts.some(([v], i) => sel.options[i]!.value !== v)) {
-      sel.replaceChildren(
+    const onCar = this.skinParts();
+    const cur = g.clip?.parts ?? [];
+    const missing = cur.filter((p) => !onCar.includes(p));
+    const inside = this.tools.selection[0] !== g.id;
+    const off = inside || !!effectiveFlags(doc, g.id).locked;
+    const key = JSON.stringify([cur, missing, off]);
+    if (list.dataset.key !== key) {
+      list.dataset.key = key;
+      list.replaceChildren(
+        ...cur.map((p) => {
+          const row = document.createElement('div');
+          row.className = `clipRow${missing.includes(p) ? ' missing' : ''}`;
+          const name = document.createElement('span');
+          name.textContent = missing.includes(p) ? `${p} (not on this car)` : p;
+          const x = document.createElement('button');
+          x.type = 'button';
+          x.textContent = '×';
+          x.title = cur.length > 1 ? `Take ${p} off` : `Take ${p} off: the group shows on the whole skin again`;
+          x.disabled = off;
+          x.addEventListener('click', () => this.setClipParts((parts) => parts.filter((q) => q !== p)));
+          row.addEventListener('mouseenter', () => this.onShowPart(missing.includes(p) ? undefined : p));
+          row.append(name, x);
+          return row;
+        }),
+      );
+    }
+    const opts: Array<[string, string]> = [['', 'a part…'], ...onCar.filter((p) => !cur.includes(p)).map((p) => [p, p] as [string, string])];
+    if (add.options.length !== opts.length || opts.some(([v], i) => add.options[i]!.value !== v)) {
+      add.replaceChildren(
         ...opts.map(([v, t]) => {
           const o = document.createElement('option');
           o.value = v;
@@ -845,17 +880,20 @@ export class SkinPanel {
         }),
       );
     }
-    sel.value = cur;
-    const inside = this.tools.selection[0] !== g.id;
-    sel.disabled = inside || !!effectiveFlags(doc, g.id).locked;
-    note.classList.toggle('bad', missing);
-    note.textContent = missing
-      ? `This car has no part ${cur} (or it is hidden): the group is drawn on the whole skin.`
-      : !cur
-        ? 'Pick a part: everything in this group then shows only on it.'
-        : inside
-          ? `In ${g.name}: shows only on ${cur}. New shapes go into ${g.name} while a layer in it is selected.`
-          : `Everything in ${g.name} shows only on ${cur}. New shapes go into it while it (or a layer in it) is selected; the rest of the skin is dimmed.`;
+    add.value = '';
+    add.disabled = off;
+    const shown = cur.filter((p) => onCar.includes(p));
+    const on = shown.join(', ');
+    note.classList.toggle('bad', missing.length > 0);
+    note.textContent = !cur.length
+      ? 'Add a part: everything in this group then shows only on it.'
+      : !shown.length
+        ? 'This car has none of these parts (or they are hidden): the group is drawn on the whole skin.'
+        : `${missing.length ? `Not on this car (or hidden): ${missing.join(', ')}. ` : ''}${
+            inside
+              ? `In ${g.name}: shows only on ${on}. New shapes go into ${g.name} while a layer in it is selected.`
+              : `Everything in ${g.name} shows only on ${on}. New shapes go into it while it (or a layer in it) is selected; the rest of the skin is dimmed. Draw on part + Shift+click adds parts too.`
+          }`;
   }
 
   /** The Mirror section: a mirror's link, picture switch and original; an original's mirror. */
@@ -1347,8 +1385,8 @@ export class SkinPanel {
     if (l.type === 'group' && l.clip) {
       const c = document.createElement('span');
       c.className = 'ctag';
-      c.textContent = `✂ ${l.clip.part}`;
-      c.title = `Shows only on ${l.clip.part} (draw on one part)`;
+      c.textContent = `✂ ${clipLabel(l.clip.parts)}`;
+      c.title = `Shows only on ${l.clip.parts.join(', ')} (draw on part)`;
       r.append(c);
     }
     if (l.fade || l.repeat || (l.type !== 'group' && l.material.pattern)) {

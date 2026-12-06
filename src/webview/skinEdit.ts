@@ -613,26 +613,30 @@ export class SkinRaster {
       this.clipMasks.clear();
       this.clipMaskSize = size;
     }
-    let m = this.clipMasks.get(g.clip.part);
+    // one mask per set of parts (the same set in another group shares it)
+    const key = g.clip.parts.join('|');
+    let m = this.clipMasks.get(key);
     if (m === undefined) {
-      const t = this.clipSource(g.clip.part);
+      const tris = g.clip.parts.map((part) => this.clipSource(part)).filter((t): t is Float32Array => !!t && t.length >= 6);
       m = null;
-      if (t && t.length >= 6) {
+      if (tris.length) {
         m = document.createElement('canvas');
         m.width = w;
         m.height = h;
         const c = m.getContext('2d')!;
-        const p = partPath(t, w, h);
         // filled, plus a thin edge so the seams between triangles and pieces don't show the background
         c.fillStyle = '#000';
         c.strokeStyle = '#000';
         c.lineWidth = 1.5;
         c.lineJoin = 'round';
-        c.fill(p);
-        c.stroke(p);
+        for (const t of tris) {
+          const p = partPath(t, w, h);
+          c.fill(p);
+          c.stroke(p);
+        }
         this.masksMade++;
       }
-      this.clipMasks.set(g.clip.part, m);
+      this.clipMasks.set(key, m);
     }
     return m ?? undefined;
   }

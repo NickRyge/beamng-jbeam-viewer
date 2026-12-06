@@ -220,11 +220,12 @@ export interface SkinGroup extends LayerBase {
   /** layers panel: children shown */
   open: boolean;
   /**
-   * Draw on one part (usability item 5): everything in the group shows only on this part's pieces of the skin
-   * sheet (the part's skin-UV triangles; the mesh name, as the car view names it). Where the car has no such
-   * part the group is drawn unclipped (the editor says so).
+   * Draw on parts (usability item 5; several since Q1): everything in the group shows only on these parts' pieces
+   * of the skin sheet (their skin-UV triangles; mesh names, as the car view names them; never empty, each once).
+   * Parts the car lacks are left out; with none of them on the car the group is drawn unclipped (the editor
+   * says so). Older files say `{part}` for one part; they open as `{parts: [part]}`.
    */
-  clip?: { part: string };
+  clip?: { parts: string[] };
 }
 
 export type SkinLayer = SkinShape | SkinImage | SkinText | SkinGroup;
@@ -332,6 +333,17 @@ export function* walkLayers(layers: SkinLayer[], parent?: SkinGroup): Generator<
 export function findLayer(doc: SkinDoc, id: string): { layer: SkinLayer; list: SkinLayer[]; index: number; parent?: SkinGroup } | undefined {
   for (const w of walkLayers(doc.layers)) if (w.layer.id === id) return w;
   return undefined;
+}
+
+/** How a clip's parts read in the editor: "door_FL", "door_FL + door_RL", "door_FL + 3 more". */
+export function clipLabel(parts: readonly string[]): string {
+  return parts.length <= 2 ? parts.join(' + ') : `${parts[0]} + ${parts.length - 1} more`;
+}
+
+/** A clip's parts with `part` added, or taken out if it is there (never the last one: undefined then). */
+export function toggleClipPart(parts: readonly string[], part: string): string[] | undefined {
+  if (!parts.includes(part)) return [...parts, part];
+  return parts.length > 1 ? parts.filter((p) => p !== part) : undefined;
 }
 
 /** The clipped group a layer is in, or is (the nearest one going up), if any (usability item 5). */
@@ -701,8 +713,9 @@ function layer(v: unknown, where: string, ids: Set<string>): SkinLayer | string 
     const g: SkinGroup = { ...base, type: 'group', children, open: o.open !== false };
     if (o.clip !== undefined) {
       const c = o.clip as Record<string, unknown> | null;
-      if (!c || typeof c !== 'object' || typeof c.part !== 'string' || !c.part) return `${where}.clip: expected {part: "<mesh name>"}`;
-      g.clip = { part: c.part };
+      const parts = c && typeof c === 'object' ? (typeof c.part === 'string' && c.parts === undefined ? [c.part] : c.parts) : undefined;
+      if (!Array.isArray(parts) || !parts.length || parts.some((p) => typeof p !== 'string' || !p)) return `${where}.clip: expected {parts: ["<mesh name>", ...]}`;
+      g.clip = { parts: [...new Set(parts as string[])] };
     }
     return g;
   }
