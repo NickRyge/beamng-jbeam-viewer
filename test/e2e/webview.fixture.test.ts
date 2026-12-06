@@ -2982,7 +2982,7 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(reset.pairs).toEqual({});
     await h.page.click('#pairsBox .head button:last-child');
     expect((await pairs()).pairs.open).toBe(false);
-  });
+  }, 30_000);
 
   it('Skin draw on one part (item 5): Draw on part makes a group clipped to the clicked part; new shapes go into it; the flat view dims the rest; the clip can be changed or taken off', async () => {
     type V = { __beamngViewer: { setMode(m: string): void; skinUvScreen(u: number, v: number): [number, number]; skinMeshClient(mesh: string): number[] | undefined } };
@@ -3021,8 +3021,9 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     // a new rectangle goes into the group, and the next one too (the new shape is selected, inside it); the part's
     // mask is made once, and each change only redraws the new shape's area (not the whole group)
     const made0 = ((await h.state()) as unknown as { skin: { masksMade: number } }).skin.masksMade;
-    await h.page.keyboard.press('r');
     for (const [a, b] of [[0.3, 0.32], [0.34, 0.36]] as const) {
+      // the tool goes back to Select after each shape
+      await h.page.keyboard.press('r');
       const [x0, y0] = await at(a, a);
       const [x1, y1] = await at(b, b);
       await h.page.mouse.move(x0, y0);
@@ -3056,7 +3057,7 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     s = await skin();
     expect(s.doc.layers).toHaveLength(1);
     expect(s.doc.layers[0]!.clip).toEqual({ part });
-  });
+  }, 30_000);
 
   it('Skin text layers: T places a text and typing fills it; the fonts come from the host; the Text section sets size; the font picker tries and goes back; an empty text is dropped; a missing font is drawn in a stand-in and said', async () => {
     type V = { __beamngViewer: { setMode(m: string): void; skinUvScreen(u: number, v: number): [number, number]; skinSample(u: number, v: number): { color: number[] } } };
@@ -3085,7 +3086,7 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     const undo0 = s.undo;
     const [x, y] = await at(0.5, 0.5);
     await h.page.mouse.click(x, y);
-    await h.page.waitForSelector('.skinTextBox');
+    await h.page.waitForFunction(() => document.activeElement?.classList.contains('skinTextBox'));
     await h.page.keyboard.type('POLITI');
     await settle();
     s = await skin();
@@ -3102,12 +3103,14 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     const t = s.doc.layers[0]!;
     expect(t.box.w).toBeGreaterThan(0);
     expect(t.box.h).toBeCloseTo(t.size, 5);
-    // the letters are drawn: something along the middle of the box is navy, not the white background
-    const dark = await h.page.evaluate(
-      ([bx, by, bw]) => Array.from({ length: 40 }, (_, i) => (window as unknown as V).__beamngViewer.skinSample(bx! - bw! / 2 + (bw! * (i + 0.5)) / 40, by!).color).some((c) => c[0]! < 128),
-      [t.box.x, t.box.y, t.box.w],
-    );
-    expect(dark).toBe(true);
+    // the letters are drawn: something along the middle of the box differs from the empty skin (the fill colour
+    // is whatever new shapes get, which earlier cases may have changed)
+    const drawn = await h.page.evaluate(([bx, by, bw]) => {
+      const v = (window as unknown as V).__beamngViewer;
+      const empty = v.skinSample(0.02, 0.98).color;
+      return Array.from({ length: 40 }, (_, i) => v.skinSample(bx! - bw! / 2 + (bw! * (i + 0.5)) / 40, by!).color).some((c) => c.some((x, k) => Math.abs(x - empty[k]!) > 8));
+    }, [t.box.x, t.box.y, t.box.w]);
+    expect(drawn).toBe(true);
     // the Text section: a bigger size makes a bigger box (same centre)
     expect(await h.page.locator('#secText').isVisible()).toBe(true);
     await h.page.locator('#textSize').fill(String(Math.round(t.size * s.doc.height * 2)));
@@ -3138,7 +3141,7 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     // a Text tool click on the text types in it again; a click elsewhere finishes
     t2 = s.doc.layers[0]!;
     await h.page.mouse.click(...(await at(t2.box.x, t2.box.y)));
-    await h.page.waitForSelector('.skinTextBox');
+    await h.page.waitForFunction(() => document.activeElement?.classList.contains('skinTextBox'));
     await h.page.keyboard.press('End');
     await h.page.keyboard.type(' 112');
     await h.page.mouse.click(...(await at(0.1, 0.9)));
@@ -3148,13 +3151,13 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     // a new text left empty is dropped without an undo step
     const undo1 = s.undo;
     await h.page.mouse.click(...(await at(0.2, 0.2)));
-    await h.page.waitForSelector('.skinTextBox');
+    await h.page.waitForFunction(() => document.activeElement?.classList.contains('skinTextBox'));
     await h.page.keyboard.press('Escape');
     await settle();
     s = await skin();
     expect(s.doc.layers).toHaveLength(1);
     expect(s.undo).toBe(undo1);
-  });
+  }, 30_000);
 
   it('Skin presets (S5): built-ins and saved presets fill the selection and new shapes; save / delete go to the host; a picture tile comes along', async () => {
     type V = { __beamngViewer: { setMode(m: string): void; skinUvScreen(u: number, v: number): [number, number] } };

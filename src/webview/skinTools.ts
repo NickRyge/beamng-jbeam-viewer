@@ -174,6 +174,11 @@ export class SkinTools {
     private readonly host: ToolHost,
   ) {
     canvas.addEventListener('pointerdown', (e) => this.down(e));
+    // the text tool's press must not take the focus from the text box it opens (the mousedown after the
+    // pointerdown would blur it, finishing the text at once)
+    canvas.addEventListener('mousedown', (e) => {
+      if (e.button === 0 && (this.tool === 'text' || this.typing)) e.preventDefault();
+    });
     canvas.addEventListener('pointermove', (e) => this.move(e));
     canvas.addEventListener('pointerup', (e) => this.up(e));
     canvas.addEventListener('dblclick', (e) => {
@@ -874,10 +879,10 @@ export class SkinTools {
     document.body.appendChild(el);
     this.placeTextBox();
     this.host.changed();
-    setTimeout(() => {
-      el.focus();
-      el.select();
-    }, 0);
+    // focused at once, so no key typed right after the click is lost (the click's mousedown can't take it: see the
+    // constructor)
+    el.focus();
+    el.select();
   }
 
   /**

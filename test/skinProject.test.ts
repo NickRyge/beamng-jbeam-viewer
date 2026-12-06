@@ -92,7 +92,7 @@ describe('skin layers', () => {
     expect(bad({ ...rect, kind: 'star' })).toMatchObject({ error: 'layers[0].kind: expected rect, ellipse, polygon or line' });
     expect(bad({ ...rect, box: { x: 0, y: 0, w: -1, h: 1 } })).toMatchObject({ error: expect.stringContaining('layers[0].box') });
     expect(bad({ ...rect, kind: 'polygon', box: undefined, points: [[0, 0], [1, 1]] })).toMatchObject({ error: 'layers[0].points: expected at least 3 [u, v] points' });
-    expect(bad({ ...rect, type: 'thing' })).toMatchObject({ error: 'layers[0].type: expected "shape", "image" or "group"' });
+    expect(bad({ ...rect, type: 'thing' })).toMatchObject({ error: 'layers[0].type: expected "shape", "image", "text" or "group"' });
     expect(parseSkinDoc(JSON.stringify({ ...doc, layers: [rect, { ...rect }] }))).toMatchObject({ error: 'layers[1].id: "l1" is used twice' });
     // older files without layers open with none
     const { layers: _l, ...noLayers } = doc;

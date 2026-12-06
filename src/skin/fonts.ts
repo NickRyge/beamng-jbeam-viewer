@@ -230,6 +230,6 @@ export function matchFace<T extends Pick<FontFaceInfo, 'family' | 'style' | 'wei
   const exact = fam.find((f) => f.style.toLowerCase() === style.toLowerCase());
   if (exact) return exact;
   const want = { weight: /black|heavy/i.test(style) ? 900 : /semi ?bold|demi/i.test(style) ? 600 : /bold/i.test(style) ? 700 : /medium/i.test(style) ? 500 : /light/i.test(style) ? 300 : 400, italic: /italic|oblique/i.test(style), width: /condensed|narrow/i.test(style) ? 75 : 100 };
-  const cost = (f: T) => Math.abs(f.weight - want.weight) + (f.italic !== want.italic ? 1000 : 0) + Math.abs(f.width - want.width) * 4;
+  const cost = (f: T) => Math.abs(f.weight - want.weight) + (f.italic !== want.italic ? 1000 : 0) + Math.abs(f.width - want.width) * 16;
   return [...fam].sort((a, b) => cost(a) - cost(b))[0];
 }
