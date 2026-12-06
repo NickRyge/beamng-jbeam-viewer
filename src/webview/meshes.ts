@@ -434,6 +434,11 @@ export class MeshLayer {
     return c;
   }
 
+  /** Light markers on screen (tests: none in the skin editor). */
+  lightsShown(): number {
+    return this.objects.filter(({ obj, inst }) => inst.kind === 'light' && obj.visible).length;
+  }
+
   clear(): void {
     for (const { obj } of this.objects) this.root.remove(obj);
     this.objects.length = 0;

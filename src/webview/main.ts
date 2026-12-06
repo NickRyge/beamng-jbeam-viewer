@@ -318,7 +318,8 @@ function rebuildGeometry(): void {
   meshes.updateVisibility(isHidden, {
     flexbodies: showMeshes.checked,
     props: showProps.checked,
-    lights: showLights.checked,
+    // light markers are a Render-tab aid; the skin editor (and its renders) shows the car only
+    lights: showLights.checked && !skinMode,
     cones: showCones.checked,
     unbound: showHidden.checked,
   });
@@ -3169,6 +3170,7 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
     visibleNodes: visibleNodes.length,
     visibleBeams: visibleBeams.length,
     counts: meshes.counts(),
+    lightsShown: meshes.lightsShown(),
     meshStatus,
     diagnostics: data?.diagnostics.length ?? 0,
     treeRows: document.querySelectorAll('#tabbody .row').length,

@@ -3188,7 +3188,11 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     };
     for (const m of MESSAGES) await h.send(m);
     await h.nextFrames(2);
+    const lightsShown = async () => ((await h.state()) as unknown as { lightsShown: number }).lightsShown;
+    expect(await lightsShown()).toBe(1);
     await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    // light markers are a Render-tab aid: the skin editor (and its renders) shows the car only
+    expect(await lightsShown()).toBe(0);
     const doc: SkinDoc = {
       version: 1,
       name: 'police',
@@ -3223,6 +3227,8 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.send({ type: 'skin/result', action: 'render', ok: true, path: r.path, files: r.files.map((f) => `D:/mods/police/skins/police/renders/${f.name}`) });
     await h.nextFrames(1);
     expect(((await h.state()) as unknown as { skin: { note: string } }).skin.note).toMatch(/^Rendered 7 pictures to D:\/mods\/police\/skins\/police\/renders: police_flat\.png, /);
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    expect(await lightsShown()).toBe(1);
     expect(h.problems()).toEqual([]);
   }, 60_000);
 
