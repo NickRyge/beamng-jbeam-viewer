@@ -91,6 +91,9 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   body.skinning #view, #carOverlay { left: 0; top: var(--skin-top); width: var(--skin-car); height: calc(100% - var(--skin-top)); }
   #flat, #flatOverlay { position: absolute; left: calc(var(--skin-car) + var(--skin-rail)); top: var(--skin-top); width: calc(100% - var(--skin-car) - var(--skin-rail) - var(--skin-dock)); height: calc(100% - var(--skin-top)); display: none; box-sizing: border-box; }
   #flatOverlay, #carOverlay { pointer-events: none; }
+  /* typing a text on the flat skin: only the caret and the selection show (the skin draws the letters) */
+  .skinTextBox { position: fixed; z-index: 30; margin: 0; padding: 0; border: 1px dashed #3ea6ff; outline: none; background: rgba(62, 166, 255, 0.06); color: transparent; caret-color: #3ea6ff; resize: none; overflow: hidden; white-space: pre; field-sizing: content; transform-origin: 50% 50%; }
+  .skinTextBox::selection { background: rgba(62, 166, 255, 0.35); }
   body.skinning #flat, body.skinning #flatOverlay { display: block; }
   body.pickmesh #flat, body.pickmesh #view { cursor: crosshair; }
   #pairsBox { position: absolute; right: calc(var(--skin-dock) + 8px); top: calc(var(--skin-top) + 8px); max-height: calc(100% - var(--skin-top) - 24px); max-width: 60%; overflow: auto; display: none; z-index: 5; padding: 6px 8px; background: var(--vscode-editorWidget-background, #252526); border: 1px solid var(--vscode-panel-border, #555); border-radius: 4px; }
@@ -187,6 +190,23 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   #secMirror.on { display: block; }
   #secClip { display: none; }
   #secClip.on { display: block; }
+  #secText { display: none; }
+  #secText.on { display: block; }
+  #textFont { display: flex; justify-content: space-between; align-items: center; width: 100%; font-size: 15px; text-align: left; padding: 3px 6px; overflow: hidden; white-space: nowrap; }
+  #textFontNote { font-size: 11px; color: var(--vscode-editorWarning-foreground, #e9a700); }
+  #textFontNote:empty { display: none; }
+  #textAlign button.on { background: var(--vscode-button-background, #0e639c); color: var(--vscode-button-foreground, #fff); }
+  #textOutlineW { width: 56px; }
+  .fontPicker { position: fixed; z-index: 40; width: 310px; display: flex; flex-direction: column; background: var(--vscode-editorWidget-background, #252526); border: 1px solid var(--vscode-editorWidget-border, #454545); border-radius: 4px; box-shadow: 0 6px 20px rgba(0, 0, 0, .5); }
+  .fontPicker input[type=search] { margin: 6px; }
+  .fontPicker .fpList { flex: 1; overflow: auto; padding: 0 4px; }
+  .fontPicker .fpHead { font-size: 11px; opacity: .7; padding: 4px 6px 2px; }
+  .fontPicker .fpRow { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 3px 6px; border-radius: 3px; cursor: pointer; }
+  .fontPicker .fpRow span { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fontPicker .fpRow small { opacity: .6; font-size: 10px; flex: none; }
+  .fontPicker .fpRow.on, .fontPicker .fpRow:hover { background: var(--vscode-list-hoverBackground, #2a2d2e); }
+  .fontPicker .fpRow.cur { outline: 1px solid var(--vscode-focusBorder, #3ea6ff); }
+  .fontPicker .fpFoot { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 5px 6px; font-size: 11px; opacity: .85; border-top: 1px solid var(--vscode-editorWidget-border, #454545); }
   #clipNote.bad { color: var(--vscode-editorWarning-foreground, #cca700); }
   .lrow .ctag { font-size: 10px; opacity: .85; white-space: nowrap; color: var(--vscode-charts-blue, #75beff); }
   #secMirror b { font-weight: 600; }
@@ -299,6 +319,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <button id="toolEllipse" type="button" data-tool="ellipse" title="Ellipse (E): drag corner to corner">◯</button>
   <button id="toolPolygon" type="button" data-tool="polygon" title="Polygon (P): click points; click the first point, double-click or Enter to close; Backspace removes the last point">⬠</button>
   <button id="toolLine" type="button" data-tool="line" title="Line (L): drag from start to end">╱</button>
+  <button id="toolText" type="button" data-tool="text" title="Text (T): click on the skin and type, or click a text to type in it. Esc, Ctrl+Enter or a click outside finishes. Any font of this computer, in the text's style." style="font: 700 14px Georgia, serif">T</button>
   <button id="toolImage" type="button" title="Paste a picture with Ctrl+V (copied image or screenshot), or click to pick a PNG, JPEG or WebP file (I). It is copied into the project when you save.">🖼</button>
   <hr>
   <button id="skinFlipH" type="button" title="Flip the selection left/right (Shift+H), in place">⇋</button>
@@ -337,6 +358,23 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
       <div class="sb">
         <label title="The part this group is clipped to; whole skin = not clipped">Clip to <select id="clipPart"></select></label>
         <div id="clipNote"></div>
+      </div>
+    </div>
+    <div class="ssec" id="secText" data-sec="text" title="The selected text's type: any font of this computer, in any of its styles">
+      <div class="sh"><span class="tw">▾</span><span class="st">Text</span></div>
+      <div class="sb">
+        <button id="textFont" type="button" title="Font: every font of this computer, each shown in its own face. Hover or ↑ ↓ to try one on the text; Enter or click keeps it, Esc goes back."></button>
+        <div id="textFontNote"></div>
+        <label title="The font's own styles (weights, widths, italics)">Style <select id="textStyle"></select></label>
+        <div class="grid">
+          <label title="Font size in pixels of the export height (dragging a corner handle changes it too)">Size <input type="number" id="textSize" min="1" step="1"></label>
+          <label title="Letter spacing in 1/1000 of the size (like Photoshop's tracking)">Tracking <input type="number" id="textTrack" step="10"></label>
+          <label title="Distance from one line to the next, % of the size">Lines % <input type="number" id="textLead" min="10" step="5"></label>
+          <label title="Width of the letters, % (dragging a side handle changes it too)">Width % <input type="number" id="textWidth" min="5" step="5"></label>
+        </div>
+        <div class="row" id="textAlign"><span>Align</span><button type="button" data-align="left" title="Lines start at the left">Left</button><button type="button" data-align="center" title="Lines centred">Centre</button><button type="button" data-align="right" title="Lines end at the right">Right</button></div>
+        <div class="row" title="A line around the letters, drawn under the fill (its metal and rough come from the fill)"><label><span><input type="checkbox" id="textOutlineOn"> Outline</span></label><input type="color" id="textOutlineColor" value="#ffffff" title="Outline colour"><input type="number" id="textOutlineW" min="1" step="1" title="Outline width, pixels of the export height"></div>
+        <button id="textType" type="button" title="Type in this text on the skin (or double-click it there)">Type in it</button>
       </div>
     </div>
     <div class="ssec" id="skinBgProps"><div class="sb" style="padding-top:6px">

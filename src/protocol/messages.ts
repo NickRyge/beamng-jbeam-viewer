@@ -4,6 +4,7 @@
  */
 import type { AllPartPairs, PartPairs } from '../skin/partPairs';
 import type { DataMode, SkinDoc, SkinMap, SkinPreset } from '../skin/project';
+import type { FontListEntry } from '../skin/fonts';
 
 export const PROTOCOL_VERSION = 11;
 
@@ -296,6 +297,10 @@ export type HostToWebview =
   | { type: 'skin/pairs'; pairs: AllPartPairs }
   /** Select every layer in the skin editor, like Ctrl+A (the VS Code tests use it before Copy). */
   | { type: 'debug/skinSelectAll' }
+  /** The fonts installed on this computer (answer to skin/fonts), for text layers. */
+  | { type: 'skin/fonts'; faces: FontListEntry[] }
+  /** One face's bytes (answer to skin/fontData): a font file of its own; error: it can't be read. */
+  | { type: 'skin/fontData'; id: number; bytes?: Uint8Array; error?: string }
   /**
    * Answer to a skin file action. ok false + cancelled: the user closed a dialog. open/new: `doc` is the
    * document to edit (new: null = a blank skin). save/export: `path` is the project file; export: `files` written.
@@ -355,5 +360,9 @@ export type WebviewToHost =
   | { type: 'skin/savePairs'; model: string; pairs: PartPairs }
   /** Pictures that came with pasted layers: store them in the project (answered as action 'pasteLayers' with the names they got). */
   | { type: 'skin/pasteImages'; images: Array<{ file: string; bytes: Uint8Array }> }
+  /** List the installed fonts (refresh: look in the font folders again, e.g. after installing one). */
+  | { type: 'skin/fonts'; refresh?: boolean }
+  /** The bytes of one listed face. */
+  | { type: 'skin/fontData'; id: number }
   /** Write the rasterized maps (PNG bytes) into the saved project's export folder. */
   | { type: 'skin/export'; path: string; doc: SkinDoc; data: DataMode; files: Array<{ map: SkinMap; bytes: Uint8Array }> };

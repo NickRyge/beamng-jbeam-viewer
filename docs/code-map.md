@@ -62,7 +62,13 @@ src/
                             layer clipboard (parse, clone with new ids,
                             insert above the selection),
                             export file names (<name>.png, _metallic, _roughness)
-  skin/style.ts             Layer style (pure): copy (fill, tint, line width, opacity, repeat, fade relative to the drawn
+  skin/fonts.ts             Font files (pure): readFontFaces (family/style/weight/width/italic from the name, OS/2 and fvar
+                            tables, read through a callback so only those tables are read; each named instance of a variable
+                            font and each font of a .ttc is a face), extractFace (one face of a collection as a font of its
+                            own), matchFace (the face that stands in for a family + style)
+  skin/fontScan.ts          The computer's fonts (Node fs): font folders per platform (system + user), scanFonts (every face,
+                            each family + style once), faceBytes (what the webview loads)
+  skin/style.ts             Layer style (pure): copy (fill, tint, line width, text settings, opacity, repeat, fade relative to the drawn
                             bounds), paste (fade mapped onto the target; onto a group the fill goes to its layers), clear
   skin/mirror.ts            Mirror a layer to the other side of the car (pure): partner part names (side tokens swapped),
                             fitAffine (least-squares placement of a piece, with its misfit), similar (nearest turn + even
@@ -95,6 +101,12 @@ src/
                             (flipY off: row 0 = v 0, like the skin PNGs), and at export size into PNGs (data maps red-only or grey);
                             image layers from decoded pictures (own colours, or the alpha filled with the material, cached);
                             patterns (tile coloured per map, CanvasPattern anchored at the image corner)
+    skinText.ts             Text layers: SkinFonts (the host's font list; each face loaded from its bytes under an alias of
+                            its own when first used; stand-in Arial for a font the computer lacks; problems for the HUD),
+                            layoutText (lines, widths, block height), TextBoxes (a text's box follows its text and type
+                            settings; a box changed by handles or a mirror sets size / width)
+    fontPicker.ts           The Text section's font picker: every family in its own face, recent ones first, search,
+                            hover / arrows try a family live, Enter / click keeps it, Esc goes back
     skinView.ts             Skin editor flat view: own WebGL context, pan/zoom, channel view, layout/mask/reference guides,
                             screenMap (UV -> canvas pixels)
     skinTools.ts            Skin editor tools on the flat view: select/move, rect/ellipse/polygon/line, picking (Path2D),

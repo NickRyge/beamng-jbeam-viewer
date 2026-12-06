@@ -157,6 +157,62 @@ export interface SkinImage extends LayerBase {
   material: SkinMaterial;
 }
 
+/** A font by name, as the font picker lists it: the typographic family and style ("Bahnschrift", "Bold Condensed"). */
+export interface SkinFont {
+  family: string;
+  style: string;
+}
+
+export type TextAlign = 'left' | 'center' | 'right';
+
+/**
+ * Text in a font installed on the computer (any face the system has, like Photoshop). Placed like a picture: the
+ * text block fills `box` (centre + size in UV), turned by `rotation`, mirrored by `flip`. The editor measures the
+ * block from the text and its type settings and keeps `box` in step (dragging the box's corners changes `size`;
+ * its sides change `scaleX`), so the project opens and exports in the same place on a computer without the font
+ * (drawn in a stand-in font, fitted to the box). Paints all three maps from its material, like a shape.
+ */
+export interface SkinText extends LayerBase {
+  type: 'text';
+  /** lines separated by "\n" */
+  text: string;
+  font: SkinFont;
+  /** font size (em) as a fraction of the image height */
+  size: number;
+  /** letter spacing in 1/1000 em (Photoshop's tracking) */
+  tracking: number;
+  /** distance from one line to the next, in em (1.2 = 120 %) */
+  leading: number;
+  /** horizontal scale of the letters (1 = as designed) */
+  scaleX: number;
+  align: TextAlign;
+  box: { x: number; y: number; w: number; h: number };
+  /** radians, clockwise on screen */
+  rotation: number;
+  /** mirrored left/right in its own frame (Flip H), like a picture */
+  flip?: boolean;
+  /** a line around the letters (drawn under the fill); width as a fraction of the image height */
+  outline?: { color: string; width: number };
+  material: SkinMaterial;
+}
+
+/** The text settings a new text layer starts from and the style pane edits. */
+export const TEXT_DEFAULTS = { font: { family: 'Arial', style: 'Bold' }, size: 0.05, tracking: 0, leading: 1.2, scaleX: 1, align: 'center' as TextAlign };
+
+/** Text layer name from its text (the first line, shortened). */
+export function textName(text: string): string {
+  const first = text.split('\n').find((x) => x.trim()) ?? '';
+  const t = first.trim();
+  return t.length > 40 ? `${t.slice(0, 39)}…` : t || 'Text';
+}
+
+/** Fonts the document's text layers use (each once, as "family|style"). */
+export function fontsUsed(doc: SkinDoc): SkinFont[] {
+  const out = new Map<string, SkinFont>();
+  for (const { layer: l } of walkLayers(doc.layers)) if (l.type === 'text') out.set(`${l.font.family}|${l.font.style}`, l.font);
+  return [...out.values()];
+}
+
 export interface SkinGroup extends LayerBase {
   type: 'group';
   /** drawn in order: the last child is on top */
@@ -171,9 +227,12 @@ export interface SkinGroup extends LayerBase {
   clip?: { part: string };
 }
 
-export type SkinLayer = SkinShape | SkinImage | SkinGroup;
+export type SkinLayer = SkinShape | SkinImage | SkinText | SkinGroup;
 /** Anything that paints by itself (not a group). */
-export type SkinLeaf = SkinShape | SkinImage;
+export type SkinLeaf = SkinShape | SkinImage | SkinText;
+/** Layers placed whole in a turned box that keep their own left/right (a picture, a text): flips mirror them. */
+export type SkinBoxed = SkinImage | SkinText;
+export const isBoxed = (l: SkinLayer): l is SkinBoxed => l.type === 'image' || l.type === 'text';
 
 /** Image file types the editor places (decoded by the webview). */
 export const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'webp'] as const;
@@ -667,7 +726,39 @@ function layer(v: unknown, where: string, ids: Set<string>): SkinLayer | string 
       material: mat,
     };
   }
-  if (o.type !== 'shape') return `${where}.type: expected "shape", "image" or "group"`;
+  if (o.type === 'text') {
+    if (typeof o.text !== 'string') return `${where}.text: expected a string`;
+    const f = o.font as Record<string, unknown> | undefined;
+    if (!f || typeof f.family !== 'string' || !f.family.trim() || typeof f.style !== 'string' || !f.style.trim()) return `${where}.font: expected {family, style}`;
+    if (!num(o.size) || o.size <= 0) return `${where}.size: expected a positive number (fraction of the image height)`;
+    const b = o.box as Record<string, unknown> | undefined;
+    if (!b || !num(b.x) || !num(b.y) || !num(b.w) || !num(b.h) || b.w < 0 || b.h < 0) return `${where}.box: expected {x, y, w, h} (w, h >= 0)`;
+    const align = o.align === 'left' || o.align === 'right' ? o.align : 'center';
+    const mat = material(o.material, `${where}.material`);
+    if (typeof mat === 'string') return mat;
+    const t: SkinText = {
+      ...base,
+      type: 'text',
+      text: o.text,
+      font: { family: f.family.trim(), style: f.style.trim() },
+      size: o.size,
+      tracking: num(o.tracking) ? o.tracking : 0,
+      leading: num(o.leading) && o.leading > 0 ? o.leading : TEXT_DEFAULTS.leading,
+      scaleX: num(o.scaleX) && o.scaleX > 0 ? o.scaleX : 1,
+      align,
+      box: { x: b.x, y: b.y, w: b.w, h: b.h },
+      rotation: num(o.rotation) ? o.rotation : 0,
+      ...(o.flip === true ? { flip: true } : {}),
+      material: mat,
+    };
+    if (o.outline !== undefined) {
+      const ol = o.outline as Record<string, unknown> | null;
+      if (!ol || typeof ol.color !== 'string' || !HEX.test(ol.color) || !num(ol.width) || ol.width <= 0) return `${where}.outline: expected {color: "#rrggbb", width > 0}`;
+      t.outline = { color: ol.color.toLowerCase(), width: ol.width };
+    }
+    return t;
+  }
+  if (o.type !== 'shape') return `${where}.type: expected "shape", "image", "text" or "group"`;
   const kind = o.kind;
   if (kind !== 'rect' && kind !== 'ellipse' && kind !== 'polygon' && kind !== 'line') return `${where}.kind: expected rect, ellipse, polygon or line`;
   const mat = material(o.material, `${where}.material`);

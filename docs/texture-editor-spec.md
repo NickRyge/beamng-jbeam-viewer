@@ -30,11 +30,13 @@ SkinProject
   vehicle, skinMaterial (e.g. etk800.skin.politi_patrol), canvas size (default = the vehicle's skin UV aspect, e.g. 2:1)
   background: Material
   layers: Layer[]            (top of the list = drawn last)
-Layer  = Group | Shape | Image
+Layer  = Group | Shape | Image | Text
 Group  { name, visible, locked, opacity, children: Layer[] }
 Shape  { kind: rect | ellipse | polygon | path | line, points/rect in UV (0..1), rotation,
          material: Material, opacity, fade?: Gradient, repeat?: Repeat }
 Image  { file (copied into the project), placement (UV rect + rotation), material overrides, opacity }
+Text   { text (lines), font {family, style} of the computer's fonts, size (of the image height), tracking, leading,
+         scaleX, align, box (UV, kept in step with the text by the editor), rotation, flip, outline?, material }
 Material { color: #rgb, metallic: 0..1, roughness: 0..1, pattern?: Pattern }
 Pattern  { image (greyscale, tiled), scale, rotation, amount per channel (colour, metallic, roughness) }
 Gradient { from, to (UV points), stops: opacity 0..1 }      e.g. the fading tick rows
@@ -84,11 +86,13 @@ The user confirms in the viewer; nothing is exported without asking.
 | S4 | Patterns, fades (gradients), repeat | The reflective yellow and the tick rows match the original |
 | S5 | On-car selection and dragging; material presets | Small adjustments on the car work |
 | S6 | Agent functions (CLI/MCP) + named regions + render-to-PNG | An agent can lay out a skin the user checks |
+| Text | Text layers in any font of the computer (user, 2026-12-06, before S6): T tool, typing on the skin, Text section with a font picker that tries fonts live | "POLITI" and "112" can be set in the police skin's fonts |
 | later | Symmetry, DDS export, "new skin" scaffolding, PSD import | |
 
 **Acceptance for the target:** rebuild `etk800.skin.politi_patrol` and compare the exported maps with the originals at a few sample points (as in §1).
 
 ## Decisions
+- Text layers (user, 2026-12-06, from the local mock `Documents/skin-editor-mockups/text-layers.html`): like Photoshop, **any font installed on the computer**. The host scans the system and user font folders and reads each file's name/OS-2/fvar tables (every style of a family, each named instance of a variable font, each font of a .ttc); the webview loads the exact face from its bytes when used (no faked bold). Corner handles change the size (the mock's first option); side handles the width. A font the computer lacks is drawn in Arial in the saved box, with a warning; the project keeps the name.
 - Project location: user-selectable, default `<mod>/skins/` (2026-11-29).
 - A third mode next to Render | JBeam (2026-11-29).
 - Data maps export **red only** by default (what the police skin's files are); grey is the alternative (S1b, 2026-11-29).

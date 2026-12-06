@@ -1,10 +1,10 @@
 // Skin editor geometry on the document (docs/texture-editor-spec.md section 3): resize, rotate, scale and point
 // edits. All maths runs in image pixels of the document (u*width, v*height), because rotations are angles on
 // the image, not in UV. Pure functions on plain layers: the webview tools and (later) agent functions share them.
-import type { SkinImage, SkinLayer, SkinShape, UV } from './project';
+import { isBoxed, type SkinImage, type SkinLayer, type SkinShape, type SkinText, type UV } from './project';
 
 /** A layer placed by a box (rectangle, ellipse, image). */
-export type BoxLayer = SkinShape | SkinImage;
+export type BoxLayer = SkinShape | SkinImage | SkinText;
 
 /** A point in image pixels. */
 export type Px = [number, number];
@@ -145,7 +145,7 @@ export function flipLayer(l: SkinLayer, axis: 'h' | 'v', pivot: Px, W: number, H
     const c = at([l.box.x * W, l.box.y * H]);
     l.box.x = c[0] / W;
     l.box.y = c[1] / H;
-    if (l.type === 'image') {
+    if (isBoxed(l)) {
       l.rotation = normAngle(axis === 'h' ? -l.rotation : Math.PI - l.rotation);
       if (l.flip) delete l.flip;
       else l.flip = true;

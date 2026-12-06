@@ -12,6 +12,7 @@ import {
   idMaker,
   linkedMirror,
   newLayerId,
+  isBoxed,
   outermost,
   ungroupLayers,
   walkLayers,
@@ -22,7 +23,10 @@ import {
   type SkinLeaf,
   type SkinMaterial,
   type SkinShape,
+  type SkinText,
   type UV,
+  TEXT_DEFAULTS,
+  textName,
 } from '../skin/project';
 import { clearStyle, copyStyle, pasteStyle, type LayerStyle } from '../skin/style';
 import {
@@ -43,10 +47,14 @@ import {
   type PxBox,
 } from '../skin/transform';
 import { boxPath, shapePath } from './skinEdit';
+import { setTextFont, type SkinFonts } from './skinText';
 import type { SkinView } from './skinView';
 
-export type SkinTool = 'select' | 'rect' | 'ellipse' | 'polygon' | 'line';
-export const TOOL_KEYS: Record<string, SkinTool> = { v: 'select', r: 'rect', e: 'ellipse', p: 'polygon', l: 'line' };
+export type SkinTool = 'select' | 'rect' | 'ellipse' | 'polygon' | 'line' | 'text';
+export const TOOL_KEYS: Record<string, SkinTool> = { v: 'select', r: 'rect', e: 'ellipse', p: 'polygon', l: 'line', t: 'text' };
+
+/** The type settings a new text starts with: the last text typed or styled (see SkinTools.textStyle). */
+export type TextStyle = Pick<SkinText, 'font' | 'size' | 'tracking' | 'leading' | 'scaleX' | 'align' | 'outline'>;
 
 export interface ToolHost {
   doc(): SkinDoc | undefined;
@@ -63,6 +71,8 @@ export interface ToolHost {
   changed(): void;
   /** A short message on the status line (what an action did, or why it did nothing). */
   note(text: string): void;
+  /** The computer's fonts (text layers; the text box being typed in uses the same face). */
+  fonts(): SkinFonts | undefined;
 }
 
 /** Pixel tolerance for clicks on lines and polygon points (screen pixels). */
@@ -140,7 +150,7 @@ export function repeatOffsets(chain: SkinLayer[], W: number, H: number): Px[] {
 
 /** A layer's outline in pixels of a w×h image: the shape, or an image's box. */
 export function leafPath(l: SkinLeaf, w: number, h: number): Path2D {
-  return l.type === 'image' ? boxPath(l, w, h) : shapePath(l, w, h);
+  return l.type === 'shape' ? shapePath(l, w, h) : boxPath(l, w, h);
 }
 
 export class SkinTools {
@@ -170,14 +180,20 @@ export class SkinTools {
       if (this.tool === 'polygon' && this.poly) {
         e.preventDefault();
         this.closePolygon();
-      } else if (this.tool === 'select' && !this.editPointAt(e)) this.enterGroupAt(e);
+      } else if (this.tool === 'select') {
+        const leaf = this.pick(this.uvOf(e));
+        const doc = this.host.doc();
+        // double-click on a selected text (or a text inside the selected group): type in it
+        if (doc && leaf?.type === 'text' && (this.selection.includes(leaf.id) || ancestors(doc, leaf.id)?.some((g) => this.selection.includes(g.id)))) this.editText(leaf.id);
+        else if (!this.editPointAt(e)) this.enterGroupAt(e);
+      }
     });
   }
 
   setTool(t: SkinTool): void {
     this.cancelDrawing();
     this.tool = t;
-    this.canvas.style.cursor = t === 'select' ? 'default' : 'crosshair';
+    this.canvas.style.cursor = t === 'select' ? 'default' : t === 'text' ? 'text' : 'crosshair';
     this.host.changed();
   }
 
@@ -342,6 +358,19 @@ export class SkinTools {
     const uv = this.uvOf(e);
     const doc = this.host.doc();
     if (!doc) return;
+    // a click while typing finishes the text (and does nothing else, like an image editor)
+    if (this.typing) {
+      e.preventDefault();
+      this.finishText();
+      return;
+    }
+    if (this.tool === 'text') {
+      e.preventDefault();
+      const leaf = this.pick(uv);
+      if (leaf?.type === 'text' && !effectiveFlags(doc, leaf.id).locked && !linkedMirror(doc, leaf.id)) this.editText(leaf.id);
+      else this.newText(uv);
+      return;
+    }
     this.canvas.setPointerCapture(e.pointerId);
     if (this.tool === 'select') {
       const handle = this.handleAt(e); // Shift on a handle: keep proportions / snap, not add to the selection
@@ -475,7 +504,7 @@ export class SkinTools {
   private target(doc: SkinDoc): Target | undefined {
     const ls = this.editable(doc);
     const one = ls.length === 1 ? ls[0] : undefined;
-    if (one?.type === 'image') return { kind: 'box', shape: one };
+    if (one && isBoxed(one)) return { kind: 'box', shape: one };
     if (one?.type === 'shape') return one.box ? { kind: 'box', shape: one } : { kind: 'points', shape: one };
     const box = layersBox(ls, doc.width, doc.height);
     return box ? { kind: 'bounds', layers: ls, box } : undefined;
@@ -622,7 +651,7 @@ export class SkinTools {
         if (!f) continue;
         const l = JSON.parse(json) as SkinLayer;
         // images keep their proportions on a corner unless Shift; shapes the other way round
-        if (h.kind === 'resize' && l.type !== 'group') resizeBox(l, h.hx, h.hy, p, l.type === 'image' ? !shift : shift, W, H);
+        if (h.kind === 'resize' && l.type !== 'group') resizeBox(l, h.hx, h.hy, p, isBoxed(l) ? !shift : shift, W, H);
         else if (h.kind === 'point' && l.type === 'shape') setPoint(l, h.index, p, W, H);
         else if (h.kind === 'fade' && l.fade) l.fade[h.end ? 'to' : 'from'] = [uv[0], uv[1]];
         else if (h.kind === 'repeat' && l.repeat) {
@@ -756,6 +785,158 @@ export class SkinTools {
     });
     this.select([id]);
     this.setTool('select');
+  }
+
+  // ------------------------------------------------------------------ text
+
+  /** The type settings new texts start with: the last text typed in or styled (main.ts updates it from the style pane). */
+  textStyle: TextStyle = { ...structuredClone(TEXT_DEFAULTS) };
+  /** The text being typed in: its layer, whether it is new (dropped if left empty), and the box typed into. */
+  private typing: { id: string; isNew: boolean; el: HTMLTextAreaElement; done: boolean; was: string } | undefined;
+
+  get typingText(): string | undefined {
+    return this.typing?.id;
+  }
+
+  /** A new text at a skin spot (Text tool click): empty, in the last type settings, then typing starts. */
+  newText(uv: UV): void {
+    const doc = this.host.doc();
+    if (!doc) return;
+    const id = newLayerId(doc);
+    const into = this.drawGroup(doc)?.id;
+    const t = this.textStyle;
+    this.host.live((d) => {
+      const layer: SkinText = {
+        id,
+        name: 'Text',
+        visible: true,
+        locked: false,
+        opacity: 1,
+        type: 'text',
+        text: '',
+        font: { ...t.font },
+        size: t.size,
+        tracking: t.tracking,
+        leading: t.leading,
+        scaleX: t.scaleX,
+        align: t.align,
+        ...(t.outline ? { outline: { ...t.outline } } : {}),
+        box: { x: uv[0], y: uv[1], w: 0, h: 0 },
+        rotation: 0,
+        material: { ...this.host.newMaterial() },
+      };
+      this.drawList(d, into).push(layer);
+    });
+    this.selection = [id];
+    this.openTextBox(id, true);
+  }
+
+  /** Type in a text that is there (double-click, or a Text tool click on it). */
+  editText(id: string): void {
+    const doc = this.host.doc();
+    const f = doc && findLayer(doc, id);
+    if (!doc || f?.layer.type !== 'text') return;
+    if (effectiveFlags(doc, id).locked || linkedMirror(doc, id)) return this.host.note(`${f.layer.name} is locked or a linked mirror: it can't be typed in`);
+    this.selection = [id];
+    // the state before typing: one undo step when it ends
+    this.host.live(() => {});
+    this.openTextBox(id, false);
+  }
+
+  private openTextBox(id: string, isNew: boolean): void {
+    const el = document.createElement('textarea');
+    el.className = 'skinTextBox';
+    el.spellcheck = false;
+    el.setAttribute('aria-label', 'Text');
+    const doc = this.host.doc()!;
+    const l = findLayer(doc, id)!.layer as SkinText;
+    el.value = l.text;
+    this.typing = { id, isNew, el, done: false, was: l.text };
+    el.addEventListener('input', () => {
+      const value = el.value;
+      this.host.live((d) => {
+        const t = findLayer(d, id)?.layer;
+        if (t?.type !== 'text') return;
+        // the layer's name follows its text until it is renamed
+        if (t.name === 'Text' || t.name === textName(t.text)) t.name = textName(value);
+        t.text = value;
+      });
+      this.placeTextBox();
+    });
+    el.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) {
+        e.preventDefault();
+        this.finishText();
+      }
+    });
+    el.addEventListener('blur', () => setTimeout(() => this.typing?.el === el && this.finishText(), 0));
+    document.body.appendChild(el);
+    this.placeTextBox();
+    this.host.changed();
+    setTimeout(() => {
+      el.focus();
+      el.select();
+    }, 0);
+  }
+
+  /**
+   * Lay the text box over the text on the flat skin, in the same face, size, spacing and turn: its own letters are
+   * invisible (the skin shows the real ones as they are typed), only the caret and the selection show.
+   */
+  placeTextBox(): void {
+    const t = this.typing;
+    const doc = this.host.doc();
+    const l = t && doc && findLayer(doc, t.id)?.layer;
+    if (!t || l?.type !== 'text') return;
+    const { k } = this.view.screenMap();
+    const px = Math.max(1, l.size * k);
+    const use = this.host.fonts()?.use(l.font, px) ?? { css: `${px}px Arial, sans-serif`, stretch: 'normal' as CanvasFontStretch };
+    const [cx, cy] = this.view.toClient(l.box.x, l.box.y);
+    const st = t.el.style;
+    st.font = use.css;
+    st.fontStretch = { 'ultra-condensed': '50%', 'extra-condensed': '62.5%', condensed: '75%', 'semi-condensed': '87.5%', normal: '100%', 'semi-expanded': '112.5%', expanded: '125%', 'extra-expanded': '150%', 'ultra-expanded': '200%' }[use.stretch];
+    st.letterSpacing = `${(l.tracking / 1000) * px}px`;
+    st.lineHeight = String(l.leading);
+    st.textAlign = l.align;
+    st.left = `${cx}px`;
+    st.top = `${cy}px`;
+    st.transform = `translate(-50%, -50%) rotate(${l.rotation}rad) scale(${l.scaleX * (l.flip ? -1 : 1)}, 1)`;
+    const lines = t.el.value.split('\n');
+    t.el.rows = lines.length;
+    // wide enough for the longest line (field-sizing grows it exactly where supported)
+    const m = document.createElement('canvas').getContext('2d')!;
+    setTextFont(m, use, l, px);
+    st.width = `${Math.ceil(Math.max(px * 0.5, ...lines.map((x) => m.measureText(x).width)) + px * 0.2)}px`;
+  }
+
+  /** Stop typing: an empty new text is dropped (no undo step), an emptied one is deleted; else one undo step. */
+  finishText(): void {
+    const t = this.typing;
+    if (!t || t.done) return;
+    t.done = true;
+    this.typing = undefined;
+    t.el.remove();
+    const doc = this.host.doc();
+    const l = doc && findLayer(doc, t.id)?.layer;
+    if (l?.type !== 'text' || !l.text.trim()) {
+      if (t.isNew) this.host.endLive(false);
+      else {
+        this.host.live((d) => {
+          const f = findLayer(d, t.id);
+          if (f) f.list.splice(f.index, 1);
+        });
+        this.host.endLive(true);
+        this.host.note('The text was emptied: removed');
+      }
+      this.selection = this.selection.filter((id) => id !== t.id);
+      this.host.changed();
+      return;
+    }
+    this.textStyle = { font: { ...l.font }, size: l.size, tracking: l.tracking, leading: l.leading, scaleX: l.scaleX, align: l.align, ...(l.outline ? { outline: { ...l.outline } } : {}) };
+    // typed in but left as it was: no undo step
+    this.host.endLive(t.isNew || l.text !== t.was);
+    this.host.changed();
   }
 
   /** Esc: drop the polygon being drawn. Returns whether there was one. */
@@ -927,6 +1108,7 @@ export class SkinTools {
 
   /** Selection outlines and drawing guides, over the flat view (CSS pixels). */
   drawOverlay(): void {
+    if (this.typing) this.placeTextBox();
     const c = this.overlay;
     const dpr = window.devicePixelRatio || 1;
     const w = this.canvas.clientWidth;

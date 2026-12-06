@@ -4,7 +4,7 @@
 // out once from its own vertices mirrored through the 3D model, meshes.ts). A layer is an overlay placed by the
 // piece under its centre: the same shape, moved, turned, sized evenly and flipped (user, 2026-12-03: "a simple
 // overlay, no shape change"). Its fade and repeat go through the same placement. Pure, no three.js.
-import type { SkinGroup, SkinLayer, UV } from './project';
+import { isBoxed, type SkinGroup, type SkinLayer, type UV } from './project';
 import { boxCorners, type Px } from './transform';
 
 /** A placement of the skin, in image pixels: q = M p + t (M row by row). */
@@ -194,18 +194,20 @@ function placeLayer(l: SkinLayer, o: Overlay, W: number, H: number, nextId: () =
       const ax: Px = [Math.cos(l.rotation), Math.sin(l.rotation)];
       const ay: Px = [-Math.sin(l.rotation), Math.cos(l.rotation)];
       // a picture's own x axis points the other way when it is mirrored
-      const own = l.type === 'image' && l.flip ? -1 : 1;
+      const own = isBoxed(l) && l.flip ? -1 : 1;
       const A = lin(o, [ax[0] * own, ax[1] * own]);
       const B = lin(o, ay);
       // the mirror reverses a picture; reading forwards reverses its x axis once more
-      const X: Px = out.type === 'image' && pictures === 'forwards' ? [-A[0], -A[1]] : A;
+      const X: Px = isBoxed(out) && pictures === 'forwards' ? [-A[0], -A[1]] : A;
       const d = decompose(X, B);
       out.box.x = c[0] / W;
       out.box.y = c[1] / H;
       out.box.w *= k;
       out.box.h *= k;
+      // a text's letters grow with its box (the editor keeps the two in step)
+      if (out.type === 'text') out.size *= k;
       out.rotation = d.rotation;
-      if (out.type === 'image') {
+      if (isBoxed(out)) {
         if (d.flip) out.flip = true;
         else delete out.flip;
       }

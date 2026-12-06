@@ -19,13 +19,14 @@ import { TriangleLayer } from './triangles';
 import { blankSkin, isLiveQuality, SkinRaster, type SkinDoc } from './skinEdit';
 import { MirrorError, mirrorLayer, partnerNames, remirror, type MirrorPlace } from '../skin/mirror';
 import { ANY_PART, pairOf, pairPartners, setPair, type AllPartPairs, type PartPairs } from '../skin/partPairs';
-import { clipGroupOf, effectiveFlags, EXPORT_WIDTHS, findLayer, groupLayers, idMaker, imageFiles, insertLayers, mirrorOf, walkLayers, LAYER_CLIP_MARK, outermost, parseLayerClip, type LayerClip, type SkinGroup, type SkinLayer, type SkinPreset } from '../skin/project';
+import { clipGroupOf, effectiveFlags, EXPORT_WIDTHS, findLayer, fontsUsed, groupLayers, idMaker, imageFiles, insertLayers, mirrorOf, walkLayers, LAYER_CLIP_MARK, outermost, parseLayerClip, type LayerClip, type SkinGroup, type SkinLayer, type SkinPreset } from '../skin/project';
 import { LocateMarkers } from './locate';
 import { invalidate, takeFrame } from './frame';
 import { SkinLayout } from './skinLayout';
 import { SkinPanel } from './skinPanel';
 import { SkinTools, TOOL_KEYS, type Handle, type SkinTool, type ToolHost } from './skinTools';
 import { SkinView } from './skinView';
+import { fontProblems, SkinFonts, TextBoxes } from './skinText';
 import { centre, groupTransform, mirrorPartNames, mirrorPartner, mirrorX, selectionAxes, type Vec3 } from './groupEdit';
 import { MeshLayer, type Instance, type MaterialInfo, type MeshTier, type ViewLayer } from './meshes';
 
@@ -718,6 +719,29 @@ function setMode(mode: 'render' | 'jbeam' | 'skin'): void {
 let skinMode = false;
 const skinRaster = new SkinRaster();
 skinRaster.maxWidth = renderer.capabilities.maxTextureSize;
+/** Text layers' boxes, kept in step with their text and type settings (skinText.ts). */
+const textBoxes = new TextBoxes();
+/** The computer's fonts for text layers: the list is asked for when Skin mode opens, each face loaded when used. */
+const skinFonts = new SkinFonts(
+  (id) => send({ type: 'skin/fontData', id }),
+  () => {
+    // a face arrived (or failed): measure and draw the texts again
+    skinRaster.fontsChanged();
+    if (skinDoc) textBoxes.sync(skinDoc, skinFonts);
+    skinRenderPending = true;
+    skinPanel?.render();
+    renderHud();
+    invalidate();
+  },
+);
+skinRaster.fonts = skinFonts;
+skinFonts.onRefresh = () => send({ type: 'skin/fonts', refresh: true });
+/** After a change: texts' boxes follow their text, linked mirrors their originals, mirrored texts their boxes. */
+function followTextsAndMirrors(doc: SkinDoc): void {
+  textBoxes.sync(doc, skinFonts);
+  followMirrors(doc);
+  textBoxes.sync(doc, skinFonts);
+}
 /** local storage key of the live quality (a view setting, not part of the project) */
 const QUALITY_KEY = 'beamngViewer.liveQuality';
 try {
@@ -804,7 +828,7 @@ const skinHost: ToolHost = {
     skinHost.endLive(true);
     pushSkinUndo(skinSnapshot(skinDoc));
     fn(skinDoc);
-    followMirrors(skinDoc);
+    followTextsAndMirrors(skinDoc);
     skinChanged();
   },
   live: (fn) => {
@@ -812,7 +836,7 @@ const skinHost: ToolHost = {
     skinLiveBefore ??= skinSnapshot(skinDoc);
     fn(skinDoc);
     // linked mirrors move with their originals while dragging
-    followMirrors(skinDoc);
+    followTextsAndMirrors(skinDoc);
     skinChanged();
   },
   endLive: (keep) => {
@@ -826,6 +850,7 @@ const skinHost: ToolHost = {
       skinChanged();
     }
   },
+  fonts: () => skinFonts,
   newMaterial: () => structuredClone(skinPanel?.defaults ?? { color: '#000714', metallic: 0.08, roughness: 0.48 }),
   lineWidth: () => (skinPanel?.lineWidthPx ?? 16) / (skinDoc?.height ?? 4096),
   note: (text) => {
@@ -955,6 +980,7 @@ let layerBeforeSkin: ViewLayer = 'full';
 function enterSkin(): void {
   if (skinMode) return;
   skinMode = true;
+  if (!skinFonts.listed) send({ type: 'skin/fonts' });
   document.body.classList.add('skinning');
   hover.style.display = 'none';
   if (!skinView) {
@@ -1746,6 +1772,9 @@ function followMirrors(doc: SkinDoc): boolean {
 
 /** After open / undo / redo: the mirrors are as saved; take them as up to date (the car may not even be there). */
 function syncMirrors(doc: SkinDoc): void {
+  // texts too: as saved, each keeps its box
+  textBoxes.reset();
+  textBoxes.sync(doc, skinFonts);
   mirrorSeen.clear();
   mirrorTrouble.clear();
   for (const { layer: m } of walkLayers(doc.layers)) {
@@ -1814,6 +1843,8 @@ async function exportSkin(): Promise<void> {
   renderHud();
   try {
     const t0 = performance.now();
+    // texts draw only in a loaded font: wait for theirs
+    await skinFonts.whenReady(fontsUsed(doc));
     const files = await skinRaster.exportPngs(doc, data);
     skinNote = `Encoded in ${Math.round(performance.now() - t0)} ms, writing…`;
     send({ type: 'skin/export', path: skinPath, doc, data, files });
@@ -2186,6 +2217,14 @@ function skinHud(): string[] {
   } else {
     const templates = meshes.skinTemplateNames();
     if (templates.length) lines.push(`This config has no skin: the editor paints through ${templates.join(', ')} (a skin the vehicle offers) for the layout and mask. The car goes back to its own paint when you leave Skin mode.`);
+  }
+  if (skinDoc) {
+    for (const p of fontProblems(skinDoc, skinFonts)) {
+      const f = `${p.font.family} ${p.font.style}`;
+      if (p.kind === 'missing') lines.push(`⚠ Font ${f} is not on this computer: its text is drawn in Arial, in the same place. Install it, or pick another font in the text's style.`);
+      else if (p.kind === 'style') lines.push(`⚠ ${p.font.family} has no style "${p.font.style}" on this computer: drawn in ${p.used}.`);
+      else lines.push(`⚠ Font ${f} could not be loaded (${p.message}): drawn in Arial.`);
+    }
   }
   if (skinNote) lines.push(skinNote);
   if (locateNote) lines.push(locateNote);
@@ -3043,6 +3082,7 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
       overridden: meshes.skinOverridden(),
       templates: meshes.skinTemplateNames(),
       tool: skinTools?.tool,
+      text: { typing: skinTools?.typingText, faces: skinFonts.listed ? skinFonts.faces.length : -1, problems: skinDoc ? fontProblems(skinDoc, skinFonts) : [] },
       perf: { ...perf },
       upload: skinRaster.lastUpload,
       masksMade: skinRaster.masksMade,
@@ -3341,6 +3381,12 @@ function handleMessage(m: HostToWebview): void {
     case 'skin/presets':
       savedPresets = m.presets;
       skinPanel?.setPresets(m.presets);
+      break;
+    case 'skin/fonts':
+      skinFonts.setList(m.faces);
+      break;
+    case 'skin/fontData':
+      void skinFonts.onData(m.id, m.bytes, m.error);
       break;
     case 'skin/pairs':
       if (JSON.stringify(m.pairs) !== JSON.stringify(allPairs)) {

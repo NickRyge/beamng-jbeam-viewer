@@ -4,7 +4,8 @@
 import * as THREE from 'three';
 import { builtinTile, mixBytes, normalizeTile, type Tile } from '../skin/pattern';
 import { translateLayer } from '../skin/transform';
-import { SKIN_MAPS, type BuiltinTile, type DataMode, type SkinDoc, type SkinImage, type SkinLayer, type SkinMap, type SkinMaterial, type SkinPattern, type SkinShape } from '../skin/project';
+import { SKIN_MAPS, type BuiltinTile, type DataMode, type SkinDoc, type SkinImage, type SkinLayer, type SkinMap, type SkinMaterial, type SkinPattern, type SkinShape, type SkinText } from '../skin/project';
+import { layoutText, type SkinFonts } from './skinText';
 
 export type { SkinDoc, SkinMaterial } from '../skin/project';
 export { blankSkin } from '../skin/project';
@@ -93,7 +94,8 @@ export function layerBounds(l: SkinLayer, w: number, h: number): PixelRect | und
     for (const c of l.children) r = unionRect(r, layerBounds(c, w, h));
     return r;
   }
-  const pad = 3;
+  // a text's letters may reach past its em box (accents, descenders, italics) and its outline further still
+  const pad = 3 + (l.type === 'text' ? l.size * h * 0.4 + (l.outline ? l.outline.width * h : 0) : 0);
   if (l.box) {
     const hw = (l.box.w * w) / 2;
     const hh = (l.box.h * h) / 2;
@@ -347,7 +349,7 @@ export class SkinRaster {
    * The fill for a material in one map: a flat style, or its pattern (the tile coloured base..to, repeated from the
    * image's top-left corner at `size` export pixels, turned by `rotation`). `k` = canvas pixels per export pixel.
    */
-  private fillFor(ctx: CanvasRenderingContext2D, m: SkinMaterial, map: SkinMap, data: DataMode, k: number): string | CanvasPattern {
+  private fillFor(ctx: CanvasRenderingContext2D, m: SkinMaterial, map: SkinMap, data: DataMode, k: number, pre?: DOMMatrix): string | CanvasPattern {
     const p = m.pattern;
     const t = p && this.tileOf(p);
     if (!p || !t) {
@@ -364,7 +366,9 @@ export class SkinRaster {
     const s = (p.size * k) / t.w;
     // crisp tile pixels when enlarged (a 10 px film tile at export size), smoothed when shrunk (the working preview)
     ctx.imageSmoothingEnabled = s < 1;
-    pat.setTransform(new DOMMatrix().rotate((p.rotation * 180) / Math.PI).scale(s, s));
+    const own = new DOMMatrix().rotate((p.rotation * 180) / Math.PI).scale(s, s);
+    // `pre`: drawing under a transform of its own (a text): undo it, so the tile stays anchored to the image corner
+    pat.setTransform(pre ? pre.multiply(own) : own);
     return pat;
   }
 
@@ -424,6 +428,53 @@ export class SkinRaster {
     ctx.restore();
   }
 
+  /** The computer's fonts (set by main.ts); without them texts are not drawn. */
+  fonts: SkinFonts | undefined;
+
+  /**
+   * One text layer into one map: the lines laid out at the layer's size, fitted into its box (turned, mirrored),
+   * the outline stroked under the fill. Waits (draws nothing) while its font loads.
+   */
+  private drawTextLayer(l: SkinText, map: SkinMap, ctx: CanvasRenderingContext2D, w: number, h: number, data: DataMode, k: number): void {
+    const px = l.size * h;
+    const use = this.fonts?.use(l.font, px);
+    if (!use || !l.text.trim() || px <= 0) return;
+    const t = layoutText(ctx, use, l, px);
+    const bw = l.box.w * w;
+    const bh = l.box.h * h;
+    if (t.width <= 0 || t.height <= 0 || bw <= 0 || bh <= 0) return;
+    ctx.save();
+    const before = ctx.getTransform();
+    ctx.translate(l.box.x * w, l.box.y * h);
+    ctx.rotate(l.rotation);
+    if (l.flip) ctx.scale(-1, 1);
+    // fitted into the box: normally the width setting (scaleX) and 1; a stand-in font is squeezed into place
+    ctx.scale(bw / t.width, bh / t.height);
+    ctx.globalAlpha = l.opacity;
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    const pre = ctx.getTransform().inverse().multiply(before);
+    const fill = this.fillFor(ctx, l.material, map, data, k, pre);
+    const xAt = (i: number) => (l.align === 'left' ? -t.width / 2 : l.align === 'right' ? t.width / 2 - t.widths[i]! : -t.widths[i]! / 2);
+    const yAt = (i: number) => -t.height / 2 + px / 2 + i * l.leading * px;
+    if (l.outline && l.outline.width > 0) {
+      ctx.strokeStyle = styleFor({ color: l.outline.color, metallic: l.material.metallic, roughness: l.material.roughness }, map, data);
+      // twice the width: the fill covers the inner half
+      ctx.lineWidth = (2 * l.outline.width * h * t.width) / bw;
+      ctx.lineJoin = 'round';
+      ctx.miterLimit = 2;
+      t.lines.forEach((line, i) => line && ctx.strokeText(line, xAt(i), yAt(i)));
+    }
+    ctx.fillStyle = fill;
+    t.lines.forEach((line, i) => line && ctx.fillText(line, xAt(i), yAt(i)));
+    ctx.restore();
+  }
+
+  /** Texts are measured with their fonts: when a font arrives, everything is drawn again. */
+  fontsChanged(): void {
+    this.shown = undefined;
+  }
+
   private maps(): THREE.Texture[] {
     return [this.textures.color, this.textures.metallic, this.textures.roughness];
   }
@@ -481,6 +532,7 @@ export class SkinRaster {
     }
     if (l.type === 'group') return this.drawLayers(l.children, map, ctx, w, h, data, k);
     if (l.type === 'image') return this.drawImageLayer(l, map, ctx, w, h, data);
+    if (l.type === 'text') return this.drawTextLayer(l, map, ctx, w, h, data, k);
     const path = shapePath(l, w, h);
     const style = this.fillFor(ctx, l.material, map, data, k);
     ctx.globalAlpha = l.opacity;

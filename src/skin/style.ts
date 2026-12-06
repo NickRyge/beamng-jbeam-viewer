@@ -1,7 +1,7 @@
 // Skin editor: copy / paste / clear a layer's style (usability pass U3, docs/texture-editor-spec.md). The style is
 // what the style pane shows above Placement: the fill (material with its pattern; a picture's tint; a line's
 // width), fade, repeat and opacity. Pure functions on plain layers, shared by the webview and the tests.
-import type { SkinFade, SkinLayer, SkinLeaf, SkinMaterial, SkinRepeat, UV } from './project';
+import type { SkinFade, SkinLayer, SkinLeaf, SkinMaterial, SkinRepeat, SkinText, UV } from './project';
 import { drawnBox, type PxBox } from './transform';
 
 /** A copied style. The fade line is kept relative to the source's drawn bounds (0..1 across them). */
@@ -14,6 +14,8 @@ export interface LayerStyle {
   tint?: boolean;
   /** a line's width, fraction of the image height (pasted onto lines only) */
   width?: number;
+  /** a text's type settings (pasted onto texts only) */
+  text?: Pick<SkinText, 'font' | 'size' | 'tracking' | 'leading' | 'scaleX' | 'align' | 'outline'>;
   opacity: number;
   fade?: { from: UV; to: UV; stops: Array<[number, number]> };
   repeat?: SkinRepeat;
@@ -32,6 +34,7 @@ export function copyStyle(l: SkinLayer, W: number, H: number): LayerStyle {
     s.material = structuredClone(l.material);
     if (l.type === 'image') s.tint = l.tint;
     if (l.type === 'shape' && l.kind === 'line' && l.width !== undefined) s.width = l.width;
+    if (l.type === 'text') s.text = structuredClone({ font: l.font, size: l.size, tracking: l.tracking, leading: l.leading, scaleX: l.scaleX, align: l.align, outline: l.outline });
   }
   if (l.repeat) s.repeat = structuredClone(l.repeat);
   const b = drawnBox(l, W, H);
@@ -57,6 +60,12 @@ export function pasteStyle(l: SkinLayer, s: LayerStyle, W: number, H: number): v
       leaf.material = structuredClone(s.material);
       if (leaf.type === 'image' && s.tint !== undefined) leaf.tint = s.tint;
       if (leaf.type === 'shape' && leaf.kind === 'line' && s.width !== undefined) leaf.width = s.width;
+      if (leaf.type === 'text' && s.text) {
+        const { outline, ...rest } = structuredClone(s.text);
+        Object.assign(leaf, rest);
+        if (outline) leaf.outline = outline;
+        else delete leaf.outline;
+      }
     }
   }
   l.opacity = s.opacity;

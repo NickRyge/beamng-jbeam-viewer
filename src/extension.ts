@@ -28,6 +28,7 @@ import type { DiagnosticMsg, MaterialMsg } from './protocol/messages';
 import { openPanels, ViewerPanel, type SkinRequest } from './viewer/ViewerPanel';
 import type { HostToWebview, SkinAction } from './protocol/messages';
 import { ImageStore, readProject, writeExport, writeProject } from './skin/files';
+import { faceBytes, scanFonts, type InstalledFace } from './skin/fontScan';
 import { parsePartPairs, type AllPartPairs, type PartPairs } from './skin/partPairs';
 import { BUILTIN_PRESETS, IMAGE_EXTS, parsePresets, PROJECT_EXT, type DataMode, type SkinPreset } from './skin/project';
 import type { LoadedVehicle } from './jbeam/loadVehicle';
@@ -548,7 +549,30 @@ function toBytes(x: unknown): Uint8Array {
   throw new Error('export data is not binary');
 }
 
+/** The installed fonts (looked up once, again on refresh); a face's id is its index here. */
+let installedFonts: InstalledFace[] | undefined;
+
 async function handleSkin(s: ViewSession, m: SkinRequest): Promise<void> {
+  if (m.type === 'skin/fonts') {
+    if (!installedFonts || m.refresh) {
+      const t0 = Date.now();
+      installedFonts = scanFonts();
+      log.appendLine(`Fonts: ${installedFonts.length} faces in ${new Set(installedFonts.map((f) => f.family)).size} families (${Date.now() - t0} ms)`);
+    }
+    s.panel.post({ type: 'skin/fonts', faces: installedFonts.map(({ file: _file, index: _index, ...f }, id) => ({ ...f, id })) });
+    return;
+  }
+  if (m.type === 'skin/fontData') {
+    const f = installedFonts?.[m.id];
+    if (!f) return s.panel.post({ type: 'skin/fontData', id: m.id, error: 'not in the font list' });
+    try {
+      s.panel.post({ type: 'skin/fontData', id: m.id, bytes: faceBytes(f) });
+    } catch (e) {
+      log.appendLine(`Font ${f.family} ${f.style} (${f.file}): ${e instanceof Error ? e.message : String(e)}`);
+      s.panel.post({ type: 'skin/fontData', id: m.id, error: e instanceof Error ? e.message : String(e) });
+    }
+    return;
+  }
   const reply = (r: Omit<Extract<HostToWebview, { type: 'skin/result' }>, 'type'>) => s.panel.post({ type: 'skin/result', ...r });
   const action = skinActionOf(m);
   switch (m.type) {

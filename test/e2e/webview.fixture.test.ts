@@ -1,5 +1,7 @@
 // Always-on webview test with a tiny synthetic vehicle (no game needed): exercises every message
 // type and UI path so a crash in the webview fails `npm test`.
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PROTOCOL_VERSION, type EditFocusMsg, type HostToWebview, type MeshDataMsg, type WebviewToHost } from '../../src/protocol/messages';
 import type { SkinDoc } from '../../src/skin/project';
@@ -21,6 +23,12 @@ function cube(key: string, material: string, origin: [number, number, number]): 
     nodeMatrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, origin[0], origin[1], origin[2], 1],
   };
 }
+
+/** A real font file for the text-layer case (any TrueType font the machine has), else the stand-in path is tested. */
+const TEST_FONT = (() => {
+  const f = [path.join(process.env.WINDIR ?? 'C:\\Windows', 'Fonts', 'arialbd.ttf'), '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', '/System/Library/Fonts/Supplemental/Arial Bold.ttf'].find((x) => fs.existsSync(x));
+  return f ? new Uint8Array(fs.readFileSync(f)) : undefined;
+})();
 
 const MESSAGES: HostToWebview[] = [
   {
@@ -134,6 +142,9 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     h = await WebviewHarness.open();
     // answer texture requests like the host does: an uncompressed 4x4 texture, or an error
     h.handle((m) => {
+      // the fonts of "this computer": one face, from a real font file when the test machine has it
+      if (m.type === 'skin/fonts') replies.push(h.send({ type: 'skin/fonts', faces: [{ id: 0, family: 'TestFace', style: 'Bold', weight: 700, width: 100, italic: false }] }));
+      if (m.type === 'skin/fontData') replies.push(h.send(TEST_FONT ? { type: 'skin/fontData', id: m.id, bytes: TEST_FONT } : { type: 'skin/fontData', id: m.id, error: 'no font file on this machine' }));
       if (m.type !== 'texture/request') return;
       if (m.vpath.endsWith('.dds')) {
         // alpha 0 on an opaque material: BeamNG often packs non-opacity data in base-colour alpha.
@@ -3045,6 +3056,104 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     s = await skin();
     expect(s.doc.layers).toHaveLength(1);
     expect(s.doc.layers[0]!.clip).toEqual({ part });
+  });
+
+  it('Skin text layers: T places a text and typing fills it; the fonts come from the host; the Text section sets size; the font picker tries and goes back; an empty text is dropped; a missing font is drawn in a stand-in and said', async () => {
+    type V = { __beamngViewer: { setMode(m: string): void; skinUvScreen(u: number, v: number): [number, number]; skinSample(u: number, v: number): { color: number[] } } };
+    type T = { id: string; name: string; type: string; text: string; size: number; font: { family: string; style: string }; box: { x: number; y: number; w: number; h: number } };
+    type Skin = { doc: { height: number; layers: T[] }; selection: string[]; undo: number; tool: string; text: { typing?: string; faces: number; problems: Array<{ kind: string }> } };
+    const skin = async () => ((await h.state()) as unknown as { skin: Skin }).skin;
+    const at = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinUvScreen(a!, b!), [u, v]);
+    const settle = async () => {
+      for (let i = 0; i < 40 && h.fromWebview.filter((m) => m.type === 'skin/fonts' || m.type === 'skin/fontData').length > replies.length; i++) await h.page.waitForTimeout(25);
+      await Promise.all(replies);
+      await h.nextFrames(2);
+    };
+    for (const m of MESSAGES) await h.send(m);
+    await h.nextFrames(2);
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    await h.send({ type: 'skin/result', action: 'new', ok: true, doc: null });
+    await h.page.click('#skinFit');
+    await settle();
+    let s = await skin();
+    // the font list was asked for when Skin mode opened
+    expect(h.fromWebview.some((m) => m.type === 'skin/fonts')).toBe(true);
+    expect(s.text.faces).toBe(1);
+    // T, click, type: a text layer named after its text, typed in a box over the skin
+    await h.page.keyboard.press('t');
+    expect((await skin()).tool).toBe('text');
+    const undo0 = s.undo;
+    const [x, y] = await at(0.5, 0.5);
+    await h.page.mouse.click(x, y);
+    await h.page.waitForSelector('.skinTextBox');
+    await h.page.keyboard.type('POLITI');
+    await settle();
+    s = await skin();
+    expect(s.text.typing).toBe(s.doc.layers[0]!.id);
+    expect(s.doc.layers[0]).toMatchObject({ type: 'text', text: 'POLITI', name: 'POLITI', font: { family: 'Arial', style: 'Bold' } });
+    await h.page.keyboard.press('Escape');
+    await settle();
+    s = await skin();
+    expect(await h.page.locator('.skinTextBox').count()).toBe(0);
+    expect(s.text.typing).toBeUndefined();
+    expect(s.undo).toBe(undo0 + 1);
+    // the new text took the default font (Arial Bold): this test computer's list has only TestFace, so it is a stand-in
+    expect(s.text.problems).toEqual([expect.objectContaining({ kind: 'missing' })]);
+    const t = s.doc.layers[0]!;
+    expect(t.box.w).toBeGreaterThan(0);
+    expect(t.box.h).toBeCloseTo(t.size, 5);
+    // the letters are drawn: something along the middle of the box is navy, not the white background
+    const dark = await h.page.evaluate(
+      ([bx, by, bw]) => Array.from({ length: 40 }, (_, i) => (window as unknown as V).__beamngViewer.skinSample(bx! - bw! / 2 + (bw! * (i + 0.5)) / 40, by!).color).some((c) => c[0]! < 128),
+      [t.box.x, t.box.y, t.box.w],
+    );
+    expect(dark).toBe(true);
+    // the Text section: a bigger size makes a bigger box (same centre)
+    expect(await h.page.locator('#secText').isVisible()).toBe(true);
+    await h.page.locator('#textSize').fill(String(Math.round(t.size * s.doc.height * 2)));
+    await h.page.locator('#textSize').press('Enter');
+    await settle();
+    let t2 = (await skin()).doc.layers[0]!;
+    expect(t2.size).toBeCloseTo(t.size * 2, 3);
+    expect(t2.box.h).toBeCloseTo(t.box.h * 2, 3);
+    expect(t2.box.x).toBeCloseTo(t.box.x, 6);
+    // the font picker: TestFace tried on hover, Esc goes back to the font it had
+    await h.page.click('#textFont');
+    await h.page.waitForSelector('.fontPicker');
+    await h.page.locator('.fontPicker .fpRow', { hasText: 'TestFace' }).hover();
+    await settle();
+    expect((await skin()).doc.layers[0]!.font.family).toBe('TestFace');
+    await h.page.keyboard.press('Escape');
+    await settle();
+    expect(await h.page.locator('.fontPicker').count()).toBe(0);
+    expect((await skin()).doc.layers[0]!.font.family).toBe('Arial');
+    // ...and a click keeps it: drawn in TestFace's own bytes (asked for once), nothing missing any more
+    await h.page.click('#textFont');
+    await h.page.locator('.fontPicker .fpRow', { hasText: 'TestFace' }).click();
+    await settle();
+    s = await skin();
+    expect(s.doc.layers[0]!.font).toEqual({ family: 'TestFace', style: 'Bold' });
+    expect(h.fromWebview.filter((m) => m.type === 'skin/fontData')).toHaveLength(1);
+    expect(s.text.problems).toEqual(TEST_FONT ? [] : [expect.objectContaining({ kind: 'failed' })]);
+    // a Text tool click on the text types in it again; a click elsewhere finishes
+    t2 = s.doc.layers[0]!;
+    await h.page.mouse.click(...(await at(t2.box.x, t2.box.y)));
+    await h.page.waitForSelector('.skinTextBox');
+    await h.page.keyboard.press('End');
+    await h.page.keyboard.type(' 112');
+    await h.page.mouse.click(...(await at(0.1, 0.9)));
+    await settle();
+    s = await skin();
+    expect(s.doc.layers.map((l) => l.text)).toEqual(['POLITI 112']);
+    // a new text left empty is dropped without an undo step
+    const undo1 = s.undo;
+    await h.page.mouse.click(...(await at(0.2, 0.2)));
+    await h.page.waitForSelector('.skinTextBox');
+    await h.page.keyboard.press('Escape');
+    await settle();
+    s = await skin();
+    expect(s.doc.layers).toHaveLength(1);
+    expect(s.undo).toBe(undo1);
   });
 
   it('Skin presets (S5): built-ins and saved presets fill the selection and new shapes; save / delete go to the host; a picture tile comes along', async () => {

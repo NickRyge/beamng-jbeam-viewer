@@ -4,9 +4,11 @@
 // the list; the pane folds from its header and stays as it was left. Effects show as lines under each layer
 // (like Photoshop's fx lines); right-click a row for its menu (it does not select the layer).
 // Edits go through the tool host (undo). New shapes take the last fill used.
-import { BUILTIN_PRESETS, clipGroupOf, effectiveFlags, findLayer, formatStops, linkedMirror, mirrorOf, moveLayers, outermost, walkLayers, parseStops, type DropPlace, type SkinDoc, type SkinImage, type SkinLayer, type SkinLeaf, type SkinMaterial, type SkinPattern, type SkinPreset } from '../skin/project';
+import { BUILTIN_PRESETS, clipGroupOf, effectiveFlags, findLayer, formatStops, linkedMirror, mirrorOf, moveLayers, outermost, walkLayers, parseStops, type DropPlace, type SkinDoc, type SkinImage, type SkinLayer, type SkinLeaf, type SkinMaterial, type SkinPattern, type SkinPreset, type SkinText } from '../skin/project';
 import { boxCentre, extentBox, layerBox, layersBox, placement, setPlacement, translateLayer } from '../skin/transform';
 import type { SkinTools, ToolHost } from './skinTools';
+import { matchFace } from '../skin/fonts';
+import { FontPicker } from './fontPicker';
 
 /** 0..1 -> a slider value in % with 0.1 steps (fine enough to hit every byte level of an exported map). */
 const pct = (v: number) => Math.round(v * 1000) / 10;
@@ -237,6 +239,7 @@ export class SkinPanel {
       el.addEventListener('input', () => this.applyFill(false));
       el.addEventListener('change', () => this.applyFill(true));
     }
+    this.wireText();
     this.image.tint.addEventListener('change', () => {
       const tint = this.image.tint.checked;
       this.host.edit((d) => this.images(d).forEach((l) => (l.tint = tint)));
@@ -427,7 +430,7 @@ export class SkinPanel {
       const b = layersBox(ls, doc.width, doc.height);
       if (b) at = { x: boxCentre(b)[0], y: boxCentre(b)[1], w: b[2] - b[0], h: b[3] - b[1], rot: 0 };
     }
-    const isBox = (one?.type === 'shape' && !!one.box) || one?.type === 'image';
+    const isBox = (one?.type === 'shape' && !!one.box) || one?.type === 'image' || one?.type === 'text';
     p.label.textContent = one ? 'Placement' : `Placement (${ls.length} layers)`;
     const r = (v: number) => String(Math.round(v * 10) / 10);
     const set = (el: HTMLInputElement, v: number | undefined, enabled: boolean) => {
@@ -556,6 +559,150 @@ export class SkinPanel {
     const first = imgs[0]!;
     this.image.tint.checked = first.tint;
     this.image.info.textContent = `${first.file} · ${first.size[0]}×${first.size[1]} px${this.pictureMissing(first.file) ? ' · picture missing' : ''}`;
+  }
+
+  // ---------------------------------------------------------------- text layers
+
+  private readonly fontPicker = new FontPicker();
+
+  /** Selected text layers (editable). */
+  private texts(doc: SkinDoc): SkinText[] {
+    return this.sel(doc).filter((l): l is SkinText => l.type === 'text');
+  }
+
+  /** Change every selected text (one undo step); new texts take the result's type settings. */
+  private editTexts(fn: (t: SkinText, doc: SkinDoc) => void): void {
+    this.host.edit((d) => this.texts(d).forEach((t) => fn(t, d)));
+    this.rememberTextStyle();
+  }
+
+  private rememberTextStyle(): void {
+    const doc = this.host.doc();
+    const t = doc && this.texts(doc)[0];
+    if (t) this.tools.textStyle = { font: { ...t.font }, size: t.size, tracking: t.tracking, leading: t.leading, scaleX: t.scaleX, align: t.align, ...(t.outline ? { outline: { ...t.outline } } : {}) };
+  }
+
+  /** A family on a text: its own style if the family has it, else the nearest one. */
+  private setFamily(t: SkinText, family: string): void {
+    const faces = this.host.fonts()?.faces ?? [];
+    const f = matchFace(faces, family, t.font.style);
+    t.font = { family, style: f?.style ?? t.font.style };
+  }
+
+  private wireText(): void {
+    const el = <T extends HTMLElement>(sel: string) => $<T>(this.root, sel);
+    const fontBtn = el<HTMLButtonElement>('#textFont');
+    fontBtn.addEventListener('click', () => {
+      const doc = this.host.doc();
+      const fonts = this.host.fonts();
+      const first = doc && this.texts(doc)[0];
+      if (!doc || !fonts || !first) return;
+      let trying = false;
+      const back = () => {
+        if (trying) this.host.endLive(false);
+        trying = false;
+      };
+      this.fontPicker.open(fontBtn, fonts, first.font.family, {
+        // trying a family: a live change (Esc puts the old font back, no undo step)
+        onTry: (family) => {
+          if (!family) return back();
+          trying = true;
+          this.host.live((d) => this.texts(d).forEach((t) => this.setFamily(t, family)));
+        },
+        onPick: (family) => {
+          this.host.live((d) => this.texts(d).forEach((t) => this.setFamily(t, family)));
+          this.host.endLive(true);
+          this.rememberTextStyle();
+        },
+        onCancel: back,
+      });
+    });
+    el<HTMLSelectElement>('#textStyle').addEventListener('change', (e) => {
+      const style = (e.target as HTMLSelectElement).value;
+      this.editTexts((t) => (t.font = { family: t.font.family, style }));
+    });
+    const num = (sel: string, fn: (t: SkinText, v: number, doc: SkinDoc) => void, min = -Infinity) =>
+      el<HTMLInputElement>(sel).addEventListener('change', (e) => {
+        const v = Number((e.target as HTMLInputElement).value);
+        if (!Number.isFinite(v) || v < min) return this.render();
+        this.editTexts((t, d) => fn(t, v, d));
+      });
+    num('#textSize', (t, v, d) => (t.size = v / d.height), 1);
+    num('#textTrack', (t, v) => (t.tracking = v));
+    num('#textLead', (t, v) => (t.leading = v / 100), 10);
+    num('#textWidth', (t, v) => (t.scaleX = v / 100), 5);
+    for (const b of this.root.querySelectorAll<HTMLButtonElement>('#textAlign [data-align]')) {
+      b.addEventListener('click', () => this.editTexts((t) => (t.align = b.dataset.align as SkinText['align'])));
+    }
+    const outline = () => {
+      const on = el<HTMLInputElement>('#textOutlineOn').checked;
+      const color = el<HTMLInputElement>('#textOutlineColor').value;
+      const px = Math.max(1, Number(el<HTMLInputElement>('#textOutlineW').value) || 1);
+      this.editTexts((t, d) => {
+        if (on) t.outline = { color, width: px / d.height };
+        else delete t.outline;
+      });
+    };
+    for (const sel of ['#textOutlineOn', '#textOutlineColor', '#textOutlineW']) el(sel).addEventListener('change', outline);
+    el('#textType').addEventListener('click', () => {
+      const doc = this.host.doc();
+      const t = doc && this.texts(doc)[0];
+      if (t) this.tools.editText(t.id);
+    });
+  }
+
+  /** The Text section: shown when texts are selected; the first one's settings. */
+  private renderText(doc: SkinDoc): void {
+    const box = $(this.root, '#secText');
+    const ts = this.bgSelected ? [] : this.texts(doc);
+    box.classList.toggle('on', ts.length > 0);
+    if (!ts.length) return;
+    const t = ts[0]!;
+    const fonts = this.host.fonts();
+    const btn = $<HTMLButtonElement>(this.root, '#textFont');
+    btn.replaceChildren();
+    const name = document.createElement('span');
+    name.textContent = t.font.family;
+    name.style.fontFamily = `"${t.font.family.replace(/"/g, '')}", var(--vscode-font-family, sans-serif)`;
+    const arrow = document.createElement('span');
+    arrow.textContent = '▾';
+    arrow.style.fontSize = '11px';
+    btn.append(name, arrow);
+    const problem = fonts?.problem(t.font);
+    $(this.root, '#textFontNote').textContent = !fonts?.listed
+      ? 'Looking for the fonts of this computer…'
+      : problem?.kind === 'missing'
+        ? `${t.font.family} ${t.font.style} is not on this computer: drawn in Arial, in the same place. Install it, or pick another font.`
+        : problem?.kind === 'style'
+          ? `${t.font.family} has no style "${t.font.style}" here: drawn in ${problem.used}.`
+          : problem?.kind === 'failed'
+            ? `${t.font.family} could not be loaded (${problem.message}): drawn in Arial.`
+            : '';
+    const styles = fonts?.faces.filter((f) => f.family.toLowerCase() === t.font.family.toLowerCase()).map((f) => f.style) ?? [];
+    if (!styles.includes(t.font.style)) styles.unshift(t.font.style);
+    const sel = $<HTMLSelectElement>(this.root, '#textStyle');
+    if (sel.options.length !== styles.length || styles.some((s, i) => sel.options[i]!.value !== s)) {
+      sel.replaceChildren(
+        ...styles.map((s) => {
+          const o = document.createElement('option');
+          o.value = o.textContent = s;
+          return o;
+        }),
+      );
+    }
+    sel.value = t.font.style;
+    const put = (id: string, v: number) => {
+      const i = $<HTMLInputElement>(this.root, id);
+      if (document.activeElement !== i) i.value = String(Math.round(v * 10) / 10);
+    };
+    put('#textSize', t.size * doc.height);
+    put('#textTrack', t.tracking);
+    put('#textLead', t.leading * 100);
+    put('#textWidth', t.scaleX * 100);
+    for (const b of this.root.querySelectorAll<HTMLButtonElement>('#textAlign [data-align]')) b.classList.toggle('on', b.dataset.align === t.align);
+    $<HTMLInputElement>(this.root, '#textOutlineOn').checked = !!t.outline;
+    $<HTMLInputElement>(this.root, '#textOutlineColor').value = t.outline?.color ?? '#ffffff';
+    put('#textOutlineW', (t.outline?.width ?? 3 / doc.height) * doc.height);
   }
 
   // ---------------------------------------------------------------- drag to reorder / nest
@@ -812,6 +959,7 @@ export class SkinPanel {
       keep(this.pat.rough, String(pct(p.to.roughness)));
     }
     this.renderImage(doc);
+    this.renderText(doc);
     this.renderFade(doc);
     this.renderRepeat(doc);
     this.renderFolds();
@@ -948,6 +1096,8 @@ export class SkinPanel {
     el.className = 'lsw';
     el.textContent = '';
     el.style.background = '';
+    el.style.color = '';
+    el.style.font = '';
     if (!l) return;
     if (l.type === 'group') {
       el.classList.add('icon');
@@ -955,6 +1105,13 @@ export class SkinPanel {
     } else if (l.type === 'image' && !l.tint) {
       el.classList.add('icon');
       el.textContent = '🖼';
+    } else if (l.type === 'text') {
+      // a T in the fill colour (on a neutral tile, readable for white text too)
+      el.classList.add('icon');
+      el.textContent = 'T';
+      el.style.color = l.material.color;
+      el.style.background = '#6b6b6b';
+      el.style.font = '700 11px Georgia, serif';
     } else {
       el.style.backgroundColor = l.material.color;
       if (l.material.pattern) el.classList.add('pat');
