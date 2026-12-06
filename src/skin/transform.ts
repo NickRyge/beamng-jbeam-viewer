@@ -106,6 +106,18 @@ export function rotateLayer(l: SkinLayer, a: number, pivot: Px, W: number, H: nu
 }
 
 /**
+ * A text's box was resized from w0 × h0 (UV) to the box it has now: its letters follow, so the editor's measured
+ * box comes out the same (the height sets the size, the width the letter width). Anything else: nothing.
+ */
+export function textFollowsBox(l: SkinLayer, w0: number, h0: number): void {
+  if (l.type !== 'text' || w0 <= 0 || h0 <= 0 || l.box.w <= 0 || l.box.h <= 0) return;
+  const kh = l.box.h / h0;
+  const kw = l.box.w / w0;
+  l.size *= kh;
+  l.scaleX *= kw / kh;
+}
+
+/**
  * Scale a layer about a pixel pivot. Uniform (sx = sy) works on everything; a non-uniform scale is exact for
  * points and for unrotated boxes (a turned box keeps its rotation and scales in its own frame). Line widths
  * follow a uniform scale only.
@@ -122,8 +134,10 @@ export function scaleLayer(l: SkinLayer, sx: number, sy: number, pivot: Px, W: n
     // the box's own axes, scaled by the image-axis factors they line up with
     const cos = Math.abs(Math.cos(l.rotation));
     const sin = Math.abs(Math.sin(l.rotation));
+    const [w0, h0] = [l.box.w, l.box.h];
     l.box.w *= Math.abs(sx * cos + sy * sin) / (cos + sin);
     l.box.h *= Math.abs(sx * sin + sy * cos) / (cos + sin);
+    textFollowsBox(l, w0, h0);
   }
   if (l.type !== 'shape') return;
   if (l.points) l.points = l.points.map((p) => toUV(at(toPx(p, W, H)), W, H));
@@ -209,6 +223,7 @@ export function resizeBox(s: BoxLayer, hx: number, hy: number, p: Px, keep: bool
   const cy = hy ? -hy * hh + (hy * h) / 2 : 0;
   const nc = rotatePx([c[0] + cx, c[1] + cy], s.rotation, c);
   s.box = { x: nc[0] / W, y: nc[1] / H, w: w / W, h: h / H };
+  textFollowsBox(s, b.w, b.h);
 }
 
 /** Fewest points a polygon / line keeps. */
@@ -300,8 +315,10 @@ export function setPlacement(l: SkinLayer, key: 'x' | 'y' | 'w' | 'h' | 'rot', v
   if (key === 'rot') return rotateLayer(l, ((value - now.rot) * Math.PI) / 180, [now.x, now.y], W, H);
   const v = Math.max(MIN_PX, value);
   if (l.type !== 'group' && l.box) {
+    const [w0, h0] = [l.box.w, l.box.h];
     if (key === 'w') l.box.w = v / W;
     else l.box.h = v / H;
+    textFollowsBox(l, w0, h0);
     return;
   }
   // bounds of points (or a group): scale about the centre; a flat side (e.g. a horizontal line's height) can't

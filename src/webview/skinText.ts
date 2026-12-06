@@ -201,13 +201,15 @@ export function naturalBox(l: SkinText, fonts: SkinFonts, aspect: number): { w: 
 }
 
 /**
- * Keep each text layer's box in step (after every change): when the text or its type settings changed, the box
- * follows them (about its centre); when only the box changed (corner or side handles, a mirror fitting it), the
- * size follows the box's height and the width the box's width. A text seen for the first time keeps the box it was
- * saved with (it opens in the same place on a computer without its font). Texts whose font still loads wait.
+ * Keep each text layer's box in step (after every change): the box is the text measured in its font and type
+ * settings, about its centre. (Whatever resizes a box, handles, Placement, a group scale, a mirror, sets the size
+ * and width from it first: transform.ts textFollowsBox, mirror.ts; so this only ever goes one way.) A text drawn
+ * in a stand-in font keeps the box it was saved with until its text or settings change (it opens in the same
+ * place on a computer without its font). Texts whose font still loads wait.
  */
 export class TextBoxes {
-  private readonly seen = new Map<string, { key: string; w: number; h: number }>();
+  /** per text: its text and settings when its box was last set */
+  private readonly seen = new Map<string, string>();
 
   sync(doc: SkinDoc, fonts: SkinFonts): void {
     const aspect = doc.width / doc.height;
@@ -228,21 +230,14 @@ export class TextBoxes {
   private one(l: SkinText, fonts: SkinFonts, aspect: number): void {
     const n = naturalBox(l, fonts, aspect);
     if (!n) return;
-    const k = () => JSON.stringify([l.text, l.font, l.size, l.tracking, l.leading, l.scaleX, fonts.use(l.font, REF)?.css]);
+    const use = fonts.use(l.font, REF);
+    const key = JSON.stringify([l.text, l.font, l.size, l.tracking, l.leading, l.scaleX, use?.css]);
     const was = this.seen.get(l.id);
-    const eps = 1e-9;
-    if (!was && l.box.w > 0 && l.box.h > 0) {
-      // first sight: keep the box it came with
-    } else if (!was || was.key !== k()) {
-      l.box.w = n.w;
-      l.box.h = n.h;
-    } else if (Math.abs(l.box.w - was.w) > eps || Math.abs(l.box.h - was.h) > eps) {
-      if (n.h > 0 && l.box.h > 0) l.size *= l.box.h / n.h;
-      const n2 = naturalBox(l, fonts, aspect)!;
-      if (n2.w > 0 && l.box.w > 0) l.scaleX *= l.box.w / n2.w;
-      l.box.h = n2.h;
-    }
-    this.seen.set(l.id, { key: k(), w: l.box.w, h: l.box.h });
+    this.seen.set(l.id, key);
+    // a stand-in font: keep the saved box (the text is squeezed into it) until the text itself is changed
+    if (use?.standIn && (was === undefined ? l.box.w > 0 && l.box.h > 0 : was === key)) return;
+    l.box.w = n.w;
+    l.box.h = n.h;
   }
 }
 

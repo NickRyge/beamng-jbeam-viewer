@@ -6,7 +6,7 @@ import { fontDirs, scanFonts } from '../src/skin/fontScan';
 import { mirrorLayer, type MirrorPlace } from '../src/skin/mirror';
 import { fontsUsed, parseSkinDoc, serializeSkinDoc, textName, type SkinDoc, type SkinText } from '../src/skin/project';
 import { copyStyle, pasteStyle } from '../src/skin/style';
-import { flipLayer } from '../src/skin/transform';
+import { flipLayer, resizeBox, setPlacement } from '../src/skin/transform';
 
 const W = 2000;
 const H = 1000;
@@ -77,6 +77,26 @@ describe('text layers: project file', () => {
     // a style without an outline takes it off
     pasteStyle(dst, copyStyle(text('c'), W, H), W, H);
     expect(dst.outline).toBeUndefined();
+  });
+
+  it('resizing the box of a text sets its letters: a corner its size, a side its width (so the measured box comes out the same)', () => {
+    // box 200 × 50 px at (500, 500); drag the bottom-right corner (proportions kept) to (800, 575): twice the size
+    const t = text('a', { box: { x: 0.25, y: 0.5, w: 0.1, h: 0.05 } });
+    resizeBox(t, 1, 1, [800, 575], true, W, H);
+    expect(t.box.w).toBeCloseTo(0.2);
+    expect(t.box.h).toBeCloseTo(0.1);
+    expect(t.size).toBeCloseTo(0.1);
+    expect(t.scaleX).toBeCloseTo(1);
+    // the right side only: wider letters, same size
+    const u = text('b');
+    resizeBox(u, 1, 0, [700, 500], false, W, H);
+    expect(u.size).toBeCloseTo(0.05);
+    expect(u.scaleX).toBeCloseTo(1.5);
+    // Placement H: the size follows, the width stays (the letters get narrower in proportion)
+    const v = text('c');
+    setPlacement(v, 'h', 100, W, H);
+    expect(v.size).toBeCloseTo(0.1);
+    expect(v.scaleX).toBeCloseTo(0.5);
   });
 
   it('flip mirrors a text like a picture; a mirror through the car grows its letters with its box', () => {
