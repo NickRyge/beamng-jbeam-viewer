@@ -28,7 +28,9 @@ export type AgentOp =
   | { op: 'ungroup'; id: string }
   | { op: 'move'; id: string; parent?: string | null; index?: number }
   | { op: 'rename'; id: string; name: string }
-  | { op: 'background'; material: Partial<SkinMaterial> };
+  | { op: 'background'; material: Partial<SkinMaterial> }
+  /** the guide lines (they only help the user line things up; never exported) */
+  | { op: 'guides'; set: Array<{ at: [number, number]; angle?: number }> };
 
 export interface AgentOpsResult {
   /** the document after the operations (checked), to hand to the editor */
@@ -142,8 +144,13 @@ export function applyAgentOps(doc: SkinDoc, ops: unknown): AgentOpsResult {
         d.background = { ...d.background, ...(o.material as Partial<SkinMaterial>) };
         break;
       }
+      case 'guides': {
+        if (!Array.isArray(o.set)) throw new AgentOpError(`ops[${i}].set: expected a list of guides [{at: [u, v], angle}]`);
+        d.guides = (o.set as Array<Record<string, unknown>>).map((g, k) => ({ id: `g${k + 1}`, at: g?.at as [number, number], angle: (g?.angle ?? 0) as number }));
+        break;
+      }
       default:
-        throw new AgentOpError(`ops[${i}].op: "${String(o.op)}" is not an operation (add, update, delete, group, ungroup, move, rename, background)`);
+        throw new AgentOpError(`ops[${i}].op: "${String(o.op)}" is not an operation (add, update, delete, group, ungroup, move, rename, background, guides)`);
     }
   });
   const checked = parseSkinDoc(serializeSkinDoc(d));

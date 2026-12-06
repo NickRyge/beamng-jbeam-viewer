@@ -45,7 +45,7 @@ Claude Code ──HTTP POST /mcp (JSON-RPC)──▶ McpServer (src/agent/mcpSer
 |---|---|
 | `src/agent/mcpServer.ts` | `McpServer`: MCP over HTTP (POST JSON-RPC, JSON replies, no event stream or sessions). Methods: initialize (version negotiation, `MCP_VERSIONS`), ping, tools/list, tools/call (a thrown error becomes `isError: true`), resources/list, resources/read. Safety: listens on 127.0.0.1 only; refuses requests with an `Origin` header or a non-local `Host` (browsers, DNS rebinding); needs `Authorization: Bearer <token>` (constant-time check). `newToken()`. No vscode. |
 | `src/agent/tools.ts` | The tool list (`skinTools(bridge)`), the guide resource (`skinResources`), `SERVER_INSTRUCTIONS` (sent at initialize), and the `EditorBridge` interface. Arguments are checked here; each tool is one `AgentRequest`. No vscode. |
-| `src/agent/guide.ts` | `SKIN_GUIDE`: the text an agent reads first (what a skin is, UV units, every layer field, the tools, a working method, how to organise and name layers). **Keep it in step with `skin/project.ts` and `tools.ts`.** |
+| `src/agent/guide.ts` | `SKIN_GUIDE`: the text an agent reads first (what a skin is, the both-sides rule, UV units, every layer field, the tools, a working method, how to organise and name layers). **Keep it in step with `skin/project.ts` and `tools.ts`.** |
 | `src/agent/host.ts` | `AgentHost` (vscode): starts / restarts the server from the settings, the token, the bridge to the webview (`request` / `onReply`), the setup command (`showSetup`). `BEAMNG_VIEWER_AGENT_PORT` overrides the port (tests use 0). |
 | `src/skin/agentOps.ts` | `applyAgentOps` (the operations of `edit_skin`), `agentView` (layers with numbers rounded), `layerOutline` (id + group path per layer, top first). Pure. |
 | `src/webview/agent.ts` | `SkinAgent.handle(req)`: every `AgentRequest` on the live editor; `partsList` (UV bounds, centre, share, partner per mesh), `layerParts` (samples each layer's outline over a 1024² map of which part is where; the smallest triangle wins like picking; clipped groups count only their parts), `render`. Gets what it needs from main.ts through `AgentContext`. |
@@ -70,9 +70,15 @@ Claude Code ──HTTP POST /mcp (JSON-RPC)──▶ McpServer (src/agent/mcpSer
 
 `edit_skin` operations (`AgentOp` in `agentOps.ts`): `add {layer, parent?, index?, ref?}`, `update {id, set}`
 (material merged, `null` removes a field), `delete {id}`, `group {ids, name?, ref?}`, `ungroup {id}`,
-`move {id, parent?, index?}` (index 0 = bottom), `rename {id, name}`, `background {material}`. `"$ref"` names a
+`move {id, parent?, index?}` (index 0 = bottom), `rename {id, name}`, `background {material}`, `guides {set: [{at, angle}]}` (replaces the user's guide lines; get_editor_state lists them). `"$ref"` names a
 layer made earlier in the same call. Pictures can't be added (no file to give); exporting isn't a tool on
 purpose (the spec: nothing is exported without the user).
+
+**Steering the agent.** In the first acceptance try (2026-12-06) the agent copied shapes to the other side with
+`edit_skin` instead of using `mirror_layers`. The rule "draw one side, mirror it" is now in four places, since an
+agent may read only some of them: `SERVER_INSTRUCTIONS` (sent at connect), the guide's section "Both sides of the
+car: always mirror", and the `edit_skin` and `mirror_layers` descriptions. `test/mcpServer.test.ts` checks it is
+there. Put a behaviour rule like this in the same places.
 
 ## Adding a tool
 

@@ -52,6 +52,8 @@ export class SkinAgent {
           vehicle: this.c.vehicle(),
           project: { name: doc.name, file: p.path ?? null, unsavedChanges: p.dirty, width: doc.width, height: doc.height },
           background: doc.background,
+          // the user's guide lines: where they want things lined up (angle in radians, 0 = horizontal, π/2 = vertical)
+          guides: (doc.guides ?? []).map((g) => ({ at: g.at.map(round), angle: round(g.angle) })),
           selection: this.c.selection(),
           outline: layerOutline(doc),
           ...(req.layers ? { layers: agentView(doc.layers) } : {}),
@@ -80,6 +82,7 @@ export class SkinAgent {
         this.c.edit((d) => {
           d.layers = r.doc.layers;
           d.background = r.doc.background;
+          d.guides = r.doc.guides;
         });
         if (r.made.length) this.c.select(r.made);
         return { ok: true, made: r.made, refs: r.refs, outline: layerOutline(this.c.doc()!) };

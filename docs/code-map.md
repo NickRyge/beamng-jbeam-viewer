@@ -85,6 +85,8 @@ src/
                             <name>/renders/), write an export into
                             <project dir>/<name>/ after checking PNG sizes and the "never over a used texture" guard;
                             ImageStore (picture bytes of image layers: unique names, write to / read from <name>/images/)
+  skin/guides.ts            Guides on the flat skin (pure): SkinGuide {id, at, angle}, snapDelta (where a move lands: nearest guide,
+                            or two guides' crossing), snapTurn (a turn that lines an edge up with a guide), snapPointsOf (box edges + centre), guideAt, parseGuide, rulerStep
   skin/agentOps.ts          Agent operations on a skin document (pure): applyAgentOps (the edit_skin ops on a copy, checked by
                             parseSkinDoc; refs "$name"), agentView (rounded layer JSON), layerOutline (id + group path)
   agent/                    Agent (MCP) access to the skin editor, see docs/agent-mcp.md
@@ -125,8 +127,9 @@ src/
     skinTools.ts            Skin editor tools on the flat view: select/move, rect/ellipse/polygon/line, picking (Path2D),
                             group-aware picking (click = outermost group, double-click = one level in), handles
                             (resize/rotate/point/scale), selection edits (nudge/delete/duplicate/group/ungroup/flip; copy, paste,
-                            clear style with the copied style kept here), overlay
-                            (outlines, handles, polygon guide); edits via ToolHost
+                            clear style with the copied style kept here), guides (rulers: drag out, select, move, turn,
+                            remove; snapping of moves, points, handles and new shapes; Alt frees), overlay
+                            (outlines, handles, polygon guide, guides, rulers); edits via ToolHost
     skinPanel.ts            Skin editor layers dock: the list (visibility, lock, rename, restack, fold, drag rows to reorder/nest,
                             group/ungroup, effect lines, Background row, right-click menu) and the style pane under it
                             (fill, pattern, fade, repeat, opacity, placement in export pixels; image tint; fold, resize)

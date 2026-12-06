@@ -860,6 +860,8 @@ const skinHost: ToolHost = {
   },
   changed: () => {
     pointBoxBtn.classList.toggle('on', !!skinTools?.pointBox);
+    guidesBtn.classList.toggle('on', !!skinTools?.guidesShown);
+    snapBtn.classList.toggle('on', !!skinTools?.snapOn);
     skinPanel?.render();
     for (const b of document.querySelectorAll<HTMLButtonElement>('#skinTools [data-tool]')) b.classList.toggle('on', b.dataset.tool === skinTools?.tool);
     renderHud();
@@ -871,6 +873,17 @@ $<HTMLButtonElement>('skinFlipH').addEventListener('click', () => skinTools?.fli
 const pointBoxBtn = $<HTMLButtonElement>('skinPointBox');
 pointBoxBtn.addEventListener('click', () => {
   if (skinTools) skinTools.pointBox = !skinTools.pointBox;
+});
+// rulers and guides shown (Shift+click: remove every guide), snapping to them on
+const guidesBtn = $<HTMLButtonElement>('skinGuides');
+guidesBtn.addEventListener('click', (e) => {
+  if (!skinTools) return;
+  if (e.shiftKey) skinTools.clearGuides();
+  else skinTools.guidesShown = !skinTools.guidesShown;
+});
+const snapBtn = $<HTMLButtonElement>('skinSnap');
+snapBtn.addEventListener('click', () => {
+  if (skinTools) skinTools.snapOn = !skinTools.snapOn;
 });
 $<HTMLButtonElement>('skinFlipV').addEventListener('click', () => skinTools?.flipSelection('v'));
 $<HTMLButtonElement>('skinUndo').addEventListener('click', () => undoSkin());
@@ -920,6 +933,7 @@ function skinKey(e: KeyboardEvent): boolean {
     }
     if (t.cancelDrawing()) return true;
     if (t.clearPoints()) return true;
+    if (t.clearGuide()) return true;
     if (patternPasteArmed) {
       patternPasteArmed = false;
       skinNote = '';
@@ -3347,6 +3361,7 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
       points: skinTools?.points ?? [],
       pointBox: skinTools?.pointBox ?? false,
       transform: skinTools?.transformText,
+      guides: { list: skinDoc?.guides ?? [], selected: skinTools?.guideSel, shown: skinTools?.guidesShown ?? false, snap: skinTools?.snapOn ?? false, hit: skinTools?.snapHit ?? [] },
       undo: skinUndo.length,
       redo: skinRedo.length,
       centre: skinMode ? (flushSkinRender(), skinRaster.sample(0.5, 0.5)) : undefined,

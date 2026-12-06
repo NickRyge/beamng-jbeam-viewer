@@ -1,7 +1,7 @@
 import * as http from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { McpServer, MCP_VERSIONS } from '../src/agent/mcpServer';
-import { skinResources, skinTools, type EditorBridge } from '../src/agent/tools';
+import { SERVER_INSTRUCTIONS, skinResources, skinTools, type EditorBridge } from '../src/agent/tools';
 import type { AgentRequest } from '../src/protocol/messages';
 
 const TOKEN = 'test-token-123';
@@ -79,6 +79,10 @@ describe('agent MCP server', () => {
     expect(res).toEqual([expect.objectContaining({ uri: 'beamng-skin://guide', mimeType: 'text/markdown' })]);
     const guide = (await post({ jsonrpc: '2.0', id: 3, method: 'resources/read', params: { uri: 'beamng-skin://guide' } })).json.result.contents[0].text as string;
     expect(guide).toContain('# Making a BeamNG car skin');
+    // agents copied shapes to the other side by hand: the guide, the instructions and the tools steer to mirror_layers
+    expect(guide).toContain('## Both sides of the car: always mirror');
+    expect(SERVER_INSTRUCTIONS).toContain('mirror_layers');
+    expect(skinTools(bridge).find((t) => t.name === 'edit_skin')!.description).toContain('mirror_layers');
   });
 
   it('tools go to the editor; renders come back as images; an editor error is a tool error, not a protocol error', async () => {

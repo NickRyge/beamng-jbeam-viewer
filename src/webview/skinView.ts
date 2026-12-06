@@ -195,8 +195,13 @@ export class SkinView {
 
   /** Show the whole image. */
   fit(): void {
-    const ca = this.canvas.clientWidth / Math.max(this.canvas.clientHeight, 1);
-    this.view = { x: this.aspect / 2, y: -0.5, height: Math.max(1, this.aspect / Math.max(ca, 0.01)) * 1.08 };
+    // a margin all round, at least clear of the rulers along the top and left edges (skinTools RULER = 18 px)
+    const w = Math.max(this.canvas.clientWidth, 1);
+    const h = Math.max(this.canvas.clientHeight, 1);
+    const pad = Math.min(Math.max(24, 0.04 * Math.min(w, h)), Math.min(w, h) / 4);
+    const cw = w - 2 * pad;
+    const ch = h - 2 * pad;
+    this.view = { x: this.aspect / 2, y: -0.5, height: Math.max(1, (this.aspect * ch) / cw) * (h / ch) };
   }
 
   /** Blink markers at these skin UVs; pans to the first one if it is outside the view. */

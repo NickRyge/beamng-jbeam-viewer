@@ -16,7 +16,9 @@ const text = (v: unknown): McpContent[] => [{ type: 'text', text: typeof v === '
 export const SERVER_INSTRUCTIONS =
   'Live access to the BeamNG skin editor open in VS Code (BeamNG JBeam Viewer, Skin mode). Read get_skin_guide first: it ' +
   'explains the skin sheet, the layer model and how to work. Then get_editor_state, list_parts and render_skin to see ' +
-  'the skin; edit_skin changes it (one undo step per call; the user sees it live). Nothing is exported by these tools.';
+  'the skin; edit_skin changes it (one undo step per call; the user sees it live). When a design is the same on both ' +
+  'sides of the car, draw one side only and use mirror_layers for the other: never copy shapes to the other side by hand. ' +
+  'Nothing is exported by these tools.';
 
 const VIEWS = ['flat', 'flat_mask', 'left', 'right', 'front', 'rear', 'top'] as const;
 
@@ -100,8 +102,9 @@ export function skinTools(bridge: EditorBridge): McpTool[] {
         'update {id, set} (fields to set; a material is merged; null removes a field such as fade), delete {id}, ' +
         'group {ids, name?, ref?} (into a new group where the topmost of them was), ungroup {id}, ' +
         'move {id, parent?, index?} (parent: a group id or null for the top level; index 0 = bottom, none = top), ' +
-        'rename {id, name}, background {material}. A layer made earlier in the call is named "$<ref>". ' +
-        'See get_skin_guide for the layer fields. The new layers are selected, so the user sees them.',
+        'rename {id, name}, background {material}, guides {set: [{at: [u, v], angle}]} (replaces the guide lines; angle in radians, 0 = horizontal, π/2 = vertical; they help the user line things up and are never exported). A layer made earlier in the call is named "$<ref>". ' +
+        'See get_skin_guide for the layer fields. The new layers are selected, so the user sees them. ' +
+        'Do not use add to build the other side of the car from a copy of this side: draw one side, then mirror_layers it.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -110,7 +113,7 @@ export function skinTools(bridge: EditorBridge): McpTool[] {
             items: {
               type: 'object',
               properties: {
-                op: { type: 'string', enum: ['add', 'update', 'delete', 'group', 'ungroup', 'move', 'rename', 'background'] },
+                op: { type: 'string', enum: ['add', 'update', 'delete', 'group', 'ungroup', 'move', 'rename', 'background', 'guides'] },
               },
               required: ['op'],
             },
@@ -124,7 +127,7 @@ export function skinTools(bridge: EditorBridge): McpTool[] {
     {
       name: 'mirror_layers',
       description:
-        'Copy layers to the other side of the car through the 3D model (a door decal lands on the opposite door, reading forwards). The copies are linked: they follow their originals, so change the originals afterwards. A layer that has a mirror already is skipped.',
+        'THE way to make the other side of the car: copy layers to the other side through the 3D model (a door decal lands on the opposite door, reading forwards, even where the two sides sit differently on the sheet). The copies are linked: they follow their originals, so change only the originals afterwards and both sides stay equal. Use it for every design that is the same on both sides; mirror a whole side group at once. A layer that has a mirror already is skipped.',
       inputSchema: {
         type: 'object',
         properties: { ids: { type: 'array', items: { type: 'string' }, description: 'layer ids (groups go as a whole)' } },

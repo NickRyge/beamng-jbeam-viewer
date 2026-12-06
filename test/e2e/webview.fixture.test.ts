@@ -1198,7 +1198,8 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     const hud = () => h.page.locator('#hud').innerText();
     const saves = (from: number) => h.fromWebview.slice(from).filter((m): m is Extract<WebviewToHost, { type: 'skin/save' }> => m.type === 'skin/save');
     const bg = (color: string) => ({ color, metallic: 0, roughness: 0.5 });
-    const snap = (color: string) => JSON.stringify({ width: 1024, height: 512, background: bg(color), layers: [] });
+    // an undo step as the editor makes it (guides always listed, so undo can take a first guide away)
+    const snap = (color: string) => JSON.stringify({ width: 1024, height: 512, background: bg(color), layers: [], guides: [] });
 
     await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
     const doc: SkinDoc = { version: 1, name: 'auto', vehicle: 'fixture', width: 1024, height: 512, background: bg('#0000ff'), layers: [] };
@@ -3313,6 +3314,181 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     await h.page.keyboard.press('r');
     expect(((await h.state()) as unknown as { skin: { tool: string } }).skin.tool).toBe('rect');
     await h.page.keyboard.press('v');
+
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    expect(h.problems()).toEqual([]);
+  }, 30_000);
+
+  it('Skin guides (rulers): drag guides out of the rulers; moved shapes snap edges, points snap onto a crossing; Alt and the snap toggle place freely; select, nudge, turn, delete, undo; drop on a ruler removes; hidden guides do nothing', async () => {
+    type V = { __beamngViewer: { setMode(m: string): void; skinUvScreen(u: number, v: number): [number, number]; skinHandles(): Array<{ kind: string; index?: number; at: [number, number] }> } };
+    type G = { id: string; at: [number, number]; angle: number };
+    type L = { id: string; box?: { x: number; y: number; w: number; h: number }; points?: Array<[number, number]> };
+    type Skin = { doc: { layers: L[]; guides?: G[] }; guides: { list: G[]; selected?: string; shown: boolean; snap: boolean; hit: string[] }; selection: string[]; undo: number };
+    const skin = async () => ((await h.state()) as unknown as { skin: Skin }).skin;
+    const at = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinUvScreen(a!, b!), [u, v]);
+    const dragPx = async (a: [number, number], b: [number, number], mid?: () => Promise<void>) => {
+      await h.page.mouse.move(a[0], a[1]);
+      await h.page.mouse.down();
+      await mid?.();
+      await h.page.mouse.move(b[0], b[1], { steps: 4 });
+      await h.page.mouse.up();
+      await h.nextFrames(1);
+    };
+    const drag = async (a: [number, number], b: [number, number], mid?: () => Promise<void>) => dragPx(await at(...a), await at(...b), mid);
+    const r1 = async () => (await skin()).doc.layers.find((l) => l.id === 'r1')!.box!;
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    const aspect = ((await h.state()) as unknown as { skin: { view: { aspect: number } } }).skin.view.aspect;
+    const mat = { color: '#ff0000', metallic: 0, roughness: 0.5 };
+    const doc: SkinDoc = {
+      version: 1,
+      name: 'guides',
+      vehicle: 'fixture',
+      // the view's own proportions (an earlier case may have loaded a square reference): angles on screen and in the image agree
+      width: Math.round(1024 * aspect),
+      height: 1024,
+      background: { color: '#ffffff', metallic: 0, roughness: 0.5 },
+      layers: [
+        { id: 'r1', name: 'r1', visible: true, locked: false, opacity: 1, type: 'shape', kind: 'rect', rotation: 0, box: { x: 0.2, y: 0.6, w: 0.04, h: 0.08 }, material: mat },
+        { id: 'p1', name: 'p1', visible: true, locked: false, opacity: 1, type: 'shape', kind: 'polygon', rotation: 0, points: [[0.6, 0.6], [0.7, 0.6], [0.7, 0.7]], material: mat },
+      ] as SkinDoc['layers'],
+    };
+    await h.send({ type: 'skin/result', action: 'open', ok: true, doc });
+    await h.page.click('#skinFit');
+    await h.nextFrames(1);
+    // the flat view's corner (measured in Skin mode: hidden before, it has no size)
+    const flat = await h.page.evaluate(() => {
+      const r = document.getElementById('flat')!.getBoundingClientRect();
+      return { left: r.left, top: r.top };
+    });
+    let s = await skin();
+    if (!s.guides.shown) await h.page.click('#skinGuides');
+    if (!s.guides.snap) await h.page.click('#skinSnap');
+    s = await skin();
+    expect([s.guides.shown, s.guides.snap, s.guides.list]).toEqual([true, true, []]);
+    const undo0 = s.undo;
+
+    // a horizontal guide out of the top ruler, a vertical one out of the left ruler (one undo step each)
+    const [hx] = await at(0.6, 0.3);
+    await dragPx([hx, flat.top + 9], await at(0.6, 0.3));
+    const [, vy] = await at(0.4, 0.85);
+    await dragPx([flat.left + 9, vy], await at(0.4, 0.85));
+    s = await skin();
+    expect(s.guides.list.map((g) => g.angle)).toEqual([0, Math.PI / 2]);
+    expect(s.undo).toBe(undo0 + 2);
+    const gy = s.guides.list[0]!.at[1];
+    const gx = s.guides.list[1]!.at[0];
+    expect(gy).toBeCloseTo(0.3, 2);
+    expect(gx).toBeCloseTo(0.4, 2);
+    // a click on a ruler without dragging makes nothing
+    await h.page.mouse.click(hx, flat.top + 9);
+    expect((await skin()).guides.list).toHaveLength(2);
+
+    // the rectangle moved near both guides: its left edge lands on the vertical one, its top on the horizontal one
+    const b0 = await r1();
+    await drag([0.2, 0.6], [0.2 + (gx - (b0.x - b0.w / 2)) + 0.003, 0.6 + (gy - (b0.y - b0.h / 2)) - 0.004]);
+    let b = await r1();
+    expect(b.x - b.w / 2).toBeCloseTo(gx, 6);
+    expect(b.y - b.h / 2).toBeCloseTo(gy, 6);
+    // with Alt held during the drag (Alt at the press pans), it goes where the pointer says
+    const free = async (mid?: () => Promise<void>) => {
+      const c = await r1();
+      // ~5 screen pixels: past a click (3 px), well inside snapping reach (8 px)
+      const [sx, sy] = await at(c.x, c.y);
+      await dragPx([sx, sy], [sx - 5, sy + 6], mid);
+      return r1();
+    };
+    b = await free(async () => {
+      await h.page.keyboard.down('Alt');
+    });
+    await h.page.keyboard.up('Alt');
+    expect(b.x - b.w / 2).toBeLessThan(gx - 0.001);
+    expect(b.x - b.w / 2).not.toBeCloseTo(gx, 6);
+    // the snap toggle off: the same
+    await h.page.keyboard.press('Control+z');
+    await h.page.click('#skinSnap');
+    expect((await skin()).guides.snap).toBe(false);
+    b = await free();
+    expect(b.x - b.w / 2).not.toBeCloseTo(gx, 6);
+    await h.page.keyboard.press('Control+z');
+    await h.page.click('#skinSnap');
+
+    // a polygon point dragged near the crossing lands on it
+    const [px, py] = await at(0.68, 0.64);
+    await h.page.mouse.click(px, py);
+    expect((await skin()).selection).toEqual(['p1']);
+    const pt0 = (await h.page.evaluate(() => (window as unknown as V).__beamngViewer.skinHandles())).find((x) => x.kind === 'point' && x.index === 0)!;
+    await dragPx(pt0.at, await at(gx + 0.002, gy - 0.003));
+    const p0 = (await skin()).doc.layers.find((l) => l.id === 'p1')!.points![0]!;
+    expect(p0[0]).toBeCloseTo(gx, 6);
+    expect(p0[1]).toBeCloseTo(gy, 6);
+    // the whole polygon moved: a corner snaps (its points [gx, gy], [0.7, 0.6], [0.7, 0.7]; the last one near the vertical guide)
+    const du = gx + 0.003 - 0.7;
+    await drag([0.68, 0.64], [0.68 + du, 0.64 + 0.05]);
+    const pp = (await skin()).doc.layers.find((l) => l.id === 'p1')!.points!;
+    expect(pp[2]![0]).toBeCloseTo(gx, 6);
+    expect(pp[1]![0]).toBeCloseTo(gx, 6);
+    expect(pp[2]![1]).toBeCloseTo(0.75, 2);
+
+    // a click on a guide selects it (not the layers): arrows nudge it, Delete removes it, Ctrl+Z brings it back
+    const [ex, ey] = await at(0.9, gy);
+    await h.page.mouse.click(ex, ey);
+    s = await skin();
+    expect([s.guides.selected, s.selection]).toEqual([s.guides.list[0]!.id, []]);
+    await h.page.keyboard.press('ArrowDown');
+    expect((await skin()).guides.list[0]!.at[1]).toBeCloseTo(gy + 1 / 1024, 6);
+    await h.page.keyboard.press('Delete');
+    expect((await skin()).guides.list).toHaveLength(1);
+    await h.page.keyboard.press('Control+z');
+    s = await skin();
+    expect(s.guides.list).toHaveLength(2);
+    // its knob turns it about its pivot (Shift: 15° steps): up and right on screen is 45°
+    await h.page.mouse.click(ex, ey);
+    const g0 = (await skin()).guides.list[0]!;
+    const [cx, cy] = await at(g0.at[0], g0.at[1]);
+    await h.page.keyboard.down('Shift');
+    await dragPx([cx + 60, cy], [cx + 50, cy - 47]);
+    await h.page.keyboard.up('Shift');
+    expect((await skin()).guides.list[0]!.angle).toBeCloseTo((3 * Math.PI) / 4, 6);
+    await h.page.keyboard.press('Escape');
+    expect((await skin()).guides.selected).toBeUndefined();
+
+    // turning the rectangle: within 3° of the angled guide (135°) its sides line up with it exactly
+    const rb = await r1();
+    const [rx, ry] = await at(rb.x, rb.y);
+    await h.page.mouse.click(rx, ry);
+    expect((await skin()).selection).toEqual(['r1']);
+    const rot = (await h.page.evaluate(() => (window as unknown as V).__beamngViewer.skinHandles())).find((x) => x.kind === 'rotate')!;
+    // the handle is straight above the centre; a pointer at -43° (screen) asks for a 47° turn: 45° it is
+    const turnTo = (deg: number): [number, number] => [rx + 80 * Math.cos((deg * Math.PI) / 180), ry + 80 * Math.sin((deg * Math.PI) / 180)];
+    await dragPx(rot.at, turnTo(-43));
+    const quarter = (a: number) => ((a % (Math.PI / 2)) + Math.PI / 2) % (Math.PI / 2);
+    let rr = (await skin()).doc.layers.find((l) => l.id === 'r1') as unknown as { rotation: number };
+    expect(quarter(rr.rotation)).toBeCloseTo(Math.PI / 4, 6);
+    await h.page.keyboard.press('Control+z');
+    // far from it (a 30° turn): as the pointer says
+    const rot2 = (await h.page.evaluate(() => (window as unknown as V).__beamngViewer.skinHandles())).find((x) => x.kind === 'rotate')!;
+    await dragPx(rot2.at, turnTo(-60));
+    rr = (await skin()).doc.layers.find((l) => l.id === 'r1') as unknown as { rotation: number };
+    expect(quarter(rr.rotation)).not.toBeCloseTo(Math.PI / 4, 2);
+    await h.page.keyboard.press('Control+z');
+    await h.page.keyboard.press('Escape');
+
+    // the vertical guide dragged onto the left ruler is removed
+    const [, y2] = await at(gx, 0.9);
+    await dragPx(await at(gx, 0.9), [flat.left + 9, y2]);
+    expect((await skin()).guides.list.map((g) => g.angle)).toEqual([(3 * Math.PI) / 4]);
+
+    // hidden: no rulers to drag from, and nothing grabs or snaps
+    await h.page.click('#skinGuides');
+    expect((await skin()).guides.shown).toBe(false);
+    await dragPx([hx, flat.top + 9], await at(0.6, 0.5));
+    expect((await skin()).guides.list).toHaveLength(1);
+    await h.page.click('#skinGuides');
+    // Shift+click the guides button: every guide removed (one undo step)
+    await h.page.click('#skinGuides', { modifiers: ['Shift'] });
+    expect((await skin()).guides.list).toEqual([]);
+    await h.page.keyboard.press('Control+z');
+    expect((await skin()).guides.list).toHaveLength(1);
 
     await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
     expect(h.problems()).toEqual([]);

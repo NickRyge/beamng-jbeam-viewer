@@ -331,6 +331,9 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <button id="skinFlipV" type="button" title="Flip the selection upside down (Shift+V), in place">⇵</button>
   <button id="skinPointBox" type="button" title="Points box: with two or more points of a polygon/line selected, a box with scale and rotate handles around them">⬚</button>
   <hr>
+  <button id="skinGuides" type="button" title="Rulers and guides: drag out of the top ruler for a horizontal guide, out of the left ruler for a vertical one. Click a guide to select it: drag it, turn it with its knob (Shift: 15° steps), arrows nudge, Delete or drag it onto a ruler removes it. Saved with the project, never exported. Shift+click: remove all guides.">#</button>
+  <button id="skinSnap" type="button" title="Snap to guides: moved shapes snap their edges and centre, dragged points, corners and new shapes snap onto a guide (or where two cross). Hold Alt while dragging to place freely.">🧲</button>
+  <hr>
   <button id="skinUndo" type="button" title="Undo (Ctrl+Z)">↶</button>
   <button id="skinRedo" type="button" title="Redo (Ctrl+Y / Ctrl+Shift+Z)">↷</button>
 </div>

@@ -47,6 +47,7 @@ import {
   type Px,
   type PxBox,
 } from '../skin/transform';
+import { guideAt, newGuideId, normAngle, rulerStep, snapDelta, snapTurn, type SkinGuide } from '../skin/guides';
 import { boxPath, shapePath } from './skinEdit';
 import { setTextFont, type SkinFonts } from './skinText';
 import type { SkinView } from './skinView';
@@ -84,6 +85,33 @@ const CLICK = 3;
 const ROT_GAP = 26;
 /** Shift while rotating snaps to this step. */
 const ROT_SNAP = Math.PI / 12;
+/** The rulers along the flat view's top and left edges (screen pixels); a drag out of one makes a guide. */
+export const RULER = 18;
+/** Snapping reaches this far (screen pixels). */
+const SNAP = 8;
+/** A press this near a guide (screen pixels) grabs it. */
+const GUIDE_NEAR = 5;
+/** The rotate knob of the selected guide: screen pixels from its pivot along the line. */
+const GUIDE_KNOB = 60;
+/** Stored settings: guides and rulers shown, snapping on. */
+const GUIDES_KEY = 'beamngViewer.guides';
+const SNAP_KEY = 'beamngViewer.snap';
+
+function stored(key: string, dflt: boolean): boolean {
+  try {
+    const v = localStorage.getItem(key);
+    return v === null ? dflt : v === '1';
+  } catch {
+    return dflt;
+  }
+}
+function store(key: string, on: boolean): void {
+  try {
+    localStorage.setItem(key, on ? '1' : '0');
+  } catch {
+    // no storage: just for now
+  }
+}
 
 /**
  * A handle on the selection, in canvas pixels (CSS) of the flat view. One box shape: 8 resize handles in its
@@ -123,6 +151,57 @@ function mapPoints(l: SkinShape, idx: number[], f: (p: Px) => Px, W: number, H: 
   }
   l.points = pts;
 }
+
+/** The layers drawn (a group's leaves). */
+function leavesOf(ls: SkinLayer[]): SkinLeaf[] {
+  return ls.flatMap((l) => (l.type === 'group' ? leavesOf(l.children) : [l]));
+}
+
+/**
+ * What snaps to guides when layers move (image pixels): a polygon's or line's own corners; a box layer's corners,
+ * edge middles and centre, turned with it (so a turned rectangle snaps by its real corners).
+ */
+function snapPointsOfLayers(ls: SkinLayer[], W: number, H: number): Px[] {
+  const out: Px[] = [];
+  for (const l of leavesOf(ls)) {
+    if (l.type === 'shape' && l.points) {
+      for (const [u, v] of l.points) out.push([u * W, v * H]);
+      continue;
+    }
+    if (!l.box) continue;
+    const c: Px = [l.box.x * W, l.box.y * H];
+    const hw = (l.box.w * W) / 2;
+    const hh = (l.box.h * H) / 2;
+    for (const hx of [-1, 0, 1]) for (const hy of [-1, 0, 1]) out.push(rotatePx([c[0] + hx * hw, c[1] + hy * hh], l.rotation, c));
+  }
+  return out;
+}
+
+/**
+ * The directions of layers' edges (radians, image pixels), for lining them up with guides when turning: a box
+ * layer's two sides; a polygon's or line's segments (`only`: just the segments between these points, the ones a
+ * turn of selected points keeps straight).
+ */
+function edgeDirs(ls: SkinLayer[], W: number, H: number, only?: number[]): number[] {
+  const out: number[] = [];
+  for (const l of leavesOf(ls)) {
+    if (l.type === 'shape' && l.points) {
+      const p = l.points;
+      const n = l.kind === 'polygon' ? p.length : p.length - 1;
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % p.length;
+        if (only && !(only.includes(i) && only.includes(j))) continue;
+        const dx = (p[j]![0] - p[i]![0]) * W;
+        const dy = (p[j]![1] - p[i]![1]) * H;
+        if (Math.hypot(dx, dy) > 1e-6) out.push(Math.atan2(dy, dx));
+      }
+    } else if (l.box) out.push(l.rotation, l.rotation + Math.PI / 2);
+  }
+  return out;
+}
+
+/** Turning snaps an edge to a guide's direction within this angle. */
+const TURN_SNAP = (3 * Math.PI) / 180;
 
 /** What the handles act on. */
 type Target = { kind: 'box'; shape: BoxLayer } | { kind: 'points'; shape: SkinShape } | { kind: 'bounds'; layers: SkinLayer[]; box: PxBox };
@@ -204,11 +283,21 @@ export class SkinTools {
   })();
   /** G / S / R in progress: the shape as it was, the points, the pivot and where the pointer started (pixels) */
   private modal: { mode: PointMode; id: string; json: string; idx: number[]; pivot: Px; start: Px; cur: Px; axis?: 'x' | 'y'; typed: string } | undefined;
+  /** the guide selected (a click on it): Delete removes it, arrows nudge it, its knob turns it */
+  guideSel: string | undefined;
+  /** the guides the current drag snapped to (drawn brighter) */
+  snapHit: string[] = [];
+  private showGuides = stored(GUIDES_KEY, true);
+  private snapping = stored(SNAP_KEY, true);
+  /** the pointer on screen (client pixels; the rulers mark it) */
+  private hoverClient: Px | undefined;
   private drag:
-    | { kind: 'move'; start: UV; orig: Map<string, string>; moved: boolean; x: number; y: number }
+    | { kind: 'move'; start: UV; orig: Map<string, string>; moved: boolean; x: number; y: number; snapPts: Px[] }
+    | { kind: 'guide'; id: string; isNew: boolean; grab: UV; moved: boolean; x: number; y: number }
+    | { kind: 'guideTurn'; id: string; pivot: Px; moved: boolean; x: number; y: number }
     | { kind: 'box'; start: UV; at: UV; x: number; y: number; shift: boolean; base: string[]; basePts: number[]; ptsOf?: string; moved: boolean }
     | { kind: 'draw'; start: UV; id?: string; x: number; y: number; shift: boolean; into?: string }
-    | { kind: 'handle'; handle: Handle; orig: Map<string, string>; pivot: Px; a0: number; base: number; c0: Px; moved: boolean; x: number; y: number; idx?: number[] }
+    | { kind: 'handle'; handle: Handle; orig: Map<string, string>; pivot: Px; a0: number; base: number; c0: Px; moved: boolean; x: number; y: number; idx?: number[]; dirs?: number[] }
     | undefined;
 
   constructor(
@@ -252,10 +341,12 @@ export class SkinTools {
     this.selection = doc ? this.selection.filter((id) => findLayer(doc, id)) : [];
     const n = this.pointShape(doc)?.points?.length ?? 0;
     this.points = this.points.filter((i) => i < n);
+    if (doc && !this.guideOf(doc, this.guideSel)) this.guideSel = undefined;
   }
 
   select(ids: string[]): void {
     this.selection = ids;
+    this.guideSel = undefined;
     // the selected points belong to the one shape selected; anything else drops them
     if (!(ids.length === 1 && ids[0] === this.pointsOf)) this.points = [];
     this.host.changed();
@@ -470,11 +561,17 @@ export class SkinTools {
       this.finishText();
       return;
     }
+    // a press on a ruler (any tool): drag out a new guide (top ruler: horizontal, left ruler: vertical)
+    const ruler = this.rulerAt(e);
+    if (ruler) {
+      if (ruler !== 'corner') this.startNewGuide(doc, uv, ruler === 'top' ? 0 : Math.PI / 2, e);
+      return;
+    }
     if (this.tool === 'text') {
       e.preventDefault();
       const leaf = this.pick(uv);
       if (leaf?.type === 'text' && !effectiveFlags(doc, leaf.id).locked && !linkedMirror(doc, leaf.id)) this.editText(leaf.id);
-      else this.newText(uv);
+      else this.newText(this.snapUv(uv, e));
       return;
     }
     this.canvas.setPointerCapture(e.pointerId);
@@ -494,6 +591,18 @@ export class SkinTools {
         this.startHandle(doc, handle, uv, e);
         return;
       }
+      // guides (the selected one's rotate knob first) before the layers under them
+      const knobOf = this.guideKnobAt(doc, e);
+      if (knobOf) {
+        this.drag = { kind: 'guideTurn', id: knobOf.id, pivot: [knobOf.at[0] * doc.width, knobOf.at[1] * doc.height], moved: false, x: e.clientX, y: e.clientY };
+        return;
+      }
+      const guide = this.guideNear(doc, uv);
+      if (guide) {
+        this.selectGuide(guide.id);
+        this.drag = { kind: 'guide', id: guide.id, isNew: false, grab: [uv[0] - guide.at[0], uv[1] - guide.at[1]], moved: false, x: e.clientX, y: e.clientY };
+        return;
+      }
       const hit = this.pickLayer(uv);
       if (!hit) {
         // empty spot: a drag selects with a box (Q2; a polygon/line's points when one is selected), a click unselects
@@ -506,14 +615,17 @@ export class SkinTools {
         return;
       }
       if (!this.selection.includes(hit.id)) this.select([hit.id]);
-      this.drag = { kind: 'move', start: uv, orig: this.snapshotSelection(doc), moved: false, x: e.clientX, y: e.clientY };
+      const orig = this.snapshotSelection(doc);
+      // what snaps when the selection moves: polygon/line corners, box layers' corners, edges and centre
+      const snapPts = snapPointsOfLayers([...orig.values()].map((j) => JSON.parse(j) as SkinLayer), doc.width, doc.height);
+      this.drag = { kind: 'move', start: uv, orig, moved: false, x: e.clientX, y: e.clientY, snapPts };
       return;
     }
     if (this.tool === 'polygon') {
-      this.addPolygonPoint(uv, e);
+      this.addPolygonPoint(this.snapUv(uv, e), e);
       return;
     }
-    this.drag = { kind: 'draw', start: uv, x: e.clientX, y: e.clientY, shift: e.shiftKey, into: this.drawGroup(this.host.doc()!)?.id };
+    this.drag = { kind: 'draw', start: this.snapUv(uv, e), x: e.clientX, y: e.clientY, shift: e.shiftKey, into: this.drawGroup(this.host.doc()!)?.id };
   }
 
   /**
@@ -536,21 +648,32 @@ export class SkinTools {
 
   private move(e: PointerEvent): void {
     this.hover = this.uvOf(e);
+    this.hoverClient = [e.clientX, e.clientY];
     if (this.modal) {
       this.moveTransform(this.hover);
       return;
     }
     const d = this.drag;
     if (!d) {
-      if (this.tool === 'select') this.canvas.style.cursor = this.cursorFor(this.handleAt(e));
+      this.canvas.style.cursor = this.hoverCursor(e);
+      // the polygon's rubber band ends where the next click lands
+      if (this.tool === 'polygon' && this.poly) this.hover = this.snapUv(this.hover, e);
       return;
     }
     const uv = this.hover;
     const far = Math.hypot(e.clientX - d.x, e.clientY - d.y) > CLICK;
+    if (d.kind === 'guide' || d.kind === 'guideTurn') {
+      if (!d.moved && !far && !(d.kind === 'guide' && d.isNew)) return;
+      d.moved = true;
+      this.dragGuide(d, uv, e.shiftKey);
+      return;
+    }
     if (d.kind === 'handle') {
       if (!d.moved && !far) return;
       d.moved = true;
-      this.dragHandle(d, uv, e.shiftKey);
+      // a dragged point, box corner or edge, or fade end lands on a guide
+      const h = d.handle.kind;
+      this.dragHandle(d, h === 'point' || h === 'resize' || h === 'fade' ? this.snapUv(uv, e) : uv, e.shiftKey, this.snapsNow(e));
       return;
     }
     if (d.kind === 'box') {
@@ -565,13 +688,27 @@ export class SkinTools {
       // a drag of linked mirrors only: they follow their originals
       if (!d.moved && !d.orig.size) this.followsNote(this.host.doc()!);
       d.moved = true;
-      this.applyMove(d.orig, uv[0] - d.start[0], uv[1] - d.start[1]);
+      let du = uv[0] - d.start[0];
+      let dv = uv[1] - d.start[1];
+      // the moved corners (and a box layer's edges and centre) land on guides
+      const doc = this.host.doc();
+      if (doc && d.snapPts.length && this.snapsNow(e)) {
+        const W = doc.width;
+        const H = doc.height;
+        const pts = d.snapPts.map(([x, y]) => [x + du * W, y + dv * H] as Px);
+        const s = snapDelta(pts, doc.guides ?? [], this.snapTol(doc), W, H);
+        this.snapHit = s.hit;
+        du += s.d[0] / W;
+        dv += s.d[1] / H;
+      }
+      this.applyMove(d.orig, du, dv);
       return;
     }
     if (!d.id && !far) return;
     d.shift = e.shiftKey;
+    const end = this.snapUv(uv, e);
     this.host.live((doc) => {
-      const shape = this.shapeFromDrag(doc, d.start, uv, d.shift, d.id);
+      const shape = this.shapeFromDrag(doc, d.start, end, d.shift, d.id);
       if (!d.id) {
         d.id = shape.id;
         this.drawList(doc, d.into).push(shape);
@@ -583,9 +720,16 @@ export class SkinTools {
   }
 
   private up(e: PointerEvent): void {
+    // the browser can merge the last moves of a quick drag into the release: where it was let go counts
+    if (this.drag && !this.modal) this.move(e);
     const d = this.drag;
     this.drag = undefined;
+    this.snapHit = [];
     if (!d) return;
+    if (d.kind === 'guide' || d.kind === 'guideTurn') {
+      this.endGuideDrag(d, e);
+      return;
+    }
     if (d.kind === 'move' || d.kind === 'handle') {
       if (d.moved) this.host.endLive(true);
       return;
@@ -635,6 +779,209 @@ export class SkinTools {
   get selectionBox(): [UV, UV] | undefined {
     const d = this.drag;
     return d?.kind === 'box' && d.moved ? [d.start, d.at] : undefined;
+  }
+
+  // ------------------------------------------------------------------ guides and snapping
+
+  /** Guides and rulers shown (off: hidden, and nothing snaps to them). Remembered. */
+  get guidesShown(): boolean {
+    return this.showGuides;
+  }
+  set guidesShown(on: boolean) {
+    this.showGuides = on;
+    store(GUIDES_KEY, on);
+    if (!on) this.guideSel = undefined;
+    this.host.changed();
+  }
+
+  /** Snapping to guides on (Alt while dragging turns it off for that move). Remembered. */
+  get snapOn(): boolean {
+    return this.snapping;
+  }
+  set snapOn(on: boolean) {
+    this.snapping = on;
+    store(SNAP_KEY, on);
+    this.host.changed();
+  }
+
+  /** Whether a move now snaps: snapping on, guides shown and there, Alt not held. */
+  private snapsNow(e: { altKey: boolean }): boolean {
+    return this.snapping && this.showGuides && !e.altKey && !!this.host.doc()?.guides?.length;
+  }
+
+  /** How far snapping reaches, in image pixels. */
+  private snapTol(doc: SkinDoc): number {
+    return (SNAP * doc.height) / this.view.screenMap().k;
+  }
+
+  /** A pointer spot pulled onto the guides near it (onto their crossing when two are near), when snapping. */
+  private snapUv(uv: UV, e: { altKey: boolean }): UV {
+    const doc = this.host.doc();
+    if (!doc || !this.snapsNow(e)) {
+      this.snapHit = [];
+      return uv;
+    }
+    const W = doc.width;
+    const H = doc.height;
+    const s = snapDelta([[uv[0] * W, uv[1] * H]], doc.guides ?? [], this.snapTol(doc), W, H);
+    this.snapHit = s.hit;
+    return [uv[0] + s.d[0] / W, uv[1] + s.d[1] / H];
+  }
+
+  /** Which ruler the pointer is on (screen strip along the top and left edges of the flat view), if shown. */
+  private rulerAt(e: { clientX: number; clientY: number }): 'top' | 'left' | 'corner' | undefined {
+    if (!this.showGuides) return undefined;
+    const r = this.canvas.getBoundingClientRect();
+    const x = e.clientX - r.left;
+    const y = e.clientY - r.top;
+    const top = y < RULER;
+    const left = x < RULER;
+    return top && left ? 'corner' : top ? 'top' : left ? 'left' : undefined;
+  }
+
+  private guideOf(doc: SkinDoc, id: string | undefined): SkinGuide | undefined {
+    return id ? doc.guides?.find((g) => g.id === id) : undefined;
+  }
+
+  /** The guide a press at this UV grabs, if any is near enough (guides shown). */
+  private guideNear(doc: SkinDoc, uv: UV): SkinGuide | undefined {
+    if (!this.showGuides || !doc.guides?.length) return undefined;
+    const tol = (GUIDE_NEAR * doc.height) / this.view.screenMap().k;
+    return guideAt(doc.guides, [uv[0] * doc.width, uv[1] * doc.height], tol, doc.width, doc.height);
+  }
+
+  /** The selected guide's pivot and rotate knob, in canvas pixels. */
+  private guideKnob(doc: SkinDoc): { g: SkinGuide; pivot: Px; knob: Px } | undefined {
+    const g = this.showGuides ? this.guideOf(doc, this.guideSel) : undefined;
+    if (!g) return undefined;
+    const pivot = this.screenOf(doc)([g.at[0] * doc.width, g.at[1] * doc.height]);
+    return { g, pivot, knob: [pivot[0] + Math.cos(g.angle) * GUIDE_KNOB, pivot[1] + Math.sin(g.angle) * GUIDE_KNOB] };
+  }
+
+  /** The guide whose rotate knob is under the pointer. */
+  private guideKnobAt(doc: SkinDoc, e: MouseEvent): SkinGuide | undefined {
+    const k = this.guideKnob(doc);
+    if (!k) return undefined;
+    const r = this.canvas.getBoundingClientRect();
+    return Math.hypot(k.knob[0] - (e.clientX - r.left), k.knob[1] - (e.clientY - r.top)) <= NEAR ? k.g : undefined;
+  }
+
+  /** Where a guide is, for the status line: "y = 512 px", "x = 1024 px", or a point and its angle. */
+  guideText(g: SkinGuide): string {
+    const doc = this.host.doc();
+    const W = doc?.width ?? 1;
+    const H = doc?.height ?? 1;
+    const x = Math.round(g.at[0] * W);
+    const y = Math.round(g.at[1] * H);
+    if (g.angle === 0) return `horizontal, y = ${y} px`;
+    if (Math.abs(g.angle - Math.PI / 2) < 1e-9) return `vertical, x = ${x} px`;
+    // on screen, counter-clockwise from horizontal
+    const deg = Math.round((normAngle(-g.angle) * 1800) / Math.PI) / 10;
+    return `through ${x}, ${y} px at ${deg}°`;
+  }
+
+  private guideNote(g: SkinGuide | undefined): void {
+    if (g) this.host.note(`Guide ${this.guideText(g)}: drag to move, drag the knob to turn (Shift: 15° steps), arrows nudge, Delete or drag onto a ruler removes`);
+  }
+
+  /** Select a guide (the layer selection is dropped, so Delete and the arrows act on the guide). */
+  selectGuide(id: string | undefined): void {
+    this.selection = [];
+    this.points = [];
+    this.guideSel = id;
+    const doc = this.host.doc();
+    this.guideNote(doc && this.guideOf(doc, id));
+    this.host.changed();
+  }
+
+  /** Esc with a guide selected: unselect it. */
+  clearGuide(): boolean {
+    if (!this.guideSel) return false;
+    this.guideSel = undefined;
+    this.host.changed();
+    return true;
+  }
+
+  /** Delete with a guide selected: remove it (one undo step). */
+  deleteGuide(): boolean {
+    const id = this.guideSel;
+    if (!id) return false;
+    this.host.edit((d) => {
+      d.guides = (d.guides ?? []).filter((g) => g.id !== id);
+    });
+    this.guideSel = undefined;
+    this.host.note('Guide removed');
+    this.host.changed();
+    return true;
+  }
+
+  /** Remove every guide (one undo step). */
+  clearGuides(): void {
+    const n = this.host.doc()?.guides?.length ?? 0;
+    if (!n) return this.host.note('No guides to clear: drag one out of the rulers along the top and left edges');
+    this.host.edit((d) => {
+      d.guides = [];
+    });
+    this.guideSel = undefined;
+    this.host.note(`Removed ${n} guide(s); Ctrl+Z brings them back`);
+    this.host.changed();
+  }
+
+  private startNewGuide(doc: SkinDoc, uv: UV, angle: number, e: PointerEvent): void {
+    this.canvas.setPointerCapture(e.pointerId);
+    const id = newGuideId(doc.guides ?? []);
+    this.host.live((d) => (d.guides ??= []).push({ id, at: [uv[0], uv[1]], angle }));
+    this.selectGuide(id);
+    this.drag = { kind: 'guide', id, isNew: true, grab: [0, 0], moved: false, x: e.clientX, y: e.clientY };
+  }
+
+  private dragGuide(d: Extract<NonNullable<SkinTools['drag']>, { kind: 'guide' | 'guideTurn' }>, uv: UV, shift: boolean): void {
+    this.host.live((doc) => {
+      const g = this.guideOf(doc, d.id);
+      if (!g) return;
+      if (d.kind === 'guide') g.at = [uv[0] - d.grab[0], uv[1] - d.grab[1]];
+      else {
+        let a = Math.atan2(uv[1] * doc.height - d.pivot[1], uv[0] * doc.width - d.pivot[0]);
+        if (shift) a = Math.round(a / ROT_SNAP) * ROT_SNAP;
+        g.angle = normAngle(a);
+      }
+    });
+    const doc = this.host.doc();
+    this.guideNote(doc && this.guideOf(doc, d.id));
+  }
+
+  /** A guide drag is over: dropped on a ruler or outside the view removes it; else one undo step if it changed. */
+  private endGuideDrag(d: Extract<NonNullable<SkinTools['drag']>, { kind: 'guide' | 'guideTurn' }>, e: PointerEvent): void {
+    const r = this.canvas.getBoundingClientRect();
+    const outside = e.clientX < r.left || e.clientY < r.top || e.clientX > r.right || e.clientY > r.bottom;
+    if (d.kind === 'guide' && (this.rulerAt(e) || outside)) {
+      if (d.isNew) this.host.endLive(false);
+      else {
+        this.host.live((doc) => {
+          doc.guides = (doc.guides ?? []).filter((g) => g.id !== d.id);
+        });
+        this.host.endLive(true);
+      }
+      this.guideSel = undefined;
+      this.host.note(d.isNew ? '' : 'Guide removed');
+      this.host.changed();
+      return;
+    }
+    this.host.endLive((d.kind === 'guide' && d.isNew) || d.moved);
+    this.host.changed();
+  }
+
+  /** The cursor over the flat view when nothing is dragged. */
+  private hoverCursor(e: MouseEvent): string {
+    const ruler = this.rulerAt(e);
+    if (ruler) return ruler === 'top' ? 'row-resize' : ruler === 'left' ? 'col-resize' : 'default';
+    if (this.tool !== 'select') return this.tool === 'text' ? 'text' : 'crosshair';
+    const h = this.handleAt(e);
+    if (h) return this.cursorFor(h);
+    const doc = this.host.doc();
+    if (doc && this.guideKnobAt(doc, e)) return 'grab';
+    if (doc && this.guideNear(doc, this.uvOf(e))) return 'move';
+    return 'default';
   }
 
   // ------------------------------------------------------------------ G / S / R on points (Q3)
@@ -730,6 +1077,13 @@ export class SkinTools {
     const m = this.modal;
     if (!m) return;
     const v = this.transformValue(m);
+    // R by the mouse (not a typed angle): an edge between the turned points lines up with a guide when near
+    const doc = this.host.doc();
+    if (m.mode === 'rotate' && !m.typed && doc && this.snapsNow({ altKey: false })) {
+      const s = snapTurn(v.a, edgeDirs([JSON.parse(m.json) as SkinShape], doc.width, doc.height, m.idx), doc.guides ?? [], TURN_SNAP);
+      v.a = s.a;
+      this.snapHit = s.hit;
+    }
     const f = (p: Px): Px => {
       if (m.mode === 'grab') return [p[0] + v.d[0], p[1] + v.d[1]];
       if (m.mode === 'rotate') return rotatePx(p, v.a, m.pivot);
@@ -750,6 +1104,7 @@ export class SkinTools {
   endTransform(keep: boolean): void {
     if (!this.modal) return;
     this.modal = undefined;
+    this.snapHit = [];
     this.host.endLive(keep);
     this.host.changed();
   }
@@ -925,8 +1280,11 @@ export class SkinTools {
       pivot = corners[(handle.corner + 2) % 4]!;
     }
     const p: Px = [uv[0] * W, uv[1] * H];
+    // turning: the edges that can line up with a guide (of the selected points only, when they are what turns)
+    const dirs = handle.kind === 'rotate' ? edgeDirs(t.kind === 'bounds' ? t.layers : [t.shape], W, H, handle.pts ? sel : undefined) : undefined;
     this.drag = {
       kind: 'handle',
+      ...(dirs ? { dirs } : {}),
       handle,
       orig,
       pivot,
@@ -940,7 +1298,14 @@ export class SkinTools {
     };
   }
 
-  private dragHandle(d: Extract<NonNullable<SkinTools['drag']>, { kind: 'handle' }>, uv: UV, shift: boolean): void {
+  private dragHandle(d: Extract<NonNullable<SkinTools['drag']>, { kind: 'handle' }>, uv: UV, shift: boolean, snap = false): void {
+    // a turn lines an edge up with a guide when it comes near its direction (not with Shift: 15° steps)
+    const turn = (a: number, doc: SkinDoc): number => {
+      if (!snap || shift || !d.dirs?.length) return a;
+      const s = snapTurn(a, d.dirs, doc.guides ?? [], TURN_SNAP);
+      this.snapHit = s.hit;
+      return s.a;
+    };
     this.host.live((doc) => {
       const W = doc.width;
       const H = doc.height;
@@ -961,6 +1326,7 @@ export class SkinTools {
           if (h.kind === 'rotate') {
             let a = Math.atan2(p[1] - d.pivot[1], p[0] - d.pivot[0]) - d.a0;
             if (shift) a = Math.round(a / ROT_SNAP) * ROT_SNAP;
+            a = turn(a, doc);
             mapPoints(l, d.idx, (q) => rotatePx(q, a, d.pivot), W, H);
           } else {
             const v: Px = [d.c0[0] - d.pivot[0], d.c0[1] - d.pivot[1]];
@@ -979,6 +1345,7 @@ export class SkinTools {
           let a = Math.atan2(p[1] - d.pivot[1], p[0] - d.pivot[0]) - d.a0;
           // Shift: the resulting angle in 15° steps
           if (shift) a = Math.round((d.base + a) / ROT_SNAP) * ROT_SNAP - d.base;
+          a = turn(a, doc);
           rotateLayer(l, a, d.pivot, W, H);
         } else if (h.kind === 'scale') {
           const v: Px = [d.c0[0] - d.pivot[0], d.c0[1] - d.pivot[1]];
@@ -1384,6 +1751,16 @@ export class SkinTools {
 
   nudge(du: number, dv: number): void {
     const doc = this.host.doc();
+    const g = doc && this.guideOf(doc, this.guideSel);
+    if (g) {
+      // the selected guide
+      this.host.edit((d) => {
+        const x = this.guideOf(d, g.id);
+        if (x) x.at = [x.at[0] + du, x.at[1] + dv];
+      });
+      this.guideNote(this.guideOf(this.host.doc()!, g.id));
+      return;
+    }
     const pts = this.selectedPoints(doc);
     if (doc && pts.length) {
       // selected points (Q3): just them
@@ -1402,6 +1779,7 @@ export class SkinTools {
   }
 
   deleteSelection(): void {
+    if (this.deleteGuide()) return;
     const doc = this.host.doc();
     const pts = this.selectedPoints(doc);
     if (doc && pts.length) {
@@ -1478,6 +1856,8 @@ export class SkinTools {
       ctx.strokeStyle = '#3ea6ff';
       ctx.stroke(path);
     };
+    this.drawGuides(ctx, dpr, doc);
+    ctx.setTransform(dpr, 0, 0, dpr, dpr * ox, dpr * oy);
     for (const id of this.selection) {
       const f = findLayer(doc, id);
       if (!f) continue;
@@ -1524,6 +1904,111 @@ export class SkinTools {
       ctx.fillStyle = '#3ea6ff';
       for (const [u, v] of this.poly) ctx.fillRect(u * W - 3, v * H - 3, 6, 6);
     }
+    this.drawRulers(ctx, dpr, doc, w, h);
+  }
+
+  /** The guides across the whole view: cyan, the ones snapped to now magenta, the selected one yellow with its pivot and knob. */
+  private drawGuides(ctx: CanvasRenderingContext2D, dpr: number, doc: SkinDoc): void {
+    if (!this.showGuides || !doc.guides?.length) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const scr = this.screenOf(doc);
+    const far = (this.canvas.clientWidth + this.canvas.clientHeight) * 2;
+    for (const g of doc.guides) {
+      const p = scr([g.at[0] * doc.width, g.at[1] * doc.height]);
+      const c = Math.cos(g.angle);
+      const s = Math.sin(g.angle);
+      const hit = this.snapHit.includes(g.id);
+      const sel = g.id === this.guideSel;
+      ctx.lineWidth = hit || sel ? 1.5 : 1;
+      ctx.strokeStyle = hit ? '#ff4fd8' : sel ? '#ffd400' : 'rgba(0, 214, 255, 0.85)';
+      ctx.beginPath();
+      ctx.moveTo(p[0] - c * far, p[1] - s * far);
+      ctx.lineTo(p[0] + c * far, p[1] + s * far);
+      ctx.stroke();
+    }
+    const k = this.guideKnob(doc);
+    if (!k) return;
+    ctx.strokeStyle = '#ffd400';
+    ctx.fillStyle = '#ffd400';
+    ctx.beginPath();
+    ctx.arc(k.pivot[0], k.pivot[1], 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(k.knob[0], k.knob[1], 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  /** The rulers along the top and left edges, in image pixels, with the pointer marked. */
+  private drawRulers(ctx: CanvasRenderingContext2D, dpr: number, doc: SkinDoc, w: number, h: number): void {
+    if (!this.showGuides) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const { ox, oy, k } = this.view.screenMap();
+    // screen pixels per image pixel (the same across and down)
+    const s = k / doc.height;
+    const step = rulerStep(s, 56);
+    const minor = step / (step * s >= 100 ? 10 : 5);
+    ctx.fillStyle = 'rgba(37, 37, 38, 0.92)';
+    ctx.fillRect(0, 0, w, RULER);
+    ctx.fillRect(0, RULER, RULER, h - RULER);
+    ctx.strokeStyle = '#8a8a8a';
+    ctx.fillStyle = '#c8c8c8';
+    ctx.font = '9px sans-serif';
+    ctx.textBaseline = 'top';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    // top: x = ox + px * s
+    for (let t = Math.ceil(-ox / s / minor) * minor; ox + t * s < w; t += minor) {
+      const x = Math.round(ox + t * s) + 0.5;
+      if (x < RULER) continue;
+      const major = Math.abs(t / step - Math.round(t / step)) < 1e-6;
+      ctx.moveTo(x, RULER);
+      ctx.lineTo(x, major ? 2 : RULER - 5);
+      if (major) ctx.fillText(String(Math.round(t)), x + 2, 2);
+    }
+    // left: y = oy + px * s; labels turned up the edge
+    for (let t = Math.ceil(-oy / s / minor) * minor; oy + t * s < h; t += minor) {
+      const y = Math.round(oy + t * s) + 0.5;
+      if (y < RULER) continue;
+      const major = Math.abs(t / step - Math.round(t / step)) < 1e-6;
+      ctx.moveTo(RULER, y);
+      ctx.lineTo(major ? 2 : RULER - 5, y);
+      if (major) {
+        ctx.save();
+        ctx.translate(2, y - 2);
+        ctx.rotate(-Math.PI / 2);
+        ctx.fillText(String(Math.round(t)), 0, 0);
+        ctx.restore();
+      }
+    }
+    ctx.stroke();
+    // the pointer
+    const hc = this.hoverClient;
+    if (hc) {
+      const r = this.canvas.getBoundingClientRect();
+      const x = hc[0] - r.left;
+      const y = hc[1] - r.top;
+      ctx.strokeStyle = '#3ea6ff';
+      ctx.beginPath();
+      if (x > RULER && x < w) {
+        ctx.moveTo(Math.round(x) + 0.5, 0);
+        ctx.lineTo(Math.round(x) + 0.5, RULER);
+      }
+      if (y > RULER && y < h) {
+        ctx.moveTo(0, Math.round(y) + 0.5);
+        ctx.lineTo(RULER, Math.round(y) + 0.5);
+      }
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(128, 128, 128, 0.6)';
+    ctx.beginPath();
+    ctx.moveTo(0, RULER + 0.5);
+    ctx.lineTo(w, RULER + 0.5);
+    ctx.moveTo(RULER + 0.5, 0);
+    ctx.lineTo(RULER + 0.5, h);
+    ctx.stroke();
   }
 
   private drawHandles(ctx: CanvasRenderingContext2D, dpr: number): void {

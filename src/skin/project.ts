@@ -1,5 +1,6 @@
 // Skin editor project document (docs/texture-editor-spec.md section 2): plain JSON in UV space, shared by the
 // host (save/open/export) and the webview (editing, rasterizing). No vscode or DOM imports.
+import { parseGuide, type SkinGuide } from './guides';
 
 /** What every element paints: colour plus the two data maps (0..1). */
 export interface SkinMaterial {
@@ -274,6 +275,8 @@ export interface SkinDoc {
   background: SkinMaterial;
   /** Drawn in order over the background: the last layer is on top (the layers panel lists it first). */
   layers: SkinLayer[];
+  /** Guide lines on the flat skin (src/skin/guides.ts): saved and undone with the project, never exported. */
+  guides?: SkinGuide[];
 }
 
 /** One exported map. Colour is RGBA; metallic/roughness are red-only or grey (the shaders read .r). */
@@ -818,14 +821,33 @@ export function parseSkinDoc(text: string): { doc: SkinDoc } | { error: string }
       layers.push(l);
     }
   }
+  const guides: SkinGuide[] = [];
+  if (o.guides !== undefined) {
+    if (!Array.isArray(o.guides)) return { error: 'guides: expected a list' };
+    const ids = new Set<string>();
+    for (let i = 0; i < o.guides.length; i++) {
+      const g = parseGuide(o.guides[i], `guides[${i}]`, ids);
+      if (typeof g === 'string') return { error: g };
+      guides.push(g);
+    }
+  }
   return {
-    doc: { version: 1, name: safeName(typeof o.name === 'string' ? o.name : ''), vehicle: o.vehicle, width: o.width, height: o.height, background: bg, layers },
+    doc: {
+      version: 1,
+      name: safeName(typeof o.name === 'string' ? o.name : ''),
+      vehicle: o.vehicle,
+      width: o.width,
+      height: o.height,
+      background: bg,
+      layers,
+      ...(guides.length ? { guides } : {}),
+    },
   };
 }
 
 /** The project file's text (stable key order, 2-space indent, trailing newline). */
 export function serializeSkinDoc(doc: SkinDoc): string {
-  const d: SkinDoc = { version: 1, name: doc.name, vehicle: doc.vehicle, width: doc.width, height: doc.height, background: doc.background, layers: doc.layers };
+  const d: SkinDoc = { version: 1, name: doc.name, vehicle: doc.vehicle, width: doc.width, height: doc.height, background: doc.background, layers: doc.layers, ...(doc.guides?.length ? { guides: doc.guides } : {}) };
   return `${JSON.stringify(d, null, 2)}\n`;
 }
 
@@ -843,9 +865,9 @@ export interface SkinHistory {
   redo: string[];
 }
 
-/** The snapshot of a document an undo step holds (the same in the editor and the history file). */
-export function skinSnapshot(d: Pick<SkinDoc, 'width' | 'height' | 'background' | 'layers'>): string {
-  return JSON.stringify({ width: d.width, height: d.height, background: d.background, layers: d.layers });
+/** The snapshot of a document an undo step holds (the same in the editor and the history file); guides always (undo puts back none too). */
+export function skinSnapshot(d: Pick<SkinDoc, 'width' | 'height' | 'background' | 'layers' | 'guides'>): string {
+  return JSON.stringify({ width: d.width, height: d.height, background: d.background, layers: d.layers, guides: d.guides ?? [] });
 }
 
 /** The history file's text: the newest HISTORY_STEPS of each list, as JSON objects (readable, diffable). */
