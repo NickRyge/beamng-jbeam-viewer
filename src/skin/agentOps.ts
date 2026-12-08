@@ -9,6 +9,7 @@ import {
   serializeSkinDoc,
   TEXT_DEFAULTS,
   ungroupLayers,
+  withClipParts,
   walkLayers,
   type SkinDoc,
   type SkinGroup,
@@ -94,6 +95,9 @@ export function applyAgentOps(doc: SkinDoc, ops: unknown): AgentOpsResult {
           // a material (and its pattern's "to") is merged, so one field can change on its own; null removes a field
           if (v === null) delete (l as unknown as Record<string, unknown>)[k];
           else if (k === 'material' && v && typeof v === 'object' && cur && typeof cur === 'object') Object.assign(cur, v);
+          // a clip's subparts (faces and steps, chosen by the user in the editor, shown to the agent only as counts) stay for the parts kept
+          else if (k === 'clip' && v && typeof v === 'object' && !('faces' in v) && !('steps' in v) && cur && typeof cur === 'object' && ('faces' in cur || 'steps' in cur) && Array.isArray((v as { parts?: unknown }).parts))
+            (l as unknown as Record<string, unknown>)[k] = withClipParts(cur as SkinGroup['clip'], structuredClone((v as { parts: string[] }).parts)) ?? structuredClone(v);
           else (l as unknown as Record<string, unknown>)[k] = structuredClone(v);
         }
         break;
@@ -184,7 +188,18 @@ const round = (v: number) => Math.round(v * 1e5) / 1e5;
 
 /** A document's layers as an agent reads them: the project JSON with numbers rounded (fewer tokens, same meaning). */
 export function agentView(layers: SkinLayer[]): unknown {
-  return JSON.parse(JSON.stringify(layers, (_k, v: unknown) => (typeof v === 'number' ? round(v) : v)));
+  // a clip's subparts are long lists of skin points: the agent sees how many per part, not the points
+  return JSON.parse(
+    JSON.stringify(layers, (k, v: unknown) =>
+      k === 'faces' && v && typeof v === 'object' && !Array.isArray(v)
+        ? Object.fromEntries(Object.entries(v as Record<string, number[]>).map(([p, pts]) => [p, `subpart: ${pts.length / 2} triangles chosen in the editor`]))
+        : k === 'steps' && v && typeof v === 'object' && !Array.isArray(v)
+          ? Object.fromEntries(Object.entries(v as Record<string, unknown[]>).map(([p, l]) => [p, `subpart: ${l.length} lasso/brush steps drawn in the editor`]))
+          : typeof v === 'number'
+          ? round(v)
+          : v,
+    ),
+  );
 }
 
 /** Every layer id with its path of group names, for a quick overview ("Left side / Door FL / POLITI"). */

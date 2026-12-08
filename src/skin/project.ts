@@ -10,7 +10,26 @@ export interface SkinMaterial {
   roughness: number;
   /** A tiled texture mixing this material (where the tile is black) with `pattern.to` (where it is white). */
   pattern?: SkinPattern;
+  /** Relief (2026-12-07): the layer raised (a thick sticker) or sunk (an engraving) on the car, as a normal map. */
+  relief?: SkinRelief;
 }
+
+/**
+ * A layer's relief: a height made from its outline (bevelled by `edge`), and/or from a tile's brightness (its fill
+ * pattern's, or a tile of its own), turned into the skin's normal map. Overlapping reliefs add up.
+ */
+export interface SkinRelief {
+  /** 'shape': the outline only; 'pattern': the fill pattern's tile (no pattern: the outline); 'tile': `tile` */
+  source: 'shape' | 'pattern' | 'tile';
+  /** -1 (sunk) .. 1 (raised); 1 = RELIEF_DEPTH export pixels high */
+  height: number;
+  /** bevel width at the outline, export pixels (0: a sharp step) */
+  edge: number;
+  /** source 'tile': the tile (like a pattern's: built-in or a picture, size in export pixels, rotation, stretched) */
+  tile?: Omit<SkinPattern, 'to'>;
+}
+/** How high a relief of height 1 stands, in export pixels (the normal map's slopes follow from it). */
+export const RELIEF_DEPTH = 4;
 
 /** Built-in pattern tiles (generated, no files). */
 export const BUILTIN_TILES = ['prism', 'dots', 'lines', 'noise'] as const;
@@ -225,8 +244,22 @@ export interface SkinGroup extends LayerBase {
    * of the skin sheet (their skin-UV triangles; mesh names, as the car view names them; never empty, each once).
    * Parts the car lacks are left out; with none of them on the car the group is drawn unclipped (the editor
    * says so). Older files say `{part}` for one part; they open as `{parts: [part]}`.
+   * `faces` (mesh subparts, 2026-12-07): a part listed there shows only on the triangles chosen for it, each kept
+   * as its skin-UV centroid in the 0..1 tile (u, v, u, v, ...; see skin/subpart.ts); a part not listed shows whole.
+   * An empty list shows nothing of that part.
+   * `steps` (lasso, 2026-12-07): drawn after the faces, in order: a lasso area (a polygon on the sheet, u, v, ...)
+   * or brushed triangles (points like faces), added or `cut`. A part with steps but no faces starts from nothing.
+   * Whatever they make is kept inside the part's triangles.
    */
-  clip?: { parts: string[] };
+  clip?: { parts: string[]; faces?: Record<string, number[]>; steps?: Record<string, SubpartStep[]> };
+}
+
+/** One step of a mesh subpart (see SkinGroup.clip): a lasso area or brushed triangles, added or cut. */
+export type SubpartStep = { lasso: number[]; cut?: true } | { tris: number[]; cut?: true };
+
+/** Whether a clip shows only part of a part (faces or steps for it): else the whole part. */
+export function hasSubpart(clip: SkinGroup['clip'], part: string): boolean {
+  return !!clip && (clip.faces?.[part] !== undefined || clip.steps?.[part] !== undefined);
 }
 
 export type SkinLayer = SkinShape | SkinImage | SkinText | SkinGroup;
@@ -259,7 +292,11 @@ export function imageFiles(doc: SkinDoc): string[] {
   tile(doc.background);
   for (const { layer: l } of walkLayers(doc.layers)) {
     if (l.type === 'image') files.push(l.file);
-    if (l.type !== 'group') tile(l.material);
+    if (l.type !== 'group') {
+      tile(l.material);
+      const rt = l.material.relief?.tile?.tile;
+      if (rt && !rt.startsWith('builtin:')) files.push(rt);
+    }
   }
   return [...new Set(files)];
 }
@@ -281,6 +318,8 @@ export interface SkinDoc {
 
 /** One exported map. Colour is RGBA; metallic/roughness are red-only or grey (the shaders read .r). */
 export type SkinMap = 'color' | 'metallic' | 'roughness';
+/** An export's files: the three maps, and the normal map when the skin has relief. */
+export type SkinExportMap = SkinMap | 'normal';
 export const SKIN_MAPS: readonly SkinMap[] = ['color', 'metallic', 'roughness'];
 /** How data maps are written: red channel only (like the police skin's files) or the value in R, G and B. */
 export type DataMode = 'red' | 'grey';
@@ -317,9 +356,10 @@ export function nameFromFile(fileName: string): string {
 }
 
 /** File names of one export (in the project's export folder). */
-export function exportFileNames(name: string): Record<SkinMap, string> {
+export function exportFileNames(name: string): Record<SkinExportMap, string> {
   const n = safeName(name);
-  return { color: `${n}.png`, metallic: `${n}_metallic.png`, roughness: `${n}_roughness.png` };
+  // ".normal.png": the game's name for a normal map (read as data, not colour)
+  return { color: `${n}.png`, metallic: `${n}_metallic.png`, roughness: `${n}_roughness.png`, normal: `${n}_normal.normal.png` };
 }
 
 // ---------------------------------------------------------------- layer tree helpers
@@ -341,6 +381,20 @@ export function findLayer(doc: SkinDoc, id: string): { layer: SkinLayer; list: S
 /** How a clip's parts read in the editor: "door_FL", "door_FL + door_RL", "door_FL + 3 more". */
 export function clipLabel(parts: readonly string[]): string {
   return parts.length <= 2 ? parts.join(' + ') : `${parts[0]} + ${parts.length - 1} more`;
+}
+
+/**
+ * A clip with its parts set to `parts` (none: undefined, the group is no longer clipped): subparts of parts that
+ * stay are kept, those of parts taken off dropped.
+ */
+export function withClipParts(clip: SkinGroup['clip'], parts: string[]): SkinGroup['clip'] {
+  if (!parts.length) return undefined;
+  const out: NonNullable<SkinGroup['clip']> = { parts };
+  const faces = Object.fromEntries(Object.entries(clip?.faces ?? {}).filter(([p]) => parts.includes(p)));
+  if (Object.keys(faces).length) out.faces = faces;
+  const steps = Object.fromEntries(Object.entries(clip?.steps ?? {}).filter(([p]) => parts.includes(p)));
+  if (Object.keys(steps).length) out.steps = steps;
+  return out;
 }
 
 /** A clip's parts with `part` added, or taken out if it is there (never the last one: undefined then). */
@@ -666,7 +720,32 @@ function material(v: unknown, where: string): SkinMaterial | string {
     if (typeof to === 'string') return to;
     out.pattern = { tile: t, size: p.size, rotation: num(p.rotation) ? p.rotation : 0, normalize: p.normalize !== false, to: { color: to.color, metallic: to.metallic, roughness: to.roughness } };
   }
+  if (m.relief !== undefined) {
+    const r = m.relief as Record<string, unknown> | null;
+    const at = `${where}.relief`;
+    if (!r || typeof r !== 'object') return `${at}: expected {source, height, edge}`;
+    if (r.source !== 'shape' && r.source !== 'pattern' && r.source !== 'tile') return `${at}.source: expected "shape", "pattern" or "tile"`;
+    if (!num(r.height) || r.height < -1 || r.height > 1) return `${at}.height: expected -1..1`;
+    if (!num(r.edge) || r.edge < 0) return `${at}.edge: expected pixels >= 0`;
+    const relief: SkinRelief = { source: r.source, height: r.height, edge: r.edge };
+    if (r.tile !== undefined) {
+      const tl = r.tile as Record<string, unknown> | null;
+      const t = tl?.tile;
+      const builtin = typeof t === 'string' && t.startsWith('builtin:') && (BUILTIN_TILES as readonly string[]).includes(t.slice(8));
+      if (!tl || typeof t !== 'string' || (!builtin && safeImageName(t) !== t)) return `${at}.tile.tile: expected builtin:${BUILTIN_TILES.join('|')} or a picture file name`;
+      if (!num(tl.size) || tl.size <= 0) return `${at}.tile.size: expected a positive number of pixels`;
+      relief.tile = { tile: t, size: tl.size, rotation: num(tl.rotation) ? tl.rotation : 0, normalize: tl.normalize !== false };
+    }
+    if (relief.source === 'tile' && !relief.tile) return `${at}.tile: source "tile" needs a tile`;
+    out.relief = relief;
+  }
   return out;
+}
+
+/** Whether a document has any relief (the export writes a normal map then). */
+export function hasRelief(doc: SkinDoc): boolean {
+  for (const { layer } of walkLayers(doc.layers)) if (layer.type !== 'group' && layer.material.relief && layer.material.relief.height !== 0) return true;
+  return false;
 }
 
 function layer(v: unknown, where: string, ids: Set<string>): SkinLayer | string {
@@ -719,6 +798,42 @@ function layer(v: unknown, where: string, ids: Set<string>): SkinLayer | string 
       const parts = c && typeof c === 'object' ? (typeof c.part === 'string' && c.parts === undefined ? [c.part] : c.parts) : undefined;
       if (!Array.isArray(parts) || !parts.length || parts.some((p) => typeof p !== 'string' || !p)) return `${where}.clip: expected {parts: ["<mesh name>", ...]}`;
       g.clip = { parts: [...new Set(parts as string[])] };
+      if (c!.faces !== undefined) {
+        const f = c!.faces as Record<string, unknown> | null;
+        if (!f || typeof f !== 'object' || Array.isArray(f)) return `${where}.clip.faces: expected {"<mesh name>": [u, v, u, v, ...]}`;
+        const faces: Record<string, number[]> = {};
+        for (const [part, pts] of Object.entries(f)) {
+          if (!g.clip.parts.includes(part)) return `${where}.clip.faces: ${part} is not one of the clip's parts`;
+          if (!Array.isArray(pts) || pts.length % 2 || pts.some((x) => !num(x) || x < 0 || x > 1)) return `${where}.clip.faces.${part}: expected [u, v, u, v, ...] between 0 and 1`;
+          faces[part] = pts as number[];
+        }
+        if (Object.keys(faces).length) g.clip.faces = faces;
+      }
+      if (c!.steps !== undefined) {
+        const f = c!.steps as Record<string, unknown> | null;
+        if (!f || typeof f !== 'object' || Array.isArray(f)) return `${where}.clip.steps: expected {"<mesh name>": [{lasso: [u, v, ...]} or {tris: [u, v, ...]}, ...]}`;
+        const steps: Record<string, SubpartStep[]> = {};
+        for (const [part, list] of Object.entries(f)) {
+          const at = `${where}.clip.steps.${part}`;
+          if (!g.clip.parts.includes(part)) return `${where}.clip.steps: ${part} is not one of the clip's parts`;
+          if (!Array.isArray(list)) return `${at}: expected a list of steps`;
+          const out: SubpartStep[] = [];
+          for (let i = 0; i < list.length; i++) {
+            const st = list[i] as Record<string, unknown> | null;
+            const pts = st && typeof st === 'object' ? (st.lasso ?? st.tris) : undefined;
+            const lasso = !!st && st.lasso !== undefined;
+            if (!st || (st.lasso !== undefined) === (st.tris !== undefined) || !Array.isArray(pts) || pts.length % 2 || (lasso && pts.length < 6))
+              return `${at}[${i}]: expected {lasso: [u, v, ...] (3 points or more)} or {tris: [u, v, ...]}, and cut: true to take away`;
+            if (pts.some((x) => !num(x) || x < (lasso ? -1 : 0) || x > (lasso ? 2 : 1))) return `${at}[${i}]: points out of range`;
+            if (st.cut !== undefined && st.cut !== true) return `${at}[${i}].cut: expected true or nothing`;
+            const step: SubpartStep = lasso ? { lasso: pts as number[] } : { tris: pts as number[] };
+            if (st.cut) step.cut = true;
+            out.push(step);
+          }
+          steps[part] = out;
+        }
+        if (Object.keys(steps).length) g.clip.steps = steps;
+      }
     }
     return g;
   }

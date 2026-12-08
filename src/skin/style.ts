@@ -78,12 +78,15 @@ export function pasteStyle(l: SkinLayer, s: LayerStyle, W: number, H: number): v
 }
 
 /**
- * Take the effects off: fade, repeat, opacity back to 100 %, and the pattern of the fill (on a group: of every
+ * Take the effects off: fade, repeat, opacity back to 100 %, and the pattern and relief of the fill (on a group: of every
  * layer inside, like its Fill section; their own fades and repeats stay). Colour, metal and rough stay.
  */
 export function clearStyle(l: SkinLayer): void {
   l.opacity = 1;
   delete l.fade;
   delete l.repeat;
-  for (const leaf of leaves(l)) delete leaf.material.pattern;
+  for (const leaf of leaves(l)) {
+    delete leaf.material.pattern;
+    delete leaf.material.relief;
+  }
 }

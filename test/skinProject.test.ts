@@ -52,7 +52,7 @@ describe('skin project document', () => {
     expect(safeName('...')).toBe('new_skin');
     expect(nameFromFile('C:\\mods\\x\\skins\\Politi.skin.json')).toBe('Politi');
     expect(nameFromFile('/a/b/other.json')).toBe('other');
-    expect(exportFileNames('politi')).toEqual({ color: 'politi.png', metallic: 'politi_metallic.png', roughness: 'politi_roughness.png' });
+    expect(exportFileNames('politi')).toEqual({ color: 'politi.png', metallic: 'politi_metallic.png', roughness: 'politi_roughness.png', normal: 'politi_normal.normal.png' });
   });
 
   it('round-trips through JSON and reports what is wrong instead of guessing', () => {

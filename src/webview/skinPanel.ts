@@ -4,7 +4,7 @@
 // the list; the pane folds from its header and stays as it was left. Effects show as lines under each layer
 // (like Photoshop's fx lines); right-click a row for its menu (it does not select the layer).
 // Edits go through the tool host (undo). New shapes take the last fill used.
-import { BUILTIN_PRESETS, clipGroupOf, clipLabel, effectiveFlags, findLayer, formatStops, linkedMirror, mirrorOf, moveLayers, outermost, walkLayers, parseStops, type DropPlace, type SkinDoc, type SkinImage, type SkinLayer, type SkinLeaf, type SkinMaterial, type SkinPattern, type SkinPreset, type SkinText } from '../skin/project';
+import { BUILTIN_PRESETS, clipGroupOf, clipLabel, hasSubpart, withClipParts, effectiveFlags, findLayer, formatStops, linkedMirror, mirrorOf, moveLayers, outermost, walkLayers, parseStops, type DropPlace, type SkinDoc, type SkinImage, type SkinLayer, type SkinLeaf, type SkinMaterial, type SkinPattern, type SkinPreset, type SkinRelief, type SkinText } from '../skin/project';
 import { boxCentre, extentBox, layerBox, layersBox, placement, setPlacement, translateLayer } from '../skin/transform';
 import type { SkinTools, ToolHost } from './skinTools';
 import { matchFace } from '../skin/fonts';
@@ -52,6 +52,12 @@ export class SkinPanel {
   mirrorTrouble: (id: string) => string | undefined = () => undefined;
   /** The car's skin parts (draw on one part, item 5); hidden meshes left out. */
   skinParts: () => string[] = () => [];
+  /** Mesh subpart: start (or end, when it is the one being brushed) brushing a part's triangles of a clipped group. */
+  onSubpart: (group: string, part: string) => void = () => undefined;
+  /** The group and part whose subpart is being brushed now, if any. */
+  subpartActive: () => { group: string; part: string; mode: 'brush' | 'lasso' } | undefined = () => undefined;
+  /** Subpart mode: brush or lasso (B / L). */
+  onSubpartMode: (mode: 'brush' | 'lasso') => void = () => undefined;
   /** Hovering a part in the clip list outlines it on the flat skin (undefined: off). */
   onShowPart: (part: string | undefined) => void = () => undefined;
   /** While the panel draws itself: the selection includes linked mirrors (shown, but their style can't be changed). */
@@ -230,6 +236,7 @@ export class SkinPanel {
       el.addEventListener('input', () => this.applyFill(false));
       el.addEventListener('change', () => this.applyFill(true));
     }
+    this.wireRelief();
     this.wireText();
     this.image.tint.addEventListener('change', () => {
       const tint = this.image.tint.checked;
@@ -276,6 +283,108 @@ export class SkinPanel {
     return out;
   }
 
+  // ---------------------------------------------------------------- relief (2026-12-07)
+
+  private rel!: { sec: HTMLElement; on: HTMLInputElement; source: HTMLSelectElement; tileBox: HTMLElement; tile: HTMLSelectElement; size: HTMLInputElement; rot: HTMLInputElement; norm: HTMLInputElement; height: HTMLInputElement; heightVal: HTMLElement; edge: HTMLInputElement; edgeVal: HTMLElement };
+  /** A picture asked for (paste / file) goes to the relief's tile, not the fill pattern. */
+  private pictureForRelief = false;
+
+  private wireRelief(): void {
+    const root = this.root;
+    this.rel = {
+      sec: $(root, '#secRelief'),
+      on: $(root, '#relOn'),
+      source: $(root, '#relSource'),
+      tileBox: $(root, '#relTileProps'),
+      tile: $(root, '#relTile'),
+      size: $(root, '#relTileSize'),
+      rot: $(root, '#relTileRot'),
+      norm: $(root, '#relTileNorm'),
+      height: $(root, '#relHeight'),
+      heightVal: $(root, '#relHeightVal'),
+      edge: $(root, '#relEdge'),
+      edgeVal: $(root, '#relEdgeVal'),
+    };
+    const r = this.rel;
+    r.on.addEventListener('change', () => {
+      const on = r.on.checked;
+      this.host.edit((d) =>
+        this.filled(d).forEach((l) => {
+          if (on) l.material.relief ??= this.reliefFromFields() ?? { source: 'shape', height: 0.5, edge: 3 };
+          else delete l.material.relief;
+        }),
+      );
+    });
+    r.tile.addEventListener('change', () => {
+      const v = r.tile.value;
+      if (v === 'paste' || v === 'file') {
+        this.render(); // back to the current tile until the picture arrives
+        this.pictureForRelief = true;
+        this.onPatternPicture(v);
+        return;
+      }
+      this.applyRelief(true, true);
+    });
+    r.source.addEventListener('change', () => this.applyRelief(true, true));
+    for (const el of [r.size, r.rot, r.norm, r.height, r.edge]) {
+      el.addEventListener('input', () => this.applyRelief(false));
+      el.addEventListener('change', () => this.applyRelief(true));
+    }
+  }
+
+  /** The relief the fields describe (undefined: the section is off). */
+  private reliefFromFields(): SkinRelief | undefined {
+    const r = this.rel;
+    if (!r.on.checked) return undefined;
+    const source = r.source.value as SkinRelief['source'];
+    const out: SkinRelief = { source, height: Math.max(-1, Math.min(1, Number(r.height.value) / 100)), edge: Math.max(0, Number(r.edge.value) || 0) };
+    const tile = r.tile.value;
+    if (source === 'tile' && tile && tile !== 'paste' && tile !== 'file')
+      out.tile = { tile, size: Math.max(0.5, Number(r.size.value) || 10), rotation: ((Number(r.rot.value) || 0) * Math.PI) / 180, normalize: r.norm.checked };
+    return out;
+  }
+
+  /** The relief fields onto every filled layer (live while a slider moves; one undo step per change). */
+  private applyRelief(done: boolean, once = false): void {
+    const relief = this.reliefFromFields();
+    const doc = this.host.doc();
+    if (!relief || !doc || !this.filled(doc).length) return;
+    const put = (d: SkinDoc) => this.filled(d).forEach((l) => (l.material.relief = structuredClone(relief)));
+    if (once) return this.host.edit(put);
+    this.host.live(put);
+    if (done) this.host.endLive(true);
+  }
+
+  /** The Relief section from the first filled layer. */
+  private renderRelief(first: SkinLeaf | undefined): void {
+    const r = this.rel;
+    const rel = first?.material.relief;
+    r.sec.style.display = first ? '' : 'none';
+    r.on.checked = !!rel;
+    r.sec.classList.toggle('off', !rel);
+    if (!rel) return;
+    const keep = (el: HTMLInputElement, v: string) => document.activeElement !== el && (el.value = v);
+    r.source.value = rel.source;
+    r.tileBox.classList.toggle('on', rel.source === 'tile');
+    if (rel.tile) {
+      if (!rel.tile.tile.startsWith('builtin:') && ![...r.tile.options].some((o) => o.value === rel.tile!.tile)) {
+        const o = document.createElement('option');
+        o.value = o.textContent = rel.tile.tile;
+        r.tile.insertBefore(o, r.tile.querySelector('option[value="paste"]'));
+      }
+      r.tile.value = rel.tile.tile;
+      keep(r.size, String(rel.tile.size));
+      keep(r.rot, String(Math.round(((rel.tile.rotation * 180) / Math.PI) * 10) / 10));
+      r.norm.checked = rel.tile.normalize;
+    }
+    keep(r.height, String(Math.round(rel.height * 100)));
+    keep(r.edge, String(rel.edge));
+    r.heightVal.textContent = rel.height > 0 ? `raised ${Math.round(rel.height * 100)} %` : rel.height < 0 ? `sunk ${Math.round(-rel.height * 100)} %` : 'flat';
+    r.edgeVal.textContent = `${rel.edge} px`;
+    // "fill pattern" without a pattern: the outline
+    r.source.title = rel.source === 'pattern' && !first?.material.pattern ? 'This layer has no fill pattern: the outline is used' : "Where the relief's shape comes from";
+  }
+
   /** The pattern the fields describe (undefined: none). */
   private patternFromFields(): SkinPattern | undefined {
     const tile = this.pat.select.value;
@@ -308,6 +417,10 @@ export class SkinPanel {
     const mat: SkinMaterial = { color: this.fill.color.value, metallic: Number(this.fill.metal.value) / 100, roughness: Number(this.fill.rough.value) / 100 };
     const pattern = this.patternFromFields();
     if (pattern) mat.pattern = pattern;
+    // the selection's relief goes along (a preset "thick sticker")
+    const doc = this.host.doc();
+    const relief = doc && this.filled(doc)[0]?.material.relief;
+    if (relief) mat.relief = structuredClone(relief);
     return mat;
   }
 
@@ -333,12 +446,25 @@ export class SkinPanel {
       this.pat.metal.value = String(pct(p.to.metallic));
       this.pat.rough.value = String(pct(p.to.roughness));
     } else this.pat.select.value = '';
-    this.applyFill(true, true);
+    this.applyFill(true, true, m.relief ?? null);
     this.render();
   }
 
   /** A picture arrived for the pattern tile: use it for the selection's fill (and new shapes), one undo step. */
   usePatternTile(file: string): void {
+    if (this.pictureForRelief) {
+      this.pictureForRelief = false;
+      const r = this.rel;
+      if (![...r.tile.options].some((o) => o.value === file)) {
+        const o = document.createElement('option');
+        o.value = o.textContent = file;
+        r.tile.insertBefore(o, r.tile.querySelector('option[value="paste"]'));
+      }
+      r.tile.value = file;
+      r.source.value = 'tile';
+      this.applyRelief(true, true);
+      return;
+    }
     this.listPatternTile(file);
     this.pat.select.value = file;
     this.applyFill(true, true);
@@ -353,7 +479,8 @@ export class SkinPanel {
     this.pat.select.insertBefore(o, this.pat.select.querySelector('option[value="paste"]'));
   }
 
-  private applyFill(done: boolean, once = false): void {
+  /** `reliefNext` (with once): a preset's relief for the layers (null: none); undefined keeps each layer's own. */
+  private applyFill(done: boolean, once = false, reliefNext?: SkinRelief | null): void {
     const mat: SkinMaterial = { color: this.fill.color.value, metallic: Number(this.fill.metal.value) / 100, roughness: Number(this.fill.rough.value) / 100 };
     const pattern = this.patternFromFields();
     if (pattern) mat.pattern = pattern;
@@ -366,13 +493,21 @@ export class SkinPanel {
     if (!doc || !this.filled(doc).length) return;
     if (once) {
       // a single change (pattern picked): one undo step
-      this.host.edit((d) => this.filled(d).forEach((l) => (l.material = structuredClone(mat))));
+      this.host.edit((d) =>
+        this.filled(d).forEach((l) => {
+          const relief = reliefNext === undefined ? l.material.relief : (reliefNext ?? undefined);
+          l.material = structuredClone(mat);
+          if (relief) l.material.relief = structuredClone(relief);
+        }),
+      );
       return;
     }
     // live while dragging; the final value is applied too (a checkbox or a typed number sends only "change")
     this.host.live((d) => {
       for (const l of this.filled(d)) {
+        const relief = l.material.relief;
         l.material = structuredClone(mat);
+        if (relief) l.material.relief = relief;
         if (l.type === 'shape' && l.kind === 'line') l.width = widthPx / d.height;
       }
     });
@@ -825,13 +960,29 @@ export class SkinPanel {
     this.host.edit((d) => {
       const l = findLayer(d, g.id)?.layer;
       if (l?.type !== 'group') return;
-      if (parts.length) l.clip = { parts };
+      const clip = withClipParts(l.clip, parts);
+      if (clip) l.clip = clip;
       else delete l.clip;
       // a name the editor gave follows the parts
       if (was.length && parts.length && l.name === `On ${clipLabel(was)}`) l.name = `On ${clipLabel(parts)}`;
     });
     this.onShowPart(undefined);
     this.host.note(parts.length ? `${g.name} now shows only on ${parts.join(', ')}` : `${g.name} is no longer clipped`);
+  }
+
+  /** Drop a part's subpart: the group shows on the whole part again. One undo step. */
+  private wholePart(group: string, part: string): void {
+    this.host.edit((d) => {
+      const l = findLayer(d, group)?.layer;
+      if (l?.type !== 'group' || !l.clip) return;
+      for (const k of ['faces', 'steps'] as const) {
+        const m = l.clip[k];
+        if (!m) continue;
+        delete m[part];
+        if (!Object.keys(m).length) delete l.clip[k];
+      }
+    });
+    this.host.note(`${part}: the whole part again`);
   }
 
   /** The Draw on part section: the group's parts (each with ×; hover outlines it), Add a part, or where a layer inside one shows. */
@@ -848,25 +999,58 @@ export class SkinPanel {
     const missing = cur.filter((p) => !onCar.includes(p));
     const inside = this.tools.selection[0] !== g.id;
     const off = inside || !!effectiveFlags(doc, g.id).locked;
-    const key = JSON.stringify([cur, missing, off]);
+    const faces = g.clip?.faces ?? {};
+    const active = this.subpartActive();
+    const brushing = active?.group === g.id ? active.part : undefined;
+    const steps = g.clip?.steps ?? {};
+    const key = JSON.stringify([cur, missing, off, cur.map((p) => [faces[p]?.length ?? -1, steps[p]?.length ?? -1]), brushing, active?.mode]);
     if (list.dataset.key !== key) {
       list.dataset.key = key;
       list.replaceChildren(
         ...cur.map((p) => {
           const row = document.createElement('div');
-          row.className = `clipRow${missing.includes(p) ? ' missing' : ''}`;
+          row.className = `clipRow${missing.includes(p) ? ' missing' : ''}${brushing === p ? ' brushing' : ''}`;
           const name = document.createElement('span');
-          name.textContent = missing.includes(p) ? `${p} (not on this car)` : p;
-          const x = document.createElement('button');
-          x.type = 'button';
-          x.textContent = '×';
-          x.title = cur.length > 1 ? `Take ${p} off` : `Take ${p} off: the group shows on the whole skin again`;
-          x.disabled = off;
-          x.addEventListener('click', () => this.setClipParts((parts) => parts.filter((q) => q !== p)));
+          const sub = hasSubpart(g.clip, p);
+          name.textContent = missing.includes(p) ? `${p} (not on this car)` : sub ? `${p} (subpart)` : p;
+          name.title = sub ? `${p}: only what was chosen with Subpart (${(faces[p]?.length ?? 0) / 2} triangle spots, ${steps[p]?.length ?? 0} lasso/brush steps)` : p;
+          const button = (text: string, title: string, fn: () => void, cls = '') => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.textContent = text;
+            b.title = title;
+            b.className = cls;
+            b.disabled = off;
+            b.addEventListener('click', fn);
+            return b;
+          };
+          const subBtn = button(
+            brushing === p ? 'Done' : 'Subpart',
+            brushing === p
+              ? 'Stop choosing triangles (Esc)'
+              : `Show only part of ${p}: brush its triangles (flat skin or car) or draw lasso areas anywhere on it (flat skin); Shift takes away`,
+            () => this.onSubpart(g.id, p),
+            `sub${brushing === p ? ' on' : ''}`,
+          );
+          subBtn.disabled = off || missing.includes(p);
+          const x = button('×', cur.length > 1 ? `Take ${p} off` : `Take ${p} off: the group shows on the whole skin again`, () => this.setClipParts((parts) => parts.filter((q) => q !== p)), 'x');
           row.addEventListener('mouseenter', () => this.onShowPart(missing.includes(p) ? undefined : p));
-          row.append(name, x);
-          return row;
-        }),
+          row.append(name, subBtn);
+          if (sub) row.append(button('Whole', `Show the whole of ${p} again (drop its subpart)`, () => this.wholePart(g.id, p), 'whole'));
+          row.append(x);
+          if (brushing !== p) return [row];
+          // the subpart tools, under the part being chosen
+          const modes = document.createElement('div');
+          modes.className = 'clipModes';
+          for (const [m, label, tip] of [
+            ['brush', 'Brush (B)', 'Brush triangles: left adds, Shift+left takes off, double-click a whole piece, Shift+wheel size; flat skin or car'],
+            ['lasso', 'Lasso (L)', 'Lasso an area anywhere on the part (flat skin only): drag freehand, or click points and close on the first point / double-click / Enter; Shift at the start cuts'],
+          ] as const) {
+            const b = button(label, tip, () => this.onSubpartMode(m), `mode-${m}${active?.mode === m ? ' on' : ''}`);
+            modes.append(b);
+          }
+          return [row, modes];
+        }).flat(),
       );
     }
     const opts: Array<[string, string]> = [['', 'a part…'], ...onCar.filter((p) => !cur.includes(p)).map((p) => [p, p] as [string, string])];
@@ -996,6 +1180,7 @@ export class SkinPanel {
       keep(this.pat.metal, String(pct(p.to.metallic)));
       keep(this.pat.rough, String(pct(p.to.roughness)));
     }
+    this.renderRelief(first);
     this.renderImage(doc);
     this.renderText(doc);
     this.renderFade(doc);
@@ -1196,6 +1381,7 @@ export class SkinPanel {
   private fxLines(l: SkinLayer, depth: number): HTMLElement[] {
     const fx: Array<[string, string]> = [];
     if (l.type !== 'group' && l.material.pattern) fx.push(['pattern', 'Pattern']);
+    if (l.type !== 'group' && l.material.relief) fx.push(['relief', l.material.relief.height < 0 ? 'Relief (sunk)' : 'Relief (raised)']);
     if (l.fade) fx.push(['fade', 'Fade']);
     if (l.repeat) fx.push(['repeat', `Repeat × ${l.repeat.count}`]);
     return fx.map(([sec, label]) => {

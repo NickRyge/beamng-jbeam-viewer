@@ -211,6 +211,16 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   #clipParts .clipRow span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #clipParts .clipRow.missing span { color: var(--vscode-editorWarning-foreground, #cca700); }
   #clipParts .clipRow button { padding: 0 5px; line-height: 1.2; }
+  #clipParts .clipRow button.on { outline: 1px solid #ffd700; }
+  #clipParts .clipRow.brushing span { color: #ffd700; }
+  #relTileProps { display: none; }
+  #relTileProps.on { display: block; }
+  #clipParts .clipModes { display: flex; gap: 4px; padding: 2px 0 4px 12px; }
+  #clipParts .clipModes button { padding: 0 6px; }
+  #clipParts .clipModes button.on { outline: 1px solid #ffd700; }
+  body.brushing #flat, body.brushing #view { cursor: crosshair; }
+  #carBrush { position: fixed; display: none; border: 1px solid #fff; border-radius: 50%; pointer-events: none; box-shadow: 0 0 0 1px rgba(0,0,0,0.5); z-index: 20; }
+  body.brushing #carBrush.on { display: block; }
   #clipNote.bad { color: var(--vscode-editorWarning-foreground, #cca700); }
   .lrow .ctag { font-size: 10px; opacity: .85; white-space: nowrap; color: var(--vscode-charts-blue, #75beff); }
   #secMirror b { font-weight: 600; }
@@ -251,6 +261,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <div id="tabbody"><div class="muted">Loading…</div></div>
 </div>
 <canvas id="view"></canvas>
+<div id="carBrush"></div>
 <div id="toolbar">
   <label title="Show one PBR layer of every material. Hatched = no map, the material's factor is shown.">Layer
     <select id="layer">
@@ -300,7 +311,7 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
   <span title="Write the colour, metallic and roughness PNGs into the project's folder (<project>/<name>/). Never over the current skin files.">Export <select id="skinSize"></select> <select id="skinData"><option value="red">data: red only</option><option value="grey">data: grey</option></select> <button id="skinExport" type="button" class="primary">Export PNG</button></span>
   <button id="skinRender" type="button" title="Pictures to look at (for you or an agent), into the project's <name>/renders/ folder: the flat skin plain and with the mask and layout (hidden meshes left out), and the car from the left, right, front, rear and top (lit if Lit car is on)">Render PNGs</button>
   <label title="Live quality: the size of the skin the car and the flat view show while you edit. Higher is sharper but slower to redraw and uses more memory. Exports always use the export size.">Live <select id="skinQuality"><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="native">native</option></select></label>
-  <label title="Which map the flat view shows">View <select id="skinChannel"><option value="0">colour</option><option value="1">metallic</option><option value="2">roughness</option></select></label>
+  <label title="Which map the flat view shows">View <select id="skinChannel"><option value="0">colour</option><option value="1">metallic</option><option value="2">roughness</option><option value="3">relief</option></select></label>
   <label title="The skin UV layout of the meshes"><input type="checkbox" id="gLayout" checked> Layout</label>
   <label title="Colour and opacity of the UV layout lines"><input type="color" id="gLineColor" value="#ffffff"> <input type="range" id="gLineOpacity" min="0" max="100" value="15"></label>
   <label title="Always contrasted layout lines: black over light skin, white over dark (white on white stays visible)"><input type="checkbox" id="gContrast"> Contrast</label>
@@ -430,6 +441,31 @@ export function viewerHtml(o: ViewerHtmlOptions): string {
           <label title="Metallic where the tile is white">P. metal <input type="range" id="patMetal" min="0" max="100" step="0.1" value="98"></label>
           <label title="Roughness where the tile is white">P. rough <input type="range" id="patRough" min="0" max="100" step="0.1" value="98"></label>
         </div>
+      </div>
+    </div>
+    <div class="ssec" id="secRelief" data-sec="relief">
+      <div class="sh"><span class="tw">▾</span><span class="st">Relief</span><input type="checkbox" class="sw" id="relOn" title="Raise the layer like a thick sticker, or sink it like an engraving (the skin's normal map; see it with Lit on the car, or View: relief)"></div>
+      <div class="sb">
+        <label title="Where the relief's shape comes from">From <select id="relSource">
+          <option value="shape">outline</option>
+          <option value="pattern">fill pattern</option>
+          <option value="tile">a tile of its own</option>
+        </select></label>
+        <div id="relTileProps">
+          <label title="The relief's tile: its brightness is the height">Tile <select id="relTile">
+            <option value="builtin:prism">prism film</option>
+            <option value="builtin:dots">dots</option>
+            <option value="builtin:lines">lines</option>
+            <option value="builtin:noise">noise</option>
+            <option value="paste">picture: paste (Ctrl+V)…</option>
+            <option value="file">picture: file…</option>
+          </select></label>
+          <label title="Tile width in pixels of the export size">Tile size <input type="number" id="relTileSize" min="0.5" step="0.5" value="10"></label>
+          <label title="Degrees, clockwise">Turn <input type="number" id="relTileRot" step="1" value="0"></label>
+          <label title="Stretch the tile's darkest..brightest to the full height"><span><input type="checkbox" id="relTileNorm" checked> Stretch to full range</span></label>
+        </div>
+        <label title="Down: sunk into the paint (an engraving); up: raised (a thick sticker)">Height <input type="range" id="relHeight" min="-100" max="100" step="1" value="50"> <span id="relHeightVal"></span></label>
+        <label title="How wide the slope at the outline is, in pixels of the export size (0: a sharp step)">Edge <input type="range" id="relEdge" min="0" max="40" step="0.5" value="3"> <span id="relEdgeVal"></span></label>
       </div>
     </div>
     <div class="ssec" id="skinFade" data-sec="fade" title="Fade the selected layers out along a line; drag the orange handles on the skin to set where it starts (filled) and ends">

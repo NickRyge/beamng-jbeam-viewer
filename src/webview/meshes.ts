@@ -5,6 +5,7 @@ import { fitAffine } from '../skin/mirror';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { makeTexture, textureCaps } from './textures';
 import type { SkinTextures } from './skinEdit';
+import { RELIEF_GLSL } from './reliefGlsl';
 import type {
   FlexbodyMsg,
   LayerKind,
@@ -138,6 +139,26 @@ vec2 uvSet(float s) { return s > 0.5 ? vUvB : vUv; }
 uniform float skinEdit;
 uniform vec3 skinBg;
 uniform vec2 skinBgMR;
+// skin editor relief: heights on the skin UV, turned into a normal here (x = +u, y = +v down the image), added
+// over the skin stage
+${RELIEF_GLSL}
+uniform float hasSkinRelief;
+vec3 skinReliefNormal(vec3 N, float a2) {
+  if (skinEdit < 0.5 || hasSkinRelief < 0.5 || a2 <= 0.0) return N;
+  vec3 t = reliefNormal(vUvB);
+  // the tangent frame of the skin UV from screen derivatives (no tangents on the meshes)
+  vec3 dp1 = dFdx(vWorldPos);
+  vec3 dp2 = dFdy(vWorldPos);
+  vec2 duv1 = dFdx(vUvB);
+  vec2 duv2 = dFdy(vUvB);
+  vec3 dp2perp = cross(dp2, N);
+  vec3 dp1perp = cross(N, dp1);
+  vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+  vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+  float im = inversesqrt(max(max(dot(T, T), dot(B, B)), 1e-30));
+  vec3 Nr = normalize(T * im * t.x + B * im * t.y + N * t.z);
+  return normalize(mix(N, Nr, a2));
+}
 vec4 stage2Color() {
   if (skinEdit > 0.5) {
     vec4 t = texture2D(map2, uvSet(map2UV));
@@ -206,6 +227,7 @@ void shade() {
     vec3 N = normalize(vWorldNormal);
     vec3 V = normalize(cameraPosition - vWorldPos);
     if (dot(N, V) < 0.0) N = -N; // everything is double-sided
+    N = skinReliefNormal(N, a2);
     float NoV = max(dot(N, V), 1e-4);
     vec3 R = reflect(-V, N);
     vec3 F0 = mix(vec3(0.04), albedo, metal);
@@ -735,9 +757,15 @@ export class MeshLayer {
       u.skinEdit!.value = 1;
       u.skinBg!.value = o.bg;
       u.skinBgMR!.value = o.bgMR;
+      // the relief (shared: the editor switches it on and off for every material at once)
+      u.reliefTex!.value = o.relief;
+      u.hasSkinRelief = o.hasRelief;
+      u.reliefK = o.reliefK;
     } else if (saved) {
       for (const k of keys) u[k]!.value = saved[k];
       u.skinEdit!.value = 0;
+      u.reliefTex!.value = null;
+      u.hasSkinRelief = { value: 0 };
       (u.color2!.value as THREE.Vector4).copy(saved.color2 as THREE.Vector4);
       delete m.userData.skinSaved;
     }
@@ -822,6 +850,38 @@ export class MeshLayer {
       tris: new Map([...tris].map(([k, v]) => [k, Float32Array.from(v)])),
       hiddenFound: [...hiddenFound].sort(),
     };
+  }
+
+  /**
+   * One mesh's skin-material triangles on the car, per placed object (shown ones only): local positions (x, y, z
+   * × 3 per triangle) and skin UVs (u, v × 3, like skinInfo's tris). For the subpart brush on the car.
+   */
+  skinFaces(mesh: string): Array<{ obj: THREE.Mesh; pos: Float32Array; uv: Float32Array }> {
+    const out: Array<{ obj: THREE.Mesh; pos: Float32Array; uv: Float32Array }> = [];
+    if (this.skinIgnored.has(mesh)) return out;
+    for (const { obj, inst } of this.objects) {
+      if (!(obj instanceof THREE.Mesh) || inst.kind === 'light' || inst.mesh !== mesh || !obj.visible) continue;
+      const g = obj.geometry as THREE.BufferGeometry;
+      const slots = g.userData.slots as string[] | undefined;
+      const uvB = g.getAttribute('uvB') as THREE.BufferAttribute | undefined;
+      const index = g.getIndex();
+      if (!slots || !uvB || !index) continue;
+      const p = g.getAttribute('position') as THREE.BufferAttribute;
+      const pos: number[] = [];
+      const uv: number[] = [];
+      g.groups.forEach((grp, gi) => {
+        if (!isSkinMaterial(this.materialDefs[this.slotKey(slots[grp.materialIndex ?? gi] ?? '', inst)])) return;
+        for (let i = grp.start; i + 2 < grp.start + grp.count; i += 3) {
+          for (let k = 0; k < 3; k++) {
+            const a = index.getX(i + k);
+            pos.push(p.getX(a), p.getY(a), p.getZ(a));
+            uv.push(uvB.getX(a), uvB.getY(a));
+          }
+        }
+      });
+      if (pos.length) out.push({ obj, pos: Float32Array.from(pos), uv: Float32Array.from(uv) });
+    }
+    return out;
   }
 
   /** How many skin materials currently draw from the skin editor (for tests). */
@@ -945,6 +1005,9 @@ export class MeshLayer {
     uniforms.skinEdit = { value: 0 };
     uniforms.skinBg = { value: new THREE.Vector3(1, 1, 1) };
     uniforms.skinBgMR = { value: new THREE.Vector2(0, 0) };
+    uniforms.reliefTex = { value: null };
+    uniforms.reliefK = { value: 1 };
+    uniforms.hasSkinRelief = { value: 0 };
     for (const [kind, t] of Object.entries(LAYER2_TEX) as Array<[LayerKind, { uniform: string }]>) {
       uniforms[t.uniform] = { value: null };
       uniforms[hasName(t.uniform)] = { value: 0 };

@@ -33,13 +33,13 @@ SkinProject
   guides?: Guide[]           (lines to line things up; saved and undone, never exported)
 Guide  { id, at: UV point, angle (radians, clockwise in pixels; 0 = horizontal, π/2 = vertical) }
 Layer  = Group | Shape | Image | Text
-Group  { name, visible, locked, opacity, children: Layer[], clip?: { parts: mesh names } }
+Group  { name, visible, locked, opacity, children: Layer[], clip?: { parts: mesh names, faces?: { mesh name: [u, v, ...] }, steps?: { mesh name: [{lasso | tris: [u, v, ...], cut?}] } } }   (a mesh subpart: faces = the brushed triangles' skin-UV centroids; steps = lasso areas / later brush strokes, in order, added or cut)
 Shape  { kind: rect | ellipse | polygon | path | line, points/rect in UV (0..1), rotation,
          material: Material, opacity, fade?: Gradient, repeat?: Repeat }
 Image  { file (copied into the project), placement (UV rect + rotation), material overrides, opacity }
 Text   { text (lines), font {family, style} of the computer's fonts, size (of the image height), tracking, leading,
          scaleX, align, box (UV, kept in step with the text by the editor), rotation, flip, outline?, material }
-Material { color: #rgb, metallic: 0..1, roughness: 0..1, pattern?: Pattern }
+Material { color: #rgb, metallic: 0..1, roughness: 0..1, pattern?: Pattern, relief?: { source: shape|pattern|tile, height: -1..1, edge: px, tile? } }   (relief: raised / sunk, exported as <name>_normal.normal.png for the skin stage's detailNormalMap on UV 1)
 Pattern  { image (greyscale, tiled), scale, rotation, amount per channel (colour, metallic, roughness) }
 Gradient { from, to (UV points), stops: opacity 0..1 }      e.g. the fading tick rows
 Repeat   { count, offset (UV), along a line }                e.g. one tick drawn once, repeated 30 times

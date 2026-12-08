@@ -4,7 +4,9 @@
 import * as THREE from 'three';
 import { builtinTile, mixBytes, normalizeTile, type Tile } from '../skin/pattern';
 import { translateLayer } from '../skin/transform';
-import { SKIN_MAPS, type BuiltinTile, type DataMode, type SkinDoc, type SkinImage, type SkinLayer, type SkinMap, type SkinMaterial, type SkinPattern, type SkinShape, type SkinText } from '../skin/project';
+import { PartTris } from '../skin/subpart';
+import { blurAlpha, normalBytes, RELIEF_MAX } from '../skin/relief';
+import { hasRelief, hasSubpart, SKIN_MAPS, type SkinExportMap, type SkinGroup, type SkinLeaf, type SkinRelief, type SubpartStep, type BuiltinTile, type DataMode, type SkinDoc, type SkinImage, type SkinLayer, type SkinMap, type SkinMaterial, type SkinPattern, type SkinShape, type SkinText } from '../skin/project';
 import { layoutText, type SkinFonts } from './skinText';
 
 export type { SkinDoc, SkinMaterial } from '../skin/project';
@@ -62,18 +64,120 @@ function collectShown(layers: SkinLayer[], w: number, h: number, out: Map<string
  * A part's skin-UV triangles as one pixel path: each triangle moved into the 0..1 tile of its centre (the
  * image repeats) and wound the same way, so overlapping triangles never cancel out under the nonzero rule.
  */
-export function partPath(t: Float32Array, w: number, h: number): Path2D {
+export function partPath(t: Float32Array, w: number, h: number, x0 = 0, y0 = 0): Path2D {
   const p = new Path2D();
   for (let i = 0; i + 5 < t.length; i += 6) {
     let ax = t[i]!, ay = t[i + 1]!, bx = t[i + 2]!, by = t[i + 3]!, cx = t[i + 4]!, cy = t[i + 5]!;
     const ox = Math.floor((ax + bx + cx) / 3);
     const oy = Math.floor((ay + by + cy) / 3);
     if ((bx - ax) * (cy - ay) - (cx - ax) * (by - ay) < 0) [bx, by, cx, cy] = [cx, cy, bx, by];
-    p.moveTo((ax - ox) * w, (ay - oy) * h);
-    p.lineTo((bx - ox) * w, (by - oy) * h);
-    p.lineTo((cx - ox) * w, (cy - oy) * h);
+    p.moveTo(x0 + (ax - ox) * w, y0 + (ay - oy) * h);
+    p.lineTo(x0 + (bx - ox) * w, y0 + (by - oy) * h);
+    p.lineTo(x0 + (cx - ox) * w, y0 + (cy - oy) * h);
     p.closePath();
   }
+  return p;
+}
+
+/** A lasso area (u, v, ... on the sheet) as a path; w, h: pixels per sheet, (x0, y0): where the sheet's corner is. */
+export function lassoPath(pts: readonly number[], w: number, h: number, x0 = 0, y0 = 0): Path2D {
+  const p = new Path2D();
+  for (let i = 0; i + 1 < pts.length; i += 2) {
+    const x = x0 + pts[i]! * w;
+    const y = y0 + pts[i + 1]! * h;
+    if (i) p.lineTo(x, y);
+    else p.moveTo(x, y);
+  }
+  p.closePath();
+  return p;
+}
+
+/**
+ * Where a clipped part shows, painted in black into ctx: the whole part, or its subpart (the faces' triangles,
+ * then each step in order, added or cut), kept inside the part's triangles. w, h: pixels per sheet; (x0, y0):
+ * where the sheet's corner is; edge: the triangles' outline width (seams).
+ */
+export function paintPartArea(
+  ctx: CanvasRenderingContext2D,
+  t: Float32Array,
+  faces: readonly number[] | undefined,
+  steps: readonly SubpartStep[] | undefined,
+  w: number,
+  h: number,
+  x0 = 0,
+  y0 = 0,
+  edge = 1.5,
+): void {
+  const tris = (p: Path2D, c: CanvasRenderingContext2D) => {
+    c.fill(p);
+    if (edge > 0) c.stroke(p);
+  };
+  const setUp = (c: CanvasRenderingContext2D) => {
+    c.fillStyle = '#000';
+    c.strokeStyle = '#000';
+    c.lineWidth = edge;
+    c.lineJoin = 'round';
+  };
+  setUp(ctx);
+  const whole = partPath(t, w, h, x0, y0);
+  if (faces === undefined && steps === undefined) return tris(whole, ctx);
+  const pt = partTris(t);
+  // brushed triangles only: drawn straight in (they are the part's own triangles)
+  if (!steps?.length) {
+    if (faces?.length) tris(partPath(pt.subset(pt.select(faces)), w, h, x0, y0), ctx);
+    return;
+  }
+  // with steps: the subpart apart (cuts take away only from it), kept inside the part, then into ctx
+  const cv = ctx.canvas;
+  const canvasLike = () => {
+    const o = document.createElement('canvas');
+    o.width = cv.width;
+    o.height = cv.height;
+    const c = o.getContext('2d')!;
+    c.setTransform(ctx.getTransform());
+    setUp(c);
+    return { o, c };
+  };
+  const { o: off, c } = canvasLike();
+  if (faces?.length) tris(partPath(pt.subset(pt.select(faces)), w, h, x0, y0), c);
+  for (const st of steps) {
+    c.globalCompositeOperation = st.cut ? 'destination-out' : 'source-over';
+    if ('lasso' in st) c.fill(lassoPath(st.lasso, w, h, x0, y0));
+    else tris(partPath(pt.subset(pt.select(st.tris)), w, h, x0, y0), c);
+  }
+  // the part (filled and edged) on a canvas of its own, then one destination-in with it: a fill and a stroke each
+  // done destination-in would keep only the stroke (the triangle edges)
+  const { o: inside, c: ic } = canvasLike();
+  tris(whole, ic);
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.globalCompositeOperation = 'destination-in';
+  c.drawImage(inside, 0, 0);
+  const keep = ctx.getTransform();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.drawImage(off, 0, 0);
+  ctx.setTransform(keep);
+  off.width = off.height = inside.width = inside.height = 0;
+}
+
+/** A cheap hash of a text (mask cache keys). */
+function hashText(t: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < t.length; i++) h = Math.imul(h ^ t.charCodeAt(i), 16777619);
+  return (h >>> 0).toString(36);
+}
+
+/** A cheap hash of a subpart's points (mask cache keys). */
+function hashPoints(pts: readonly number[]): string {
+  let h = 2166136261;
+  for (const x of pts) h = Math.imul(h ^ Math.round(x * 1e5), 16777619);
+  return (h >>> 0).toString(36);
+}
+
+/** The PartTris of a part's triangle list (made once per list). */
+const partTrisCache = new WeakMap<Float32Array, PartTris>();
+export function partTris(t: Float32Array): PartTris {
+  let p = partTrisCache.get(t);
+  if (!p) partTrisCache.set(t, (p = new PartTris(t)));
   return p;
 }
 
@@ -168,10 +272,17 @@ export interface SkinTextures {
   bg: THREE.Vector3;
   /** Background metallic (x) and roughness (y). */
   bgMR: THREE.Vector2;
+  /** The relief's heights (R raised, G sunk; reliefGlsl.ts makes the normals), whether there is any (1/0), and
+   * its pixels per export pixel. */
+  relief: THREE.Texture;
+  hasRelief: { value: number };
+  reliefK: { value: number };
 }
 
 export class SkinRaster {
   readonly color = document.createElement('canvas');
+  /** The live relief heights (the working size; see updateRelief). */
+  readonly heights = document.createElement('canvas');
   readonly metallic = document.createElement('canvas');
   readonly roughness = document.createElement('canvas');
   /**
@@ -226,7 +337,23 @@ export class SkinRaster {
       roughness: tex(this.roughness),
       bg: new THREE.Vector3(1, 1, 1),
       bgMR: new THREE.Vector2(0, 0),
+      relief: (() => {
+        const t = new THREE.CanvasTexture(this.heights);
+        t.flipY = false;
+        t.colorSpace = THREE.NoColorSpace;
+        t.premultiplyAlpha = false;
+        t.generateMipmaps = false;
+        t.minFilter = t.magFilter = THREE.NearestFilter;
+        t.wrapS = t.wrapT = THREE.RepeatWrapping;
+        return t;
+      })(),
+      hasRelief: { value: 0 },
+      reliefK: { value: 1 },
     };
+    this.heights.getContext('2d', { willReadFrequently: true });
+    this.heights.width = this.heights.height = 1;
+    this.heightsSrc = new THREE.Texture(this.heights);
+    this.heightsSrc.flipY = false;
     // CPU-backed canvases: uploading a GPU-backed 2D canvas to WebGL reads it back first (measured: ~60 ms per frame)
     for (const c of [this.color, this.metallic, this.roughness]) c.getContext('2d', { willReadFrequently: true });
     const src = (c: HTMLCanvasElement) => {
@@ -271,6 +398,7 @@ export class SkinRaster {
     }
     this.shown = { key, layers };
     const clip: PixelRect | undefined = rect && [Math.max(0, Math.floor(rect[0])), Math.max(0, Math.floor(rect[1])), Math.min(w, Math.ceil(rect[2])), Math.min(h, Math.ceil(rect[3]))];
+    this.updateRelief(doc, w, h);
     if (!full && (!clip || clip[2] <= clip[0] || clip[3] <= clip[1])) return; // nothing visible changed
     // a large change is cheaper as one full upload
     if (clip && (clip[2] - clip[0]) * (clip[3] - clip[1]) > w * h * 0.5) full = true;
@@ -295,6 +423,13 @@ export class SkinRaster {
    * holds its own copy). A partial change goes up as a sub-rectangle (texSubImage2D), not the whole canvas.
    */
   upload(renderers: THREE.WebGLRenderer[]): void {
+    const rd = this.reliefDirty;
+    this.reliefDirty = undefined;
+    if (rd === 'full') this.textures.relief.needsUpdate = true;
+    else if (rd) {
+      const region = new THREE.Box2(new THREE.Vector2(rd[0], rd[1]), new THREE.Vector2(rd[2], rd[3]));
+      for (const r of renderers) r.copyTextureToTexture(this.heightsSrc, this.textures.relief, region, new THREE.Vector2(rd[0], rd[1]));
+    }
     const d = this.dirty;
     this.dirty = undefined;
     if (!d) return;
@@ -375,6 +510,7 @@ export class SkinRaster {
   /** Add or replace an image layer's picture; the next render redraws everything (layers using it may be anywhere). */
   setPicture(file: string, pic: SkinPicture): void {
     this.pictures.set(file, pic);
+    this.pictureEpoch++;
     for (const k of [...this.masks.keys()]) if (k.startsWith(`${file}|`)) this.masks.delete(k);
     for (const m of [this.tiles, this.tileCanvases]) for (const k of [...m.keys()]) if (k.startsWith(`${file}|`)) m.delete(k);
     this.shown = undefined;
@@ -383,6 +519,7 @@ export class SkinRaster {
   /** Drop every picture (a new or opened project). */
   clearPictures(): void {
     this.pictures.clear();
+    this.pictureEpoch++;
     this.masks.clear();
     for (const k of [...this.tiles.keys()]) if (!k.startsWith('builtin:')) this.tiles.delete(k);
     for (const k of [...this.tileCanvases.keys()]) if (!k.startsWith('builtin:')) this.tileCanvases.delete(k);
@@ -473,6 +610,7 @@ export class SkinRaster {
   /** Texts are measured with their fonts: when a font arrives, everything is drawn again. */
   fontsChanged(): void {
     this.shown = undefined;
+    this.pictureEpoch++;
   }
 
   private maps(): THREE.Texture[] {
@@ -613,42 +751,325 @@ export class SkinRaster {
       this.clipMasks.clear();
       this.clipMaskSize = size;
     }
-    // one mask per set of parts (the same set in another group shares it)
-    const key = g.clip.parts.join('|');
+    // one mask per set of parts and subparts (the same set in another group shares it)
+    const clip = g.clip;
+    const key = clip.parts.map((p) => (hasSubpart(clip, p) ? `${p}#${hashPoints(clip.faces?.[p] ?? [])}:${hashText(JSON.stringify(clip.steps?.[p] ?? null))}` : p)).join('|');
     let m = this.clipMasks.get(key);
     if (m === undefined) {
-      const tris = g.clip.parts.map((part) => this.clipSource(part)).filter((t): t is Float32Array => !!t && t.length >= 6);
+      const shown = clip.parts.map((part) => [part, this.clipSource(part)] as const).filter((x): x is readonly [string, Float32Array] => !!x[1] && x[1].length >= 6);
       m = null;
-      if (tris.length) {
+      if (shown.length) {
         m = document.createElement('canvas');
         m.width = w;
         m.height = h;
         const c = m.getContext('2d')!;
         // filled, plus a thin edge so the seams between triangles and pieces don't show the background
-        c.fillStyle = '#000';
-        c.strokeStyle = '#000';
-        c.lineWidth = 1.5;
-        c.lineJoin = 'round';
-        for (const t of tris) {
-          const p = partPath(t, w, h);
-          c.fill(p);
-          c.stroke(p);
-        }
+        for (const [part, t] of shown) paintPartArea(c, t, clip.faces?.[part], clip.steps?.[part], w, h);
         this.masksMade++;
+      }
+      // subpart strokes make a new set each time: keep the last few masks only (each is a full-size canvas)
+      while (this.clipMasks.size >= 12) {
+        const [oldKey, old] = this.clipMasks.entries().next().value!;
+        if (old) old.width = old.height = 0;
+        this.clipMasks.delete(oldKey);
       }
       this.clipMasks.set(key, m);
     }
     return m ?? undefined;
   }
 
+  // ---------------------------------------------------------------- relief (heights; the views make the normals)
+
+  /** How many times the live relief was worked out (tests). */
+  reliefMade = 0;
+
+  /**
+   * The live relief heights (R raised, G sunk; the shaders turn them into normals, reliefGlsl.ts) at the working
+   * size, worked out again only where a relief layer changed (its old and new bounds), like the colour maps.
+   */
+  private updateRelief(doc: SkinDoc, w: number, h: number): void {
+    // each relief layer as drawn now (with its groups' settings) and where it can reach
+    const now = new Map<string, { json: string; bounds?: PixelRect }>();
+    const visit = (ls: SkinLayer[], chain: string, reach: SkinLayer | undefined, at: string) => {
+      ls.forEach((l, i) => {
+        if (!l.visible || l.opacity <= 0) return;
+        // inside a repeated group, its copies reach as far as the group does
+        const r = reach ?? (l.type === 'group' && l.repeat && l.repeat.count > 1 ? l : undefined);
+        if (l.type === 'group') {
+          const { children, ...own } = l;
+          visit(children, `${chain}/${JSON.stringify(own)}`, r, `${at}/${i}`);
+        } else if (l.material.relief && l.material.relief.height !== 0) {
+          const bb = layerBounds(r ?? l, w, h);
+          now.set(`${at}/${i}:${l.id}`, { json: `${chain}\n${JSON.stringify(l)}`, bounds: bb && [bb[0] - 2, bb[1] - 2, bb[2] + 2, bb[3] + 2] });
+        }
+      });
+    };
+    visit(doc.layers, '', undefined, '');
+    const size = `${w}x${h}|${this.pictureEpoch}`;
+    const was = this.reliefShown;
+    this.reliefShown = { size, layers: now };
+    const any = now.size > 0;
+    this.textures.hasRelief.value = any ? 1 : 0;
+    this.textures.reliefK.value = w / doc.width;
+    if (!any) {
+      if (this.heights.width !== 1) {
+        this.heights.width = this.heights.height = 1;
+        this.textures.relief.dispose();
+        this.reliefDirty = undefined;
+      }
+      return;
+    }
+    let full = !was || was.size !== size || this.heights.width !== w || this.heights.height !== h;
+    let rect: PixelRect | undefined;
+    if (!full) {
+      for (const [id, n] of now) {
+        const o = was!.layers.get(id);
+        if (o && o.json === n.json) continue;
+        rect = unionRect(unionRect(rect, o?.bounds), n.bounds);
+      }
+      for (const [id, o] of was!.layers) if (!now.has(id)) rect = unionRect(rect, o.bounds);
+      if (!rect) return;
+      rect = [Math.max(0, Math.floor(rect[0])), Math.max(0, Math.floor(rect[1])), Math.min(w, Math.ceil(rect[2])), Math.min(h, Math.ceil(rect[3]))];
+      if (rect[2] <= rect[0] || rect[3] <= rect[1]) return;
+      if ((rect[2] - rect[0]) * (rect[3] - rect[1]) > w * h * 0.5) full = true;
+    }
+    if (this.heights.width !== w || this.heights.height !== h) {
+      this.heights.width = w;
+      this.heights.height = h;
+      this.textures.relief.dispose();
+    }
+    const area: PixelRect = full ? [0, 0, w, h] : rect!;
+    const aw = area[2] - area[0];
+    const ah = area[3] - area[1];
+    const hf = this.heightField(doc, w, h, area);
+    const ctx = this.heights.getContext('2d')!;
+    const img = ctx.createImageData(aw, ah);
+    const d = img.data;
+    for (let i = 0, o = 0; i < hf.up.length; i++, o += 4) {
+      d[o] = hf.up[i]!;
+      d[o + 1] = hf.down[i]!;
+      d[o + 3] = 255;
+    }
+    ctx.putImageData(img, area[0], area[1]);
+    this.reliefDirty = full || this.reliefDirty === 'full' ? 'full' : unionRect(this.reliefDirty, area);
+    this.reliefMade++;
+    this.lastRelief = full ? 'full' : area;
+  }
+  /** Source wrapper of the heights canvas for partial uploads (never rendered). */
+  private heightsSrc!: THREE.Texture;
+  /** The relief layers last drawn (see updateRelief), the area of the heights not yet on the GPU. */
+  private reliefShown: { size: string; layers: Map<string, { json: string; bounds?: PixelRect }> } | undefined;
+  private reliefDirty: PixelRect | 'full' | undefined;
+  /** The area the last relief update redrew (tests: a small change must not redo the whole sheet). */
+  lastRelief: PixelRect | 'full' | undefined;
+
+  /** Pictures and fonts arriving change what relief layers draw. */
+  private pictureEpoch = 0;
+
+  /**
+   * Scratch canvases for the relief, kept and reused (a canvas made per frame costs, and the browser puts new
+   * canvases on the GPU, where every read back stalls): CPU-backed, grown as needed, cleared for each use.
+   */
+  private readonly scratch = new Map<string, { c: HTMLCanvasElement; x: CanvasRenderingContext2D }>();
+  private scratchOf(name: string, w: number, h: number): { c: HTMLCanvasElement; x: CanvasRenderingContext2D } {
+    let s = this.scratch.get(name);
+    if (!s) {
+      const c = document.createElement('canvas');
+      s = { c, x: c.getContext('2d', { willReadFrequently: true })! };
+      this.scratch.set(name, s);
+    }
+    if (s.c.width < w || s.c.height < h) {
+      s.c.width = Math.max(s.c.width, w);
+      s.c.height = Math.max(s.c.height, h);
+    }
+    const x = s.x;
+    x.setTransform(1, 0, 0, 1, 0, 0);
+    x.globalAlpha = 1;
+    x.globalCompositeOperation = 'source-over';
+    x.filter = 'none';
+    x.clearRect(0, 0, w, h);
+    return s;
+  }
+  /** Let the scratch canvases go (after an export: they grew to the export size). */
+  private releaseScratch(): void {
+    for (const s of this.scratch.values()) s.c.width = s.c.height = 0;
+    this.scratch.clear();
+  }
+  /** CPU copies of the draw-on-part masks for the relief (one read back per mask, not one per frame). */
+  private readonly maskCopies = new WeakMap<HTMLCanvasElement, HTMLCanvasElement>();
+  private cpuMask(mask: HTMLCanvasElement): HTMLCanvasElement {
+    let c = this.maskCopies.get(mask);
+    if (!c || c.width !== mask.width || c.height !== mask.height) {
+      c = document.createElement('canvas');
+      c.width = mask.width;
+      c.height = mask.height;
+      c.getContext('2d', { willReadFrequently: true })!.drawImage(mask, 0, 0);
+      this.maskCopies.set(mask, c);
+    }
+    return c;
+  }
+
+  /**
+   * The relief's heights in `area` of a w×h sheet (k = w / export width), in steps of HEIGHT_STEPS per relief
+   * unit, raised (`up`) and sunk (`down`, as depth) apart, so each step's wall can be put on the side of the layer
+   * that makes it: each relief layer's coverage with its bevel inside the outline, times its tile, its height and
+   * its groups' opacity, clipped by its groups' parts and fades; raised and sunk layers added up separately.
+   */
+  heightField(doc: SkinDoc, w: number, h: number, area: PixelRect = [0, 0, w, h]): { up: Uint8Array; down: Uint8Array } {
+    const k = w / doc.width;
+    const aw = area[2] - area[0];
+    const ah = area[3] - area[1];
+    const found: Array<{ leaf: SkinLeaf; chain: SkinGroup[] }> = [];
+    const visit = (ls: SkinLayer[], chain: SkinGroup[]) => {
+      for (const l of ls) {
+        if (!l.visible || l.opacity <= 0) continue;
+        if (l.type === 'group') {
+          if (l.repeat && l.repeat.count > 1) {
+            // a repeated group: its copies, moved like drawOne does
+            for (let i = 0; i < l.repeat.count; i++) {
+              const c = structuredClone(l);
+              delete c.repeat;
+              if (i) translateLayer(c, i * l.repeat.step[0] * w, i * l.repeat.step[1] * h, w, h);
+              visit(c.children, [...chain, c]);
+            }
+          } else visit(l.children, [...chain, l]);
+        } else if (l.material.relief && l.material.relief.height !== 0) found.push({ leaf: l, chain });
+      }
+    };
+    visit(doc.layers, []);
+    const out = { up: new Uint8Array(aw * ah), down: new Uint8Array(aw * ah) };
+    if (!found.length || aw <= 0 || ah <= 0) return out;
+    for (const sign of [1, -1]) {
+      const layers = found.filter((f) => Math.sign(f.leaf.material.relief!.height) === sign);
+      if (!layers.length) continue;
+      const { x: actx } = this.scratchOf('acc', aw, ah);
+      actx.fillStyle = '#000';
+      actx.fillRect(0, 0, aw, ah);
+      actx.translate(-area[0], -area[1]);
+      let drew = false;
+      for (const f of layers) drew = this.drawRelief(f.leaf, f.chain, actx, w, h, k, area) || drew;
+      if (!drew) continue;
+      actx.setTransform(1, 0, 0, 1, 0, 0);
+      const d = actx.getImageData(0, 0, aw, ah).data;
+      const f = sign > 0 ? out.up : out.down;
+      for (let i = 0; i < f.length; i++) f[i] = d[i * 4]!;
+    }
+    return out;
+  }
+
+  /** One relief layer added onto the accumulator (black = 0, 255 = RELIEF_MAX units, 'lighter'). False: nothing drawn. */
+  private drawRelief(leaf: SkinLeaf, chain: SkinGroup[], actx: CanvasRenderingContext2D, w: number, h: number, k: number, area: PixelRect): boolean {
+    const r = leaf.material.relief!;
+    const b = layerBounds(leaf, w, h);
+    if (!b) return false;
+    const blur = (r.edge * k) / 2;
+    // the bevel lies inside the outline: no margin needed beyond antialiasing; only the area being redrawn, plus
+    // what the blur reaches into it from outside
+    const m = 2;
+    const reach = Math.ceil(blur * 3) + 2;
+    const x0 = Math.max(0, Math.floor(b[0]) - m, area[0] - reach);
+    const y0 = Math.max(0, Math.floor(b[1]) - m, area[1] - reach);
+    const x1 = Math.min(w, Math.ceil(b[2]) + m, area[2] + reach);
+    const y1 = Math.min(h, Math.ceil(b[3]) + m, area[3] + reach);
+    if (x1 <= x0 || y1 <= y0) return false;
+    const rw = x1 - x0;
+    const rh = y1 - y0;
+    // the layer's coverage (its own opacity and repeats included), without its fade (that comes after the bevel)
+    const { x: sctx } = this.scratchOf('shape', rw, rh);
+    sctx.translate(-x0, -y0);
+    const plain = structuredClone(leaf);
+    delete plain.fade;
+    this.drawOne(plain, 'color', sctx, w, h, 'grey', k);
+    sctx.setTransform(1, 0, 0, 1, 0, 0);
+    const cov = sctx.getImageData(0, 0, rw, rh).data;
+    // the profile: 0 at the outline rising to 1 within `edge` inside it (never outside): the coverage, capped by
+    // 2b - 1 where b is the coverage blurred (0.5 on the outline, ~1 at the edge width in)
+    const n = rw * rh;
+    const alpha = new Uint8Array(n);
+    for (let i = 0; i < n; i++) alpha[i] = cov[i * 4 + 3]!;
+    const blurred = blur > 0.05 ? blurAlpha(alpha, rw, rh, blur) : undefined;
+    const { c: off, x: octx } = this.scratchOf('off', rw, rh);
+    const img = octx.createImageData(rw, rh);
+    const d = img.data;
+    for (let i = 0, o = 0; i < n; i++, o += 4) {
+      const a = alpha[i]!;
+      d[o] = d[o + 1] = d[o + 2] = 255;
+      d[o + 3] = blurred ? Math.min(a, Math.max(0, 2 * blurred[i]! - 255)) : a;
+    }
+    octx.putImageData(img, 0, 0);
+    octx.translate(-x0, -y0);
+    // its height: white, or the tile's brightness
+    octx.globalCompositeOperation = 'source-in';
+    octx.fillStyle = this.reliefFill(octx, r, leaf.material.pattern, k);
+    octx.fillRect(x0, y0, rw, rh);
+    // the fades and parts of the layer and its groups, innermost first
+    let opacity = 1;
+    octx.globalCompositeOperation = 'destination-in';
+    for (const l of [leaf, ...[...chain].reverse()]) {
+      if (l.fade) {
+        const f = l.fade;
+        const g = octx.createLinearGradient(f.from[0] * w, f.from[1] * h, f.to[0] * w, f.to[1] * h);
+        for (const [at, op] of f.stops) g.addColorStop(Math.min(1, Math.max(0, at)), `rgba(0,0,0,${Math.min(1, Math.max(0, op))})`);
+        octx.fillStyle = g;
+        octx.fillRect(x0, y0, rw, rh);
+      }
+      if (l.type !== 'group') continue;
+      opacity *= l.opacity;
+      // the part masks at the size they are kept at (the working size; the export's while exporting), scaled
+      const [mw, mh] = this.clipMaskSize ? (this.clipMaskSize.split('x').map(Number) as [number, number]) : [w, h];
+      const mask = this.clipMask(l, mw, mh);
+      if (mask) {
+        const sx = mw / w;
+        const sy = mh / h;
+        octx.save();
+        octx.setTransform(1, 0, 0, 1, 0, 0);
+        octx.drawImage(this.cpuMask(mask), x0 * sx, y0 * sy, rw * sx, rh * sy, 0, 0, rw, rh);
+        octx.restore();
+      }
+    }
+    actx.globalCompositeOperation = 'lighter';
+    actx.globalAlpha = Math.min(1, (Math.abs(r.height) * opacity) / RELIEF_MAX);
+    actx.drawImage(off, 0, 0, rw, rh, x0, y0, rw, rh);
+    actx.globalAlpha = 1;
+    actx.globalCompositeOperation = 'source-over';
+    return true;
+  }
+
+  /** What a relief layer's coverage is filled with: white, or its tile in grey (anchored at the image corner). */
+  private reliefFill(ctx: CanvasRenderingContext2D, r: SkinRelief, fillPattern: SkinPattern | undefined, k: number): string | CanvasPattern {
+    const p = r.source === 'tile' ? r.tile : r.source === 'pattern' ? fillPattern : undefined;
+    const t = p && this.tileOf({ ...p, to: { color: '#ffffff', metallic: 1, roughness: 1 } });
+    if (!p || !t) return '#fff';
+    const key = `${p.tile}|${p.normalize}|relief`;
+    let c = this.tileCanvases.get(key);
+    if (!c) {
+      c = document.createElement('canvas');
+      c.width = t.w;
+      c.height = t.h;
+      const tc = c.getContext('2d')!;
+      const img = tc.createImageData(t.w, t.h);
+      for (let i = 0; i < t.v.length; i++) {
+        const v = Math.round(Math.min(1, Math.max(0, t.v[i]!)) * 255);
+        img.data.set([v, v, v, 255], i * 4);
+      }
+      tc.putImageData(img, 0, 0);
+      this.tileCanvases.set(key, c);
+    }
+    const pat = ctx.createPattern(c, 'repeat')!;
+    const s = (p.size * k) / t.w;
+    ctx.imageSmoothingEnabled = s < 1;
+    pat.setTransform(new DOMMatrix().rotate((p.rotation * 180) / Math.PI).scale(s, s));
+    return pat;
+  }
+
   /** Rasterize the document at its export size and encode each map as PNG (one canvas at a time, to bound memory). */
-  async exportPngs(doc: SkinDoc, data: DataMode): Promise<Array<{ map: SkinMap; bytes: Uint8Array }>> {
+  async exportPngs(doc: SkinDoc, data: DataMode): Promise<Array<{ map: SkinExportMap; bytes: Uint8Array }>> {
     const c = document.createElement('canvas');
     c.width = doc.width;
     c.height = doc.height;
     const ctx = c.getContext('2d');
     if (!ctx) throw new Error(`no 2D canvas of ${doc.width}×${doc.height} available`);
-    const out: Array<{ map: SkinMap; bytes: Uint8Array }> = [];
+    const out: Array<{ map: SkinExportMap; bytes: Uint8Array }> = [];
     try {
       for (const map of SKIN_MAPS) {
         ctx.clearRect(0, 0, doc.width, doc.height);
@@ -656,6 +1077,18 @@ export class SkinRaster {
         const blob = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/png'));
         if (!blob) throw new Error(`could not encode the ${map} map (${doc.width}×${doc.height})`);
         out.push({ map, bytes: new Uint8Array(await blob.arrayBuffer()) });
+      }
+      // the relief as a normal map, at the export size
+      if (hasRelief(doc)) {
+        const heights = this.heightField(doc, doc.width, doc.height);
+        this.releaseScratch();
+        const img = ctx.createImageData(doc.width, doc.height);
+        normalBytes(heights.up, heights.down, doc.width, doc.height, 1, img.data);
+        ctx.globalCompositeOperation = 'copy';
+        ctx.putImageData(img, 0, 0);
+        const blob = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/png'));
+        if (!blob) throw new Error(`could not encode the normal map (${doc.width}×${doc.height})`);
+        out.push({ map: 'normal', bytes: new Uint8Array(await blob.arrayBuffer()) });
       }
     } finally {
       c.width = c.height = 0;

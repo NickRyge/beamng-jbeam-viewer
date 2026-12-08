@@ -85,6 +85,12 @@ src/
                             <name>/renders/), write an export into
                             <project dir>/<name>/ after checking PNG sizes and the "never over a used texture" guard;
                             ImageStore (picture bytes of image layers: unique names, write to / read from <name>/images/)
+  skin/relief.ts            Relief (pure): heights -> normal map bytes (normalBytes; RELIEF_MAX, HEIGHT_STEPS), blurAlpha (the bevel's
+                            Gaussian as 3 box blurs); webview/reliefGlsl.ts: the same normal rule in GLSL for the live views; the heights are drawn
+                            by SkinRaster.heightField (webview/skinEdit.ts); the format is material.relief (project.ts)
+  skin/subpart.ts           Mesh subparts (pure): a clip's chosen triangles kept as skin-UV centroids (triKey); PartTris (find the
+                            triangles of stored points, brush hits, linked pieces, subset); mirrorPoints. Lasso/brush steps
+                            are SubpartStep in project.ts; mirrorLasso in mirror.ts; drawn by paintPartArea (webview/skinEdit.ts)
   skin/guides.ts            Guides on the flat skin (pure): SkinGuide {id, at, angle}, snapDelta (where a move lands: nearest guide,
                             or two guides' crossing), snapTurn (a turn that lines an edge up with a guide), snapPointsOf (box edges + centre), guideAt, parseGuide, rulerStep
   skin/agentOps.ts          Agent operations on a skin document (pure): applyAgentOps (the edit_skin ops on a copy, checked by
@@ -135,6 +141,8 @@ src/
                             (fill, pattern, fade, repeat, opacity, placement in export pixels; image tint; fold, resize)
     skinLayout.ts           Skin mode layout: car | tool rail | flat skin | layers dock; the two draggable dividers
                             (CSS variables, car share kept as a fraction, remembered in local storage), top bar height
+    facePick.ts             Subpart brush on the car: FacePicker draws a part's triangles as ids behind the car (depth only)
+                            offscreen and reads the visible ones under a round brush
     locate.ts               Skin editor "where is this?" markers (blinking ring sprites, on top) for the car and the flat
                             view; the lookups are MeshLayer.skinUvAt (car hit -> skin UV) and skinPointsAt (UV -> car spots); skinMirrorPieces
                             (the skin sheet's pieces, the piece at a UV, each piece's placement onto its partner piece)

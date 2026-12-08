@@ -7,6 +7,7 @@ import { LocateMarkers } from './locate';
 import type { SkinPart } from './meshes';
 import type { SkinTextures } from './skinEdit';
 import { makeTexture, textureCaps } from './textures';
+import { RELIEF_GLSL } from './reliefGlsl';
 
 const VERT = /* glsl */ `
 varying vec2 vUv;
@@ -27,8 +28,11 @@ uniform float refOpacity;
 // the layers are premultiplied raw sRGB over transparency; the background is blended in here (like the 2D canvas)
 uniform vec3 skinBg;
 uniform vec2 skinBgMR;
+// relief: the heights, turned into a normal (x = +u, y = +v down the image)
+${RELIEF_GLSL}
+uniform float hasRelief;
 vec4 skinAt(vec2 t, float shade) {
-  if (channel > 0.5) {
+  if (channel > 0.5 && channel < 2.5) {
     // data maps: the raw value as grey (what the game reads from .r)
     vec4 d = channel < 1.5 ? texture2D(metallicTex, t) : texture2D(roughnessTex, t);
     float v = (channel < 1.5 ? skinBgMR.x : skinBgMR.y) * (1.0 - d.a) + d.r;
@@ -37,6 +41,12 @@ vec4 skinAt(vec2 t, float shade) {
   vec4 c = texture2D(colorTex, t);
   vec3 col = sRGBTransferEOTF(vec4(skinBg * (1.0 - c.a) + c.rgb, 1.0)).rgb;
   if (hasRef > 0.5) col = mix(col, texture2D(refTex, t).rgb, refOpacity);
+  if (channel > 2.5) {
+    // relief view: the colour lit from the top left by the relief (flat skin = as it is)
+    vec3 n = hasRelief > 0.5 ? reliefNormal(t) : vec3(0.0, 0.0, 1.0);
+    vec3 L = normalize(vec3(-0.5, -0.6, 0.62));
+    col *= clamp(0.3 + 0.7 * max(dot(n, L), 0.0) / L.z, 0.0, 1.6);
+  }
   return linearToOutputTexel(vec4(col * mix(0.3, 1.0, shade), 1.0));
 }`;
 
@@ -140,6 +150,30 @@ export class SkinView {
   private meshTris = new Map<string, Float32Array>();
   private hoverMesh: string | undefined;
   private highlight: THREE.LineSegments | undefined;
+  /**
+   * Mesh subpart brush (Draw on part → Subpart): a left press/drag paints triangles (Shift: takes them off),
+   * Shift+wheel sizes the brush, a double-click takes the linked piece. Reported in skin UV (v down) with the
+   * radius in sheet heights.
+   */
+  brushOn = false;
+  /** brush radius in CSS pixels (shared with the car) */
+  brushPx = 24;
+  onBrush: (u: number, v: number, r: number, phase: 'down' | 'move' | 'up', remove: boolean) => void = () => undefined;
+  onBrushLinked: (u: number, v: number, remove: boolean) => void = () => undefined;
+  onBrushSize: (px: number) => void = () => undefined;
+  /**
+   * Mesh subpart lasso (flat skin only): drag draws freehand and closes on release; clicks place points, closed by
+   * a click on the first point, a double-click or Enter (finishLasso). Shift at the start: a cut. Reported in skin
+   * UV (u, v, ...).
+   */
+  lassoOn = false;
+  onLasso: (pts: number[], cut: boolean) => void = () => undefined;
+  private lasso: { pts: number[]; cut: boolean; free: boolean } | undefined;
+  private lassoPress: { x: number; y: number; first: boolean; dragged: boolean } | undefined;
+  private lassoHover: [number, number] | undefined;
+  private brushRing: THREE.LineLoop | undefined;
+  private brushAt: [number, number] | undefined;
+  private readonly subOverlay = new THREE.Group();
   /** Ctrl+click on the image: the skin UV clicked (0..1, v down like the PNGs). */
   onLocate: (uv: [number, number]) => void = () => undefined;
   /** "Where is this?" markers (docs/texture-editor-spec.md section 3). */
@@ -160,6 +194,9 @@ export class SkinView {
       roughnessTex: { value: sources.roughness },
       skinBg: { value: sources.bg },
       skinBgMR: { value: sources.bgMR },
+      reliefTex: { value: sources.relief },
+      reliefK: sources.reliefK,
+      hasRelief: sources.hasRelief,
       refTex: { value: new THREE.Texture() },
       channel: { value: 0 },
       hasRef: { value: 0 },
@@ -173,6 +210,8 @@ export class SkinView {
     this.cover.renderOrder = 1;
     this.scene.add(this.cover);
     this.scene.add(this.locate.group);
+    this.subOverlay.renderOrder = 4;
+    this.scene.add(this.subOverlay);
     this.setAspect(2);
     this.attachPanZoom();
   }
@@ -186,6 +225,7 @@ export class SkinView {
     this.quad.geometry = new THREE.PlaneGeometry(aspect, 1).translate(aspect / 2, -0.5, 0);
     if (this.lines) this.lines.scale.set(aspect, 1, 1);
     if (this.highlight) this.highlight.scale.set(aspect, 1, 1);
+    this.subOverlay.scale.set(aspect, 1, 1);
     this.fit();
   }
 
@@ -335,6 +375,98 @@ export class SkinView {
   /** The highlighted mesh (tests). */
   hovered(): string | undefined {
     return this.hoverMesh;
+  }
+
+  /**
+   * The subpart being brushed: the part's triangles outlined, the chosen ones filled yellow (undefined: off).
+   * Triangles are drawn in the 0..1 tile, like the mask.
+   */
+  setSubpart(part: Float32Array | undefined): void {
+    for (const c of [...this.subOverlay.children]) {
+      this.subOverlay.remove(c);
+      const o = c as THREE.LineSegments;
+      o.geometry.dispose();
+      (o.material as THREE.Material).dispose();
+    }
+    if (!part) return;
+    const n = Math.floor(part.length / 6);
+    const pos = new Float32Array(n * 18);
+    let j = 0;
+    for (let i = 0; i < n; i++) {
+      const o = i * 6;
+      const ox = Math.floor((part[o]! + part[o + 2]! + part[o + 4]!) / 3);
+      const oy = Math.floor((part[o + 1]! + part[o + 3]! + part[o + 5]!) / 3);
+      const p = [0, 2, 4].map((k) => [part[o + k]! - ox, -(part[o + k + 1]! - oy), 0.03] as const);
+      for (const [a, b] of [[0, 1], [1, 2], [2, 0]] as const) {
+        pos.set(p[a]!, (j += 3) - 3);
+        pos.set(p[b]!, (j += 3) - 3);
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    this.subOverlay.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0xffd700, transparent: true, opacity: 0.35, depthTest: false })));
+  }
+
+  /** The lasso being drawn (points so far, the pointer, whether it cuts), for the overlay; undefined: none. */
+  lassoDraft(): { pts: number[]; hover?: [number, number]; cut: boolean } | undefined {
+    return this.lasso && { pts: this.lasso.pts, hover: this.lasso.free ? undefined : this.lassoHover, cut: this.lasso.cut };
+  }
+  /** Esc: drop the lasso being drawn (false: there is none). */
+  cancelLasso(): boolean {
+    if (!this.lasso) return false;
+    this.lasso = undefined;
+    this.lassoPress = undefined;
+    return true;
+  }
+  /** Backspace: drop the last clicked point (false: no lasso). */
+  popLassoPoint(): boolean {
+    if (!this.lasso) return false;
+    this.lasso.pts.splice(-2, 2);
+    if (!this.lasso.pts.length) this.lasso = undefined;
+    return true;
+  }
+  /** Enter / double-click: close the lasso (3 points or more; fewer: dropped). False: no lasso. */
+  finishLasso(): boolean {
+    const l = this.lasso;
+    if (!l) return false;
+    this.lasso = undefined;
+    this.lassoPress = undefined;
+    // points closer than a pixel on screen to the one before are one point (a double-click's second press)
+    const k = this.screenMap().k;
+    const pts: number[] = [];
+    for (let i = 0; i + 1 < l.pts.length; i += 2) {
+      const n = pts.length;
+      if (n && Math.hypot((l.pts[i]! - pts[n - 2]!) * this.aspect * k, (l.pts[i + 1]! - pts[n - 1]!) * k) < 1) continue;
+      pts.push(Math.round(l.pts[i]! * 1e5) / 1e5, Math.round(l.pts[i + 1]! * 1e5) / 1e5);
+    }
+    if (pts.length >= 6) this.onLasso(pts, l.cut);
+    return true;
+  }
+
+  /** The brush ring at the pointer (in view units: it stays the same size on screen). */
+  private updateBrushRing(): void {
+    if (!this.brushOn || !this.brushAt) {
+      if (this.brushRing) this.brushRing.visible = false;
+      return;
+    }
+    if (!this.brushRing) {
+      const pts: number[] = [];
+      for (let i = 0; i < 48; i++) pts.push(Math.cos((i / 48) * Math.PI * 2), Math.sin((i / 48) * Math.PI * 2), 0.05);
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+      this.brushRing = new THREE.LineLoop(g, new THREE.LineBasicMaterial({ color: 0xffffff, depthTest: false }));
+      this.brushRing.renderOrder = 6;
+      this.scene.add(this.brushRing);
+    }
+    const r = this.brushPx / this.screenMap().k;
+    this.brushRing.visible = true;
+    this.brushRing.position.set(this.brushAt[0] * this.aspect, -this.brushAt[1], 0);
+    this.brushRing.scale.set(r, r, 1);
+  }
+
+  /** The brush radius in sheet heights (what onBrush reports). */
+  brushRadius(): number {
+    return this.brushPx / this.screenMap().k;
   }
 
   setCoverage(parts: SkinPart[]): void {
@@ -583,6 +715,7 @@ export class SkinView {
     Object.assign(this.camera, { left: this.view.x - halfW, right: this.view.x + halfW, top: this.view.y + halfH, bottom: this.view.y - halfH });
     this.camera.updateProjectionMatrix();
     this.locate.update(this.view.height * 0.05);
+    this.updateBrushRing();
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -625,7 +758,39 @@ export class SkinView {
 
   private attachPanZoom(): void {
     let drag: { x: number; y: number; vx: number; vy: number } | undefined;
+    let painting: { remove: boolean } | undefined;
     this.canvas.addEventListener('pointerdown', (e) => {
+      if (this.lassoOn && e.button === 0 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.stopImmediatePropagation();
+        e.preventDefault();
+        const [u, v] = this.toUV(e.clientX, e.clientY);
+        this.canvas.setPointerCapture(e.pointerId);
+        if (!this.lasso) {
+          this.lasso = { pts: [u, v], cut: e.shiftKey, free: false };
+          this.lassoPress = { x: e.clientX, y: e.clientY, first: true, dragged: false };
+          return;
+        }
+        // a click on the first point closes it
+        const [fx, fy] = this.toClient(this.lasso.pts[0]!, this.lasso.pts[1]!);
+        if (this.lasso.pts.length >= 6 && Math.hypot(e.clientX - fx, e.clientY - fy) <= 8) {
+          this.finishLasso();
+          return;
+        }
+        this.lasso.pts.push(u, v);
+        this.lassoPress = { x: e.clientX, y: e.clientY, first: false, dragged: false };
+        return;
+      }
+      if (this.brushOn && e.button === 0 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        // the brush owns the left button: the drawing tools (registered after this) never see it
+        e.stopImmediatePropagation();
+        e.preventDefault();
+        const [u, v] = this.toUV(e.clientX, e.clientY);
+        painting = { remove: e.shiftKey };
+        this.brushAt = [u, v];
+        this.canvas.setPointerCapture(e.pointerId);
+        this.onBrush(u, v, this.brushRadius(), 'down', painting.remove);
+        return;
+      }
       if (this.pickMesh && e.button === 0 && !e.ctrlKey && !e.metaKey && !e.altKey) {
         // the pick mode owns the left click: the drawing tools (registered after this) never see it
         e.stopImmediatePropagation();
@@ -649,6 +814,30 @@ export class SkinView {
       }
     });
     this.canvas.addEventListener('pointermove', (e) => {
+      if (this.lassoOn) {
+        this.lassoHover = this.toUV(e.clientX, e.clientY);
+        const p = this.lassoPress;
+        if (p && this.lasso && e.buttons & 1) {
+          e.stopImmediatePropagation();
+          // dragging adds points along the way (freehand), one every 3 screen pixels
+          const n = this.lasso.pts.length;
+          const [lx, ly] = this.toClient(this.lasso.pts[n - 2]!, this.lasso.pts[n - 1]!);
+          if (Math.hypot(e.clientX - lx, e.clientY - ly) >= 3) {
+            this.lasso.pts.push(...this.lassoHover);
+            p.dragged = true;
+            if (p.first) this.lasso.free = true;
+          }
+        }
+        return;
+      }
+      if (this.brushOn) {
+        const [u, v] = this.toUV(e.clientX, e.clientY);
+        this.brushAt = [u, v];
+        if (painting) {
+          e.stopImmediatePropagation();
+          this.onBrush(u, v, this.brushRadius(), 'move', painting.remove);
+        }
+      }
       if (this.pickMesh && !drag) {
         const [u, v] = this.toUV(e.clientX, e.clientY);
         this.setHover(this.meshAt(u, v));
@@ -658,12 +847,48 @@ export class SkinView {
       this.view.x = drag.vx - (e.clientX - drag.x) * s;
       this.view.y = drag.vy + (e.clientY - drag.y) * s;
     });
-    this.canvas.addEventListener('pointerup', () => (drag = undefined));
+    this.canvas.addEventListener('pointerup', (e) => {
+      drag = undefined;
+      if (this.lassoPress) {
+        e.stopImmediatePropagation();
+        const p = this.lassoPress;
+        this.lassoPress = undefined;
+        // a lasso begun with a drag is freehand: it closes on release
+        if (p.first && p.dragged) this.finishLasso();
+        return;
+      }
+      if (!painting) return;
+      e.stopImmediatePropagation();
+      const [u, v] = this.toUV(e.clientX, e.clientY);
+      const remove = painting.remove;
+      painting = undefined;
+      this.onBrush(u, v, this.brushRadius(), 'up', remove);
+    });
+    this.canvas.addEventListener('pointerleave', () => (this.brushAt = undefined));
+    this.canvas.addEventListener('dblclick', (e) => {
+      if (this.lassoOn && e.button === 0) {
+        e.stopImmediatePropagation();
+        e.preventDefault();
+        this.finishLasso();
+        return;
+      }
+      if (!this.brushOn || e.button !== 0) return;
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      const [u, v] = this.toUV(e.clientX, e.clientY);
+      this.onBrushLinked(u, v, e.shiftKey);
+    });
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     this.canvas.addEventListener(
       'wheel',
       (e) => {
         e.preventDefault();
+        // the subpart brush: Shift+wheel sizes it (some systems turn Shift+wheel into a sideways scroll)
+        if (this.brushOn && e.shiftKey) {
+          e.stopImmediatePropagation();
+          this.onBrushSize(this.brushPx * Math.exp(-(e.deltaY || e.deltaX) * 0.0015));
+          return;
+        }
         // zoom around the pointer
         const [u, v] = this.toUV(e.clientX, e.clientY);
         const k = Math.exp(e.deltaY * 0.0015);

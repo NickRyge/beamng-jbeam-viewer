@@ -56,6 +56,12 @@ Most designs are the same on the left and right side. Then:
 - **group**: \`{ type: "group", name, children: [...], clip?: { parts: ["door_FL", "door_RL"] } }\`. A group with a
   **clip** shows only on those parts: the easiest way to colour a whole panel is a big rectangle inside a group
   clipped to that part (the rectangle can spill over; the clip trims it to the part's exact outline).
+  A clip may also have **faces** and **steps** (shown to you as "subpart: ..." counts): the user chose only part
+  of that mesh with the editor's Subpart brush and lasso. Leave them alone; changing \`clip.parts\` keeps them
+  for the parts that stay.
+- **relief** (in a material): \`{ source: "shape" | "pattern" | "tile", height: -1..1, edge: px, tile? }\` raises the
+  layer like a thick sticker (height > 0) or sinks it like an engraving (< 0); the export writes a normal map.
+  Use it sparingly (badges, embossed lettering), and only when asked for depth.
 - **fade** \`{ from: [u, v], to: [u, v], stops: [[0, 1], [1, 0]] }\`: opacity along a line ([position 0..1, opacity]).
 - **repeat** \`{ count: 10, step: [du, dv] }\`: the layer drawn count times, each copy step further on (tick rows).
 - **pattern** (in a material) \`{ tile: "builtin:prism"|"builtin:dots"|"builtin:lines"|"builtin:noise", size: 10,

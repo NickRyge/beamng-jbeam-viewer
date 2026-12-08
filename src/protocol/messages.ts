@@ -3,7 +3,7 @@
  * Both sides import this file. Bump PROTOCOL_VERSION on breaking changes.
  */
 import type { AllPartPairs, PartPairs } from '../skin/partPairs';
-import type { DataMode, SkinDoc, SkinHistory, SkinMap, SkinPreset } from '../skin/project';
+import type { DataMode, SkinDoc, SkinExportMap, SkinHistory, SkinMap, SkinPreset } from '../skin/project';
 import type { FontListEntry } from '../skin/fonts';
 
 export const PROTOCOL_VERSION = 11;
@@ -393,4 +393,4 @@ export type WebviewToHost =
   /** Write rendered pictures (the flat skin, the car from fixed cameras) into the project's <name>/renders/ folder. */
   | { type: 'skin/render'; path: string; files: Array<{ name: string; bytes: Uint8Array }> }
   /** Write the rasterized maps (PNG bytes) into the saved project's export folder. */
-  | { type: 'skin/export'; path: string; doc: SkinDoc; data: DataMode; files: Array<{ map: SkinMap; bytes: Uint8Array }> };
+  | { type: 'skin/export'; path: string; doc: SkinDoc; data: DataMode; files: Array<{ map: SkinExportMap; bytes: Uint8Array }> };

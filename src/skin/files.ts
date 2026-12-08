@@ -15,7 +15,7 @@ import {
   SKIN_MAPS,
   type SkinDoc,
   type SkinHistory,
-  type SkinMap,
+  type SkinExportMap,
 } from './project';
 
 /**
@@ -176,7 +176,8 @@ export function pngSize(bytes: Uint8Array): { width: number; height: number } | 
 }
 
 /**
- * Write one export: each map as `<name>[_metallic|_roughness].png` in the project's export folder.
+ * Write one export: each map as `<name>[_metallic|_roughness].png` (and `<name>_normal.normal.png` with relief) in the
+ * project's export folder.
  * `isProtected(file)` says whether a target is a file the vehicle uses now (the current skin): then nothing is written.
  */
 /** The folder rendered pictures go into: <project dir>/<name>/renders/. */
@@ -201,12 +202,14 @@ export async function writeRenders(projectFile: string, files: Array<{ name: str
 export async function writeExport(
   projectFile: string,
   doc: SkinDoc,
-  files: Array<{ map: SkinMap; bytes: Uint8Array }>,
+  files: Array<{ map: SkinExportMap; bytes: Uint8Array }>,
   isProtected: (file: string) => boolean,
 ): Promise<string[]> {
   const dir = exportDir(projectFile);
   const names = exportFileNames(nameFromFile(projectFile));
-  const targets = SKIN_MAPS.map((map) => {
+  // the normal map only when the skin has relief (an old one is left as it is)
+  const maps: SkinExportMap[] = [...SKIN_MAPS, ...(files.some((f) => f.map === 'normal') ? (['normal'] as const) : [])];
+  const targets = maps.map((map) => {
     const f = files.find((x) => x.map === map);
     if (!f) throw new Error(`export is missing the ${map} map`);
     const sz = pngSize(f.bytes);

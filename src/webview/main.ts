@@ -1,6 +1,8 @@
 // Webview entry: rendering + UI only. No BeamNG logic here (see docs/DESIGN.md §3).
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { FacePicker } from './facePick';
+import type { PartTris } from '../skin/subpart';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import {
   PROTOCOL_VERSION,
@@ -16,12 +18,13 @@ import {
 } from '../protocol/messages';
 import { EditWire, type EditSelection, type PickSet } from './editWire';
 import { TriangleLayer } from './triangles';
-import { blankSkin, isLiveQuality, SkinRaster, type SkinDoc } from './skinEdit';
-import { MirrorError, mirrorLayer, partnerNames, remirror, type MirrorPlace } from '../skin/mirror';
+import { blankSkin, isLiveQuality, paintPartArea, partTris, SkinRaster, type SkinDoc } from './skinEdit';
+import { MirrorError, mirrorClip, mirrorLayer, partnerNames, remirror, type MirrorPlace } from '../skin/mirror';
 import { ANY_PART, pairOf, pairPartners, setPair, type AllPartPairs, type PartPairs } from '../skin/partPairs';
-import { clipGroupOf, clipLabel, effectiveFlags, EXPORT_WIDTHS, findLayer, fontsUsed, groupLayers, HISTORY_STEPS, idMaker, skinSnapshot, imageFiles, insertLayers, mirrorOf, toggleClipPart, walkLayers, LAYER_CLIP_MARK, outermost, parseLayerClip, type LayerClip, type SkinGroup, type SkinLayer, type SkinPreset } from '../skin/project';
+import { clipGroupOf, clipLabel, hasSubpart, withClipParts, type SubpartStep, effectiveFlags, EXPORT_WIDTHS, findLayer, fontsUsed, groupLayers, HISTORY_STEPS, idMaker, skinSnapshot, imageFiles, insertLayers, mirrorOf, toggleClipPart, walkLayers, LAYER_CLIP_MARK, outermost, parseLayerClip, type LayerClip, type SkinGroup, type SkinLayer, type SkinPreset } from '../skin/project';
 import { LocateMarkers } from './locate';
 import { invalidate, takeFrame } from './frame';
+import { normalBytes } from '../skin/relief';
 import { SkinLayout } from './skinLayout';
 import { SkinPanel } from './skinPanel';
 import { SkinTools, TOOL_KEYS, type Handle, type SkinTool, type ToolHost } from './skinTools';
@@ -232,7 +235,8 @@ for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointerout', 'wh
 document.addEventListener('visibilitychange', invalidate);
 window.addEventListener('focus', invalidate);
 renderer.setAnimationLoop(() => {
-  const moving = controls.update();
+  const gliding = stepOrbitTween();
+  const moving = controls.update() || gliding;
   const blinking = carLocate.blinking || !!skinView?.locate.blinking;
   if (!takeFrame() && !moving && !blinking && !(skinMode && skinRenderPending)) {
     lastFrame = 0;
@@ -250,7 +254,10 @@ renderer.setAnimationLoop(() => {
   tris.resize(canvas.clientWidth, canvas.clientHeight);
   if (skinMode) {
     timed('flat', () => skinView?.render());
-    timed('overlay', () => skinTools?.drawOverlay());
+    timed('overlay', () => {
+      skinTools?.drawOverlay();
+      drawSubpartOverlay();
+    });
     timed('carOverlay', drawCarHandles);
   }
 });
@@ -410,6 +417,8 @@ function fitCamera(): void {
   const size = box.getSize(new THREE.Vector3());
   modelSize = Math.max(size.x, size.y, size.z, 0.1);
   grid.position.y = box.min.y;
+  carCentre.copy(center);
+  orbitTween = undefined;
   controls.target.copy(center);
   // front-three-quarter view (BeamNG front is -Y, which maps to +Z here)
   camera.position.copy(center).add(new THREE.Vector3(1, 0.6, 1.2).normalize().multiplyScalar(modelSize * 1.4));
@@ -417,6 +426,94 @@ function fitCamera(): void {
   camera.far = modelSize * 100;
   camera.updateProjectionMatrix();
 }
+
+// ---------------------------------------------------------------- orbit centre (user, 2026-12-07)
+// Ctrl+Shift+click on the car: the camera orbits around that point from now on (the view slides so the point is in
+// the middle, keeping its direction and distance). Home: back to the car's centre. Both glide over ORBIT_MS.
+/** The car's centre (where fitCamera aims; Home goes back to it). */
+const carCentre = new THREE.Vector3();
+const ORBIT_MS = 250;
+let orbitTween: { t0: number; fromT: THREE.Vector3; toT: THREE.Vector3; fromC: THREE.Vector3; toC: THREE.Vector3 } | undefined;
+let orbitNote = '';
+let orbitNoteTimer: number | undefined;
+function noteOrbit(text: string): void {
+  orbitNote = text;
+  if (orbitNoteTimer !== undefined) clearTimeout(orbitNoteTimer);
+  orbitNoteTimer = window.setTimeout(() => {
+    orbitNote = '';
+    renderHud();
+  }, 3000);
+  renderHud();
+}
+/** Glide the orbit centre to `to`, the camera moved along by the same amount (the view keeps its direction). */
+function moveOrbitCentre(to: THREE.Vector3, keepDistanceTo?: THREE.Vector3): void {
+  const fromT = controls.target.clone();
+  const fromC = camera.position.clone();
+  // the camera keeps its direction; its distance becomes the distance to the clicked point (no zoom jump)
+  const dir = fromC.clone().sub(fromT).normalize();
+  const dist = keepDistanceTo ? keepDistanceTo.distanceTo(fromC) : fromC.distanceTo(fromT);
+  orbitTween = { t0: performance.now(), fromT, toT: to.clone(), fromC, toC: to.clone().add(dir.multiplyScalar(dist)) };
+  invalidate();
+}
+/** One frame of the glide; true while it moves. */
+function stepOrbitTween(): boolean {
+  const t = orbitTween;
+  if (!t) return false;
+  const k = Math.min(1, (performance.now() - t.t0) / ORBIT_MS);
+  const e = k * k * (3 - 2 * k);
+  controls.target.lerpVectors(t.fromT, t.toT, e);
+  camera.position.lerpVectors(t.fromC, t.toC, e);
+  if (k >= 1) orbitTween = undefined;
+  return true;
+}
+/** The visible car surface (or node / beam) under the pointer, if any. */
+function orbitPointAt(ev: MouseEvent): THREE.Vector3 | undefined {
+  const rect = canvas.getBoundingClientRect();
+  mouse.set(((ev.clientX - rect.left) / rect.width) * 2 - 1, -((ev.clientY - rect.top) / rect.height) * 2 + 1);
+  raycaster.setFromCamera(mouse, camera);
+  const shown = (o: THREE.Object3D) => {
+    for (let x: THREE.Object3D | null = o; x; x = x.parent) if (!x.visible) return false;
+    return true;
+  };
+  const hit = raycaster.intersectObjects(meshes.pickables(true), false).find((h) => shown(h.object)) ?? raycaster.intersectObject(vehicleRoot, true).find((h) => shown(h.object));
+  return hit?.point;
+}
+let orbitClick = false;
+canvas.addEventListener(
+  'pointerdown',
+  (ev) => {
+    if (ev.button !== 0 || !(ev.ctrlKey || ev.metaKey) || !ev.shiftKey || ev.altKey) return;
+    // before everything else on the canvas (capture, registered first): no pan, select, locate or 3D cursor
+    ev.stopImmediatePropagation();
+    ev.preventDefault();
+    orbitClick = true;
+    const p = orbitPointAt(ev);
+    if (!p) return noteOrbit('Orbit centre: nothing under the pointer (Ctrl+Shift+click on the car; Home: back to the car)');
+    moveOrbitCentre(p, p);
+    noteOrbit('Orbit centre set: the camera turns around that point (Home: back to the car)');
+  },
+  { capture: true },
+);
+for (const t of ['pointerup', 'click'] as const) {
+  canvas.addEventListener(
+    t,
+    (ev) => {
+      if (!orbitClick) return;
+      ev.stopImmediatePropagation();
+      if (t === 'click') orbitClick = false;
+    },
+    { capture: true },
+  );
+}
+window.addEventListener('keydown', (e) => {
+  if (e.key !== 'Home' || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+  const el = e.target as HTMLElement | null;
+  if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) return;
+  if (skinTools?.typingText) return;
+  e.preventDefault();
+  moveOrbitCentre(carCentre);
+  noteOrbit('Orbit centre: back to the middle of the car');
+});
 
 // ---------------------------------------------------------------- picking
 const raycaster = new THREE.Raycaster();
@@ -795,6 +892,7 @@ function skinChanged(): void {
   timed('changed', () => {
     skinRenderPending = true;
     skinTools?.prune();
+    syncSubpart();
     skinPanel?.render();
     syncSkinInputs();
     markSkinDirty();
@@ -805,6 +903,7 @@ function skinChanged(): void {
 function undoSkin(redo = false): void {
   if (!skinDoc) return;
   skinTools?.cancelDrawing();
+  flushSubpart();
   const from = redo ? skinRedo : skinUndo;
   const to = redo ? skinUndo : skinRedo;
   const snap = from.pop();
@@ -897,6 +996,8 @@ function skinKey(e: KeyboardEvent): boolean {
   const key = e.key.toLowerCase();
   // G / S / R on points in progress (Q3): every key goes to it
   if (t.transformKey(e)) return true;
+  // Subpart mode: B / L, the lasso's keys, Esc
+  if (subpartKey(e)) return true;
   // the layer's style (U3): Ctrl+Alt, as Ctrl+C / Ctrl+V copy and paste whole layers
   if (ctrl && e.altKey && key === 'c') {
     t.copyStyleOfSelection();
@@ -1016,6 +1117,10 @@ function enterSkin(): void {
     skinView.onChange = renderHud;
     skinView.onLocate = locateFromFlat;
     skinView.onPickMesh = pickedMesh;
+    skinView.onBrush = (u, v, r, phase, remove) => subpartStroke(phase, () => (subpart ? subpart.pt.brush(u - Math.floor(u), v - Math.floor(v), r, skinView!.getAspect()) : []), remove);
+    skinView.onBrushLinked = (u, v, remove) => subpartLinked(subpart?.pt.containing(u - Math.floor(u), v - Math.floor(v))[0], remove);
+    skinView.onBrushSize = setBrushSize;
+    skinView.onLasso = subpartLasso;
     skinView.onHoverMesh = (mesh) => {
       if (pickMode === 'draw') skinNote = mesh ? `Draw on part: ${mesh} (click to draw on it; Esc ends)` : DRAW_HELP;
       else skinNote = mesh ? `Hide mesh: ${mesh} (click hides it; Esc ends)` : HIDE_HELP;
@@ -1028,6 +1133,9 @@ function enterSkin(): void {
     skinPanel.mirrorTrouble = (id) => mirrorTrouble.get(id);
     skinPanel.skinParts = () => [...skinParts()].sort();
     skinPanel.onShowPart = (part) => skinView?.highlightMesh(part);
+    skinPanel.onSubpart = startSubpart;
+    skinPanel.subpartActive = () => subpart && { group: subpart.group, part: subpart.part, mode: subpart.mode };
+    skinPanel.onSubpartMode = setSubpartMode;
     skinPanel.setPresets(savedPresets);
     skinPanel.onSavePreset = (name, material) => {
       const tileFile = material.pattern && !material.pattern.tile.startsWith('builtin:') ? material.pattern.tile : undefined;
@@ -1076,6 +1184,7 @@ function enterSkin(): void {
 
 function leaveSkin(): void {
   if (!skinMode) return;
+  endSubpart();
   setHideMeshMode(false);
   skinMode = false;
   document.body.classList.remove('skinning');
@@ -1106,6 +1215,16 @@ function refreshSkin(): void {
   // draw on one part: clipped groups take the parts' triangles (hidden meshes have none: drawn unclipped)
   const tris = skinInfo.tris;
   skinRaster.setClipSource((part) => tris.get(part));
+  // the subpart being brushed takes the new triangles (the choice follows the document)
+  skinInfoGen++;
+  if (subpart) {
+    const t = tris.get(subpart.part);
+    if (!t) endSubpart();
+    else {
+      subpart.pt = partTris(t);
+      syncSubpart();
+    }
+  }
   skinRenderPending = true;
   // the car's pieces may have changed: the mirror collects them again
   mirrorLook = undefined;
@@ -1216,7 +1335,7 @@ function drawOnPart(part: string, add = false): void {
       skinHost.edit((d) => {
         const g = findLayer(d, only.id)?.layer;
         if (g?.type !== 'group') return;
-        g.clip = { parts };
+        g.clip = withClipParts(g.clip, parts);
         // a name the editor gave follows the parts
         if (g.name === `On ${clipLabel(was)}`) g.name = `On ${clipLabel(parts)}`;
       });
@@ -1263,6 +1382,375 @@ function updatePartFocus(): void {
   skinView.setFocusPart(skinTools.drawGroup(skinDoc)?.clip?.parts, skinInfo.parts);
 }
 drawOnPartBtn.addEventListener('click', () => setPickMode(pickMode === 'draw' ? undefined : 'draw'));
+// ---- mesh subpart (2026-12-07): a clipped group shows on only part of a part, chosen in Subpart mode (style pane:
+// Draw on part → Subpart). Brush (B): left adds the triangles it touches, Shift+left takes off, double-click a
+// linked piece, Shift+wheel sizes it; on the flat skin and the car. Lasso (L): an area drawn anywhere on the flat
+// skin (never the car), freehand (drag) or by points (clicks), Shift: a cut. The document keeps the brushed
+// triangles (faces) and, once a lasso is drawn, every later stroke as a step in order. One undo step per stroke
+// (a double-click's two clicks merge into it).
+type SubpartMode = 'brush' | 'lasso';
+let subpart:
+  | {
+      group: string;
+      part: string;
+      pt: PartTris;
+      mode: SubpartMode;
+      /** the brushed triangles (faces) */
+      sel: Set<number>;
+      /** the steps after them (from the first lasso on) */
+      steps: SubpartStep[];
+      /** a stroke in progress; `tris`: its own triangles when it becomes a step */
+      stroke?: { remove: boolean; moved: boolean; tris?: Set<number> };
+      commitTimer?: number;
+      /** counts changes (the flat view's fill is drawn again) */
+      version: number;
+    }
+  | undefined;
+const facePicker = new FacePicker();
+const carBrush = $<HTMLDivElement>('carBrush');
+const SUBPART_CLICK_MS = 400;
+/** Counts skin refreshes (the car's triangles may have changed: the face picker builds again). */
+let skinInfoGen = 0;
+
+/** The subpart's group with its faces and steps for the part, as the document has them now. */
+function subpartDoc(): { g: SkinGroup; points?: number[]; steps?: SubpartStep[] } | undefined {
+  const g = subpart && skinDoc ? findLayer(skinDoc, subpart.group)?.layer : undefined;
+  if (!subpart || g?.type !== 'group' || !g.clip?.parts.includes(subpart.part)) return undefined;
+  return { g, points: g.clip.faces?.[subpart.part], steps: g.clip.steps?.[subpart.part] };
+}
+/** The part still shows whole (no faces, no steps). */
+function subpartWhole(): boolean {
+  const d = subpartDoc();
+  return !d?.points && !d?.steps;
+}
+function startSubpart(group: string, part: string): void {
+  if (subpart?.group === group && subpart.part === part) return endSubpart();
+  const mode = subpart?.mode ?? 'brush';
+  endSubpart();
+  const tris = skinInfo?.tris.get(part);
+  if (!tris || !skinView) {
+    skinHost.note(`${part} is not on this car (or hidden): nothing to choose from`);
+    return;
+  }
+  setPickMode(undefined);
+  subpart = { group, part, pt: partTris(tris), mode, sel: new Set(), steps: [], version: 0 };
+  syncSubpart();
+  skinView.setSubpart(subpart.pt.tris);
+  document.body.classList.add('brushing');
+  setSubpartMode(mode);
+}
+function endSubpart(): void {
+  if (!subpart) return;
+  if (subpart.commitTimer !== undefined) clearTimeout(subpart.commitTimer);
+  skinHost.endLive(true);
+  subpart = undefined;
+  facePicker.clear();
+  if (skinView) {
+    skinView.cancelLasso();
+    skinView.brushOn = skinView.lassoOn = false;
+    skinView.setSubpart(undefined);
+  }
+  document.body.classList.remove('brushing');
+  carBrush.classList.remove('on');
+  skinNote = '';
+  skinPanel?.render();
+  renderHud();
+}
+function setSubpartMode(mode: SubpartMode): void {
+  if (!subpart || !skinView) return;
+  flushSubpart();
+  skinView.cancelLasso();
+  subpart.mode = mode;
+  skinView.brushOn = mode === 'brush';
+  skinView.lassoOn = mode === 'lasso';
+  if (mode === 'lasso') carBrush.classList.remove('on');
+  showSubpart();
+  skinPanel?.render();
+}
+/** The HUD line from the current choice (the fill on the flat view is drawn with the overlay). */
+function showSubpart(): void {
+  if (!subpart || !skinView) return;
+  subpart.version++;
+  const { pt, sel, part, steps, mode } = subpart;
+  const d = subpartDoc();
+  const whole = subpartWhole() && !sel.size && !steps.length;
+  const what = whole ? 'whole part (nothing chosen yet)' : `${sel.size} of ${pt.count} triangles${steps.length ? ` + ${steps.length} step(s) after them` : ''}`;
+  const how =
+    mode === 'brush'
+      ? `Brush: left drag adds, Shift+left takes off${whole ? ' (from the whole part)' : ''}, double-click a whole piece, Shift+wheel size (${Math.round(skinView.brushPx)} px); on the flat skin or the car. L: lasso.`
+      : `Lasso (flat skin only): drag freehand, or click points and close on the first point / double-click / Enter; Shift at the start cuts${whole ? ' (from the whole part)' : ''}; Backspace drops a point, Esc the lasso. B: brush.`;
+  skinNote = `Subpart of ${part} in "${d?.g.name ?? ''}": ${what}. ${how} Done or Esc ends.`;
+  renderHud();
+}
+/** Brush hits: into the stroke's own step, or added to / taken off the triangles (the first take-off on a whole part starts from all of it). */
+function subpartHit(hits: Iterable<number>, remove: boolean): void {
+  const s = subpart;
+  if (!s) return;
+  if (s.stroke?.tris) for (const i of hits) s.stroke.tris.add(i);
+  else {
+    if (remove && !s.sel.size && subpartWhole()) for (let i = 0; i < s.pt.count; i++) s.sel.add(i);
+    for (const i of hits) {
+      if (remove) s.sel.delete(i);
+      else s.sel.add(i);
+    }
+  }
+  showSubpart();
+}
+/** A subpart click waiting to see if it is a double-click is committed now (before undo, save, ...). */
+function flushSubpart(): void {
+  if (subpart?.commitTimer === undefined) return;
+  clearTimeout(subpart.commitTimer);
+  subpart.commitTimer = undefined;
+  skinHost.endLive(true);
+}
+/** Write the choice into the group: live (a brush stroke; its undo step ends on commit) or as one edit. */
+function subpartWrite(how: 'live' | 'edit'): void {
+  const s = subpart;
+  if (!s || !subpartDoc()) return;
+  const faces = s.sel.size || !s.steps.length || subpartDoc()?.points ? s.pt.points(s.sel) : undefined;
+  const steps = s.steps.length ? structuredClone(s.steps) : undefined;
+  skinHost[how]((d) => {
+    const g = findLayer(d, s.group)?.layer;
+    if (g?.type !== 'group' || !g.clip) return;
+    if (faces) g.clip.faces = { ...g.clip.faces, [s.part]: faces };
+    else if (g.clip.faces) {
+      delete g.clip.faces[s.part];
+      if (!Object.keys(g.clip.faces).length) delete g.clip.faces;
+    }
+    if (steps) g.clip.steps = { ...g.clip.steps, [s.part]: steps };
+  });
+}
+function subpartStroke(phase: 'down' | 'move' | 'up', hits: () => Iterable<number>, remove: boolean): void {
+  const s = subpart;
+  if (!s) return;
+  if (!subpartDoc()) return endSubpart();
+  if (phase === 'down') {
+    // a second click soon after the first: the two may be a double-click, so they stay one step for now
+    if (s.commitTimer !== undefined) clearTimeout(s.commitTimer);
+    s.commitTimer = undefined;
+    // after a lasso, strokes are steps of their own (so they come after it)
+    s.stroke = { remove, moved: false, ...(s.steps.length ? { tris: new Set<number>() } : {}) };
+  } else if (phase === 'move') {
+    if (!s.stroke) return;
+    s.stroke.moved = true;
+  }
+  if (!s.stroke) return;
+  subpartHit(hits(), s.stroke.remove);
+  if (phase !== 'up') return;
+  const { moved, tris, remove: cut } = s.stroke;
+  s.stroke = undefined;
+  if (tris?.size) s.steps.push(cut ? { tris: s.pt.points(tris), cut: true } : { tris: s.pt.points(tris) });
+  subpartWrite('live');
+  if (moved) skinHost.endLive(true);
+  else
+    s.commitTimer = window.setTimeout(() => {
+      s.commitTimer = undefined;
+      skinHost.endLive(true);
+    }, SUBPART_CLICK_MS);
+}
+/** Double-click: the clicks before it are undone, and the whole piece under the pointer is added (or taken off). */
+function subpartLinked(tri: number | undefined, remove: boolean): void {
+  const s = subpart;
+  if (!s) return;
+  if (s.commitTimer !== undefined) clearTimeout(s.commitTimer);
+  s.commitTimer = undefined;
+  skinHost.endLive(false);
+  syncSubpart();
+  if (tri !== undefined) {
+    const piece = s.pt.linked(tri);
+    if (s.steps.length) s.steps.push(remove ? { tris: s.pt.points(piece), cut: true } : { tris: s.pt.points(piece) });
+    else subpartHit(piece, remove);
+    subpartWrite('edit');
+  }
+  showSubpart();
+}
+/** A lasso closed on the flat skin: a step (a cut on a whole part starts from all of it). One undo step. */
+function subpartLasso(pts: number[], cut: boolean): void {
+  const s = subpart;
+  if (!s || !subpartDoc()) return;
+  flushSubpart();
+  if (cut && !s.sel.size && !s.steps.length && subpartWhole()) for (let i = 0; i < s.pt.count; i++) s.sel.add(i);
+  s.steps.push(cut ? { lasso: pts, cut: true } : { lasso: pts });
+  subpartWrite('edit');
+  showSubpart();
+}
+/** After undo/redo or any other change: the choice follows the document (ends when the group or part is gone). */
+function syncSubpart(): void {
+  if (!subpart || subpart.stroke || skinLiveBefore !== undefined) return;
+  const d = subpartDoc();
+  if (!d) return endSubpart();
+  subpart.sel = d.points ? subpart.pt.select(d.points) : new Set();
+  subpart.steps = structuredClone(d.steps ?? []);
+  showSubpart();
+}
+function setBrushSize(px: number): void {
+  if (!skinView) return;
+  skinView.brushPx = Math.min(300, Math.max(2, px));
+  showSubpart();
+}
+/** Subpart keys: B brush, L lasso, Enter / Backspace / Esc for the lasso, Esc ends. */
+function subpartKey(e: KeyboardEvent): boolean {
+  if (!subpart || !skinView || e.ctrlKey || e.metaKey || e.altKey) return false;
+  const key = e.key.toLowerCase();
+  if (key === 'b' || key === 'l') {
+    setSubpartMode(key === 'b' ? 'brush' : 'lasso');
+    return true;
+  }
+  if (e.key === 'Enter') return skinView.finishLasso();
+  if (e.key === 'Backspace') return skinView.popLassoPoint();
+  if (e.key === 'Escape') {
+    if (!skinView.cancelLasso()) endSubpart();
+    return true;
+  }
+  return false;
+}
+
+/** The subpart as it will show, filled yellow on the flat view (cached until it or the view changes); the lasso being drawn. */
+const subFill = { key: '', canvas: document.createElement('canvas') };
+function drawSubpartOverlay(): void {
+  const s = subpart;
+  if (!s || !skinView) return;
+  const c = flatOverlay;
+  const ctx = c.getContext('2d')!;
+  const dpr = window.devicePixelRatio || 1;
+  const { ox, oy, k, aspect } = skinView.screenMap();
+  const key = `${s.version}|${ox},${oy},${k}|${c.width}x${c.height}`;
+  if (key !== subFill.key) {
+    subFill.key = key;
+    const f = subFill.canvas;
+    f.width = c.width;
+    f.height = c.height;
+    const fc = f.getContext('2d')!;
+    const whole = !s.sel.size && !s.steps.length && !s.stroke && subpartWhole();
+    const steps = [...s.steps, ...(s.stroke?.tris?.size ? [{ tris: s.pt.points(s.stroke.tris), ...(s.stroke.remove ? { cut: true as const } : {}) }] : [])];
+    const faces = whole ? undefined : s.pt.points(s.sel);
+    paintPartArea(fc, s.pt.tris, faces, whole ? undefined : steps, aspect * k * dpr, k * dpr, ox * dpr, oy * dpr, 0);
+    fc.globalCompositeOperation = 'source-in';
+    fc.fillStyle = '#ffd700';
+    fc.fillRect(0, 0, f.width, f.height);
+    fc.globalCompositeOperation = 'source-over';
+  }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 0.35;
+  ctx.drawImage(subFill.canvas, 0, 0);
+  ctx.globalAlpha = 1;
+  const d = skinView.lassoDraft();
+  if (!d || d.pts.length < 2) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const at = (u: number, v: number): [number, number] => [ox + u * aspect * k, oy + v * k];
+  const path = new Path2D();
+  for (let i = 0; i + 1 < d.pts.length; i += 2) {
+    const [x, y] = at(d.pts[i]!, d.pts[i + 1]!);
+    if (i) path.lineTo(x, y);
+    else path.moveTo(x, y);
+  }
+  if (d.hover) path.lineTo(...at(...d.hover));
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+  ctx.stroke(path);
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = d.cut ? '#ff5050' : '#ffd700';
+  ctx.stroke(path);
+  // the first point: a click there closes the lasso
+  const [fx, fy] = at(d.pts[0]!, d.pts[1]!);
+  ctx.beginPath();
+  ctx.arc(fx, fy, 5, 0, Math.PI * 2);
+  ctx.stroke();
+}
+
+// the subpart brush on the car: a press on the car paints (on empty space it still orbits)
+function carBrushAt(ev: MouseEvent): void {
+  const r = skinView?.brushPx ?? 24;
+  carBrush.style.left = `${ev.clientX - r}px`;
+  carBrush.style.top = `${ev.clientY - r}px`;
+  carBrush.style.width = carBrush.style.height = `${2 * r}px`;
+}
+function carSubpartHits(ev: MouseEvent, r: number): Set<number> {
+  const s = subpart;
+  if (!s) return new Set();
+  facePicker.setPart(`${s.part}|${skinInfoGen}|${hidden.size}`, meshes.skinFaces(s.part), s.pt);
+  const rect = canvas.getBoundingClientRect();
+  return facePicker.pick(renderer, scene, camera, ev.clientX - rect.left, ev.clientY - rect.top, r);
+}
+let carPainting = false;
+canvas.addEventListener(
+  'pointerdown',
+  (ev) => {
+    // the lasso is for the flat skin only: on the car a press still turns the camera
+    if (!skinMode || subpart?.mode !== 'brush' || ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    const rect = canvas.getBoundingClientRect();
+    mouse.set(((ev.clientX - rect.left) / rect.width) * 2 - 1, -((ev.clientY - rect.top) / rect.height) * 2 + 1);
+    raycaster.setFromCamera(mouse, camera);
+    if (!raycaster.intersectObjects(meshes.pickables(true), false).length) return;
+    ev.stopImmediatePropagation();
+    ev.preventDefault();
+    canvas.setPointerCapture(ev.pointerId);
+    carPainting = true;
+    const r = skinView?.brushPx ?? 24;
+    subpartStroke('down', () => carSubpartHits(ev, r), ev.shiftKey);
+  },
+  { capture: true },
+);
+canvas.addEventListener(
+  'pointermove',
+  (ev) => {
+    carBrush.classList.toggle('on', subpart?.mode === 'brush' && skinMode);
+    if (subpart?.mode !== 'brush') return;
+    carBrushAt(ev);
+    if (!carPainting) return;
+    ev.stopImmediatePropagation();
+    const r = skinView?.brushPx ?? 24;
+    subpartStroke('move', () => carSubpartHits(ev, r), false);
+  },
+  { capture: true },
+);
+canvas.addEventListener('pointerleave', () => carBrush.classList.remove('on'));
+canvas.addEventListener(
+  'pointerup',
+  (ev) => {
+    if (!carPainting) return;
+    ev.stopImmediatePropagation();
+    carPainting = false;
+    carBrushClick = true;
+    const r = skinView?.brushPx ?? 24;
+    subpartStroke('up', () => carSubpartHits(ev, r), false);
+  },
+  { capture: true },
+);
+// the click after a brush stroke selects nothing on the car
+let carBrushClick = false;
+canvas.addEventListener(
+  'click',
+  (ev) => {
+    if (!carBrushClick) return;
+    carBrushClick = false;
+    ev.stopImmediatePropagation();
+  },
+  { capture: true },
+);
+canvas.addEventListener(
+  'dblclick',
+  (ev) => {
+    if (!skinMode || subpart?.mode !== 'brush') return;
+    ev.stopImmediatePropagation();
+    ev.preventDefault();
+    const hit = [...carSubpartHits(ev, 0)][0];
+    subpartLinked(hit, ev.shiftKey);
+  },
+  { capture: true },
+);
+canvas.addEventListener(
+  'wheel',
+  (ev) => {
+    if (!skinMode || subpart?.mode !== 'brush' || !ev.shiftKey) return;
+    ev.stopImmediatePropagation();
+    ev.preventDefault();
+    setBrushSize((skinView?.brushPx ?? 24) * Math.exp(-(ev.deltaY || ev.deltaX) * 0.0015));
+    carBrushAt(ev);
+  },
+  { capture: true, passive: false },
+);
+
 function hideUvMesh(mesh: string): void {
   hiddenUvMeshes.add(mesh);
   hiddenUvChanged();
@@ -1708,7 +2196,7 @@ function mirrorSkinSelection(): void {
   const W = doc.width;
   const H = doc.height;
   let made: SkinLayer[];
-  const landed = ls.map(() => ({}) as { part?: string });
+  const landed = ls.map(() => ({}) as { part?: string; from?: string });
   try {
     const next = idMaker(doc);
     made = ls.map((l, i) => mirrorLayer(l, place, W, H, next, 'forwards', landed[i], partnerOfPart));
@@ -1727,10 +2215,19 @@ function mirrorSkinSelection(): void {
       const g = clipGroupOf(d, f.layer.id);
       const part = landed[i]!.part;
       if (g && g.id !== f.layer.id && part && !g.clip!.parts.includes(part)) {
-        let into = [...walkLayers(d.layers)].find((w) => w.layer.type === 'group' && !!w.layer.clip?.parts.includes(part) && !effectiveFlags(d, w.layer.id).locked)?.layer as SkinGroup | undefined;
+        // a subpart (mesh subpart) goes along: the same triangles on the other side
+        const from = landed[i]!.from;
+        const sub = !!from && hasSubpart(g.clip, from);
+        const own: NonNullable<SkinGroup['clip']> = { parts: [from ?? part] };
+        if (from && g.clip!.faces?.[from]) own.faces = { [from]: g.clip!.faces[from]! };
+        if (from && g.clip!.steps?.[from]) own.steps = { [from]: g.clip!.steps[from]! };
+        const clip = sub ? mirrorClip(own, from!, part, partnerOfPart, place, W, H) : { parts: [part] };
+        let into = [...walkLayers(d.layers)].find(
+          (w) => w.layer.type === 'group' && (sub ? JSON.stringify(w.layer.clip) === JSON.stringify(clip) : !!w.layer.clip?.parts.includes(part) && !hasSubpart(w.layer.clip, part)) && !effectiveFlags(d, w.layer.id).locked,
+        )?.layer as SkinGroup | undefined;
         if (!into) {
           const gf = findLayer(d, g.id)!;
-          into = { id: idMaker(d)(), name: `On ${part}`, visible: true, locked: false, opacity: 1, type: 'group', children: [], open: true, clip: { parts: [part] } };
+          into = { id: idMaker(d)(), name: `On ${part}`, visible: true, locked: false, opacity: 1, type: 'group', children: [], open: true, clip };
           gf.list.splice(gf.index + 1, 0, into);
         }
         into.children.push(m);
@@ -3269,6 +3766,12 @@ function renderSide(): void {
 }
 
 function renderHud(): void {
+  renderHudLines();
+  // the orbit centre's note shows for a moment in every mode
+  if (orbitNote) hud.textContent = `${hud.textContent}
+${orbitNote}`;
+}
+function renderHudLines(): void {
   if (skinMode) {
     updatePartFocus();
     hud.textContent = skinHud().join('\n');
@@ -3335,6 +3838,14 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
     materials: meshes.materialFlags(),
     layer: meshes.getLayer(),
     camera: camera.position.toArray(),
+    /** the orbit centre and the car's centre, in BeamNG coordinates; whether the glide is still going */
+    orbit: {
+      target: vehicleRoot.worldToLocal(controls.target.clone()).toArray(),
+      centre: vehicleRoot.worldToLocal(carCentre.clone()).toArray(),
+      gliding: !!orbitTween,
+      note: orbitNote,
+      distance: camera.position.distanceTo(controls.target),
+    },
     materialColors: meshes.materialColors(),
     hidden: [...hidden],
     selectedPart,
@@ -3345,6 +3856,7 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
       materials: skinInfo?.materials ?? [],
       view: skinView?.state(),
       clip: { focus: skinView?.focusPart(), drawGroup: skinDoc && skinTools?.drawGroup(skinDoc)?.id, picking: pickMode },
+      subpart: subpart && { group: subpart.group, part: subpart.part, mode: subpart.mode, chosen: subpart.sel.size, steps: subpart.steps.length, of: subpart.pt.count, brushPx: skinView?.brushPx, pending: subpart.commitTimer !== undefined, lasso: skinView?.lassoDraft()?.pts.length ?? 0 },
       pairs: { open: pairsBox.classList.contains('on'), vehicle: vehiclePairs(), ms: pairsMs },
       hiddenUv: { hidden: [...hiddenUvMeshes].sort(), found: skinInfo?.hiddenFound ?? [], picking: skinView?.pickMesh ?? false, hovered: skinView?.hovered(), meshes: skinInfo ? [...skinInfo.tris.keys()].sort() : [] },
       lines: skinView?.linesStyle(),
@@ -3355,6 +3867,7 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
       perf: { ...perf },
       upload: skinRaster.lastUpload,
       masksMade: skinRaster.masksMade,
+      relief: { on: skinRaster.textures.hasRelief.value, made: skinRaster.reliefMade, size: [skinRaster.heights.width, skinRaster.heights.height], last: skinRaster.lastRelief },
       live: { quality: skinRaster.quality, size: [skinRaster.color.width, skinRaster.color.height] },
       uploads: { ...skinRaster.uploads },
       selection: skinTools?.selection ?? [],
@@ -3425,6 +3938,27 @@ window.addEventListener('message', (ev: MessageEvent<HostToWebview>) => {
   skinFlatPixel: (u: number, v: number): number[] => {
     flushSkinRender();
     return skinView!.pixelAt(u, v);
+  },
+  /** RGBA of the live relief normal map at a UV (flat: 128, 128, 255). */
+  skinNormalAt: (u: number, v: number): number[] => {
+    flushSkinRender();
+    if (!skinRaster.textures.hasRelief.value) return [0, 0, 0, 0];
+    // the views make the normal from the heights in their shaders; here the same rule (normalBytes) on the
+    // pixel and its four neighbours
+    const c = skinRaster.heights;
+    const x = Math.floor(u * (c.width - 1));
+    const y = Math.floor(v * (c.height - 1));
+    const x0 = Math.max(0, x - 1);
+    const y0 = Math.max(0, y - 1);
+    const w = Math.min(c.width, x + 2) - x0;
+    const h = Math.min(c.height, y + 2) - y0;
+    const d = c.getContext('2d')!.getImageData(x0, y0, w, h).data;
+    const up = Uint8Array.from({ length: w * h }, (_, i) => d[i * 4]!);
+    const down = Uint8Array.from({ length: w * h }, (_, i) => d[i * 4 + 1]!);
+    const out = new Uint8ClampedArray(w * h * 4);
+    normalBytes(up, down, w, h, skinRaster.textures.reliefK.value, out);
+    const o = ((y - y0) * w + (x - x0)) * 4;
+    return [...out.subarray(o, o + 4)];
   },
   /** RGBA of the rendered skin (colour, metallic, roughness) at a UV. */
   skinSample: (u: number, v: number) => {

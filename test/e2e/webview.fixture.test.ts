@@ -3127,7 +3127,7 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(s.clip).toMatchObject({ focus: undefined, drawGroup: undefined });
     // the group's clip taken off in its style
     await h.page.locator('.lrow', { hasText: `On ${part}` }).first().click();
-    await h.page.locator('#clipParts .clipRow button').click();
+    await h.page.locator('#clipParts .clipRow button.x').click();
     s = await skin();
     expect(s.doc.layers[0]!.clip).toBeUndefined();
     expect(s.clip.focus).toBeUndefined();
@@ -3175,11 +3175,424 @@ describe.skipIf(!findBrowser())('webview (fixture vehicle in a real browser)', (
     expect(await h.page.locator('#clipParts .clipRow span').allTextContents()).toEqual([part, `${part2} (not on this car)`]);
     expect(await h.page.locator('#clipNote').textContent()).toContain(`Not on this car (or hidden): ${part2}`);
     expect(await h.page.locator('#clipAdd option').count()).toBe(1);
-    await h.page.locator('#clipParts .clipRow', { hasText: part2 }).locator('button').click();
+    await h.page.locator('#clipParts .clipRow', { hasText: part2 }).locator('button.x').click();
     expect((await skin()).doc.layers[0]).toMatchObject({ name: `On ${part}`, clip: { parts: [part] } });
     // the last ×: whole skin again
-    await h.page.locator('#clipParts .clipRow button').click();
+    await h.page.locator('#clipParts .clipRow button.x').click();
     expect((await skin()).doc.layers[0]!.clip).toBeUndefined();
+  }, 30_000);
+
+  it('Skin mesh subpart: Subpart in the Draw on part list brushes the triangles of the part on the flat skin and the car (Shift takes off, double-click a piece, Shift+wheel sizes); one undo step per stroke; Whole and Esc', async () => {
+    type V = {
+      __beamngViewer: {
+        setMode(m: string): void;
+        skinUvScreen(u: number, v: number): [number, number];
+        skinMeshClient(mesh: string): number[] | undefined;
+        skinSample(u: number, v: number): { color: number[] };
+        worldScreen(p: [number, number, number]): [number, number];
+        focus(p: [number, number, number], from: [number, number, number], dist: number): void;
+      };
+    };
+    type L = { id: string; name: string; type: string; clip?: { parts: string[]; faces?: Record<string, number[]> }; children?: L[] };
+    type Skin = { doc: { layers: L[] }; selection: string[]; note: string; undo: number; subpart?: { group: string; part: string; chosen: number; of: number; brushPx: number; pending: boolean } };
+    const skin = async () => ((await h.state()) as unknown as { skin: Skin }).skin;
+    const at = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinUvScreen(a!, b!), [u, v]);
+    const colour = async (u: number, v: number) => (await h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinSample(a!, b!), [u, v])).color;
+    /** wait out the double-click window, so a single click's stroke is committed */
+    const settle = async () => {
+      await h.page.waitForTimeout(450);
+      await h.nextFrames(1);
+    };
+    for (const m of MESSAGES) await h.send(m);
+    await h.nextFrames(2);
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    await h.send({ type: 'skin/result', action: 'new', ok: true, doc: null });
+    await h.page.click('#skinFit');
+    await h.nextFrames(1);
+    const part = 'skinned';
+    // a group drawn on the part, with a rectangle over the whole sheet in it
+    await h.page.click('#skinDrawOnPart');
+    const p = (await h.page.evaluate((m) => (window as unknown as V).__beamngViewer.skinMeshClient(m), part))!;
+    await h.page.mouse.click(p[0]!, p[1]!);
+    await h.page.keyboard.press('r');
+    const [x0, y0] = await at(0.02, 0.02);
+    const [x1, y1] = await at(0.98, 0.98);
+    await h.page.mouse.move(x0, y0);
+    await h.page.mouse.down();
+    await h.page.mouse.move(x1, y1, { steps: 3 });
+    await h.page.mouse.up();
+    await h.nextFrames(1);
+    let s = await skin();
+    const g = s.doc.layers[0]!;
+    expect(g.children).toHaveLength(1);
+    const off = await colour(0.9, 0.9);
+    expect(await colour(0.4, 0.4)).not.toEqual(off);
+    // Subpart on the group's row: the brush starts, nothing chosen yet (the part still shows whole)
+    await h.page.locator('.lrow', { hasText: `On ${part}` }).first().click();
+    await h.page.locator('#clipParts .clipRow button.sub').click();
+    s = await skin();
+    expect(s.subpart).toMatchObject({ group: g.id, part, chosen: 0 });
+    expect(s.subpart!.of).toBeGreaterThan(0);
+    expect(s.note).toContain(`Subpart of ${part}`);
+    expect(await h.page.locator('#clipParts .clipRow button.sub').textContent()).toBe('Done');
+    expect(await colour(0.4, 0.4)).not.toEqual(off);
+    // a click in the part's skin triangle chooses the triangles there: one undo step, written as points
+    const undo0 = s.undo;
+    await h.page.mouse.click(...(await at(0.4, 0.4)));
+    await settle();
+    s = await skin();
+    expect(s.subpart!.chosen).toBeGreaterThan(0);
+    expect(s.subpart!.pending).toBe(false);
+    expect(s.undo).toBe(undo0 + 1);
+    const pts = s.doc.layers[0]!.clip!.faces![part]!;
+    expect(pts.length).toBeGreaterThanOrEqual(2);
+    expect(pts.slice(0, 2).map((x) => Math.round(x * 1000))).toEqual([417, 417]);
+    expect(await h.page.locator('#clipParts .clipRow span').first().textContent()).toBe(`${part} (subpart)`);
+    expect(await colour(0.4, 0.4)).not.toEqual(off);
+    // Shift+drag takes them off: the part shows nothing now (one more step)
+    const [a0, b0] = await at(0.35, 0.35);
+    const [a1, b1] = await at(0.45, 0.45);
+    await h.page.keyboard.down('Shift');
+    await h.page.mouse.move(a0, b0);
+    await h.page.mouse.down();
+    await h.page.mouse.move(a1, b1, { steps: 3 });
+    await h.page.mouse.up();
+    await h.page.keyboard.up('Shift');
+    await h.nextFrames(1);
+    s = await skin();
+    expect(s.subpart!.chosen).toBe(0);
+    expect(s.undo).toBe(undo0 + 2);
+    expect(await colour(0.4, 0.4)).toEqual(off);
+    // undo brings the choice back (the brush follows the document)
+    await h.page.keyboard.press('Control+z');
+    s = await skin();
+    expect(s.subpart!.chosen).toBeGreaterThan(0);
+    await h.page.keyboard.press('Control+y');
+    expect((await skin()).subpart!.chosen).toBe(0);
+    // a double-click takes the whole linked piece, as one undo step (its two clicks merge into it)
+    const u1 = (await skin()).undo;
+    await h.page.mouse.dblclick(...(await at(0.4, 0.4)));
+    await h.nextFrames(1);
+    s = await skin();
+    expect(s.subpart!.chosen).toBeGreaterThan(0);
+    expect(s.subpart!.pending).toBe(false);
+    expect(s.undo).toBe(u1 + 1);
+    // Shift+wheel sizes the brush (on the flat skin and on the car) and does not zoom
+    const px0 = s.subpart!.brushPx;
+    await h.page.mouse.move(...(await at(0.6, 0.6)));
+    await h.page.keyboard.down('Shift');
+    await h.page.mouse.wheel(0, -200);
+    await h.page.keyboard.up('Shift');
+    await h.nextFrames(1);
+    expect((await skin()).subpart!.brushPx).toBeGreaterThan(px0);
+    // on the car: Shift+click on the cube takes the visible triangles under the brush off
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.focus([1, 1, 0], [1, 1, 0.6], 2));
+    await h.nextFrames(2);
+    const c = await h.page.evaluate(() => (window as unknown as V).__beamngViewer.worldScreen([1, 1, 0]));
+    const before = (await skin()).subpart!.chosen;
+    await h.page.keyboard.down('Shift');
+    await h.page.mouse.click(...c);
+    await h.page.keyboard.up('Shift');
+    await settle();
+    s = await skin();
+    expect(s.subpart!.chosen).toBeLessThan(before);
+    // a plain click adds them back
+    await h.page.mouse.click(...c);
+    await settle();
+    expect((await skin()).subpart!.chosen).toBe(before);
+    // Esc ends the brush; Whole drops the subpart (one step)
+    await h.page.keyboard.press('Escape');
+    s = await skin();
+    expect(s.subpart).toBeUndefined();
+    expect(s.doc.layers[0]!.clip!.faces).toBeDefined();
+    await h.page.locator('.lrow', { hasText: `On ${part}` }).first().click();
+    await h.page.locator('#clipParts .clipRow button.whole').click();
+    s = await skin();
+    expect(s.doc.layers[0]!.clip).toEqual({ parts: [part] });
+    expect(await h.page.locator('#clipParts .clipRow span').first().textContent()).toBe(part);
+  }, 30_000);
+
+  it('Skin mesh subpart lasso: L switches to the lasso; a freehand drag adds an area anywhere on the part, Shift+clicked points with Enter cut one; Backspace / Esc; the car ignores the lasso; brush strokes after a lasso are steps', async () => {
+    type V = {
+      __beamngViewer: {
+        setMode(m: string): void;
+        skinUvScreen(u: number, v: number): [number, number];
+        skinMeshClient(mesh: string): number[] | undefined;
+        skinSample(u: number, v: number): { color: number[] };
+        worldScreen(p: [number, number, number]): [number, number];
+        focus(p: [number, number, number], from: [number, number, number], dist: number): void;
+      };
+    };
+    type L = { id: string; type: string; clip?: { parts: string[]; faces?: Record<string, number[]>; steps?: Record<string, Array<{ lasso?: number[]; tris?: number[]; cut?: boolean }>> }; children?: L[] };
+    type Skin = { doc: { layers: L[] }; undo: number; note: string; subpart?: { mode: string; steps: number; lasso: number } };
+    const skin = async () => ((await h.state()) as unknown as { skin: Skin }).skin;
+    const at = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinUvScreen(a!, b!), [u, v]);
+    const colour = async (u: number, v: number) => (await h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinSample(a!, b!), [u, v])).color;
+    for (const m of MESSAGES) await h.send(m);
+    await h.nextFrames(2);
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    await h.send({ type: 'skin/result', action: 'new', ok: true, doc: null });
+    await h.page.click('#skinFit');
+    await h.nextFrames(1);
+    const part = 'skinned';
+    await h.page.click('#skinDrawOnPart');
+    const p = (await h.page.evaluate((m) => (window as unknown as V).__beamngViewer.skinMeshClient(m), part))!;
+    await h.page.mouse.click(p[0]!, p[1]!);
+    await h.page.keyboard.press('r');
+    const [x0, y0] = await at(0.02, 0.02);
+    const [x1, y1] = await at(0.98, 0.98);
+    await h.page.mouse.move(x0, y0);
+    await h.page.mouse.down();
+    await h.page.mouse.move(x1, y1, { steps: 3 });
+    await h.page.mouse.up();
+    await h.nextFrames(1);
+    const off = await colour(0.9, 0.9);
+    await h.page.locator('.lrow', { hasText: `On ${part}` }).first().click();
+    await h.page.locator('#clipParts .clipRow button.sub').click();
+    // L: the lasso (the mode buttons show it)
+    await h.page.keyboard.press('l');
+    expect((await skin()).subpart!.mode).toBe('lasso');
+    expect(await h.page.locator('#clipParts .clipModes button.mode-lasso').getAttribute('class')).toContain('on');
+    // a freehand drag around (0.4, 0.4): only that area of the part shows (off the triangle edges)
+    const u0 = (await skin()).undo;
+    await h.page.mouse.move(...(await at(0.35, 0.35)));
+    await h.page.mouse.down();
+    for (const [u, v] of [[0.45, 0.35], [0.45, 0.45], [0.35, 0.45]] as const) await h.page.mouse.move(...(await at(u, v)), { steps: 8 });
+    await h.page.mouse.up();
+    await h.nextFrames(1);
+    let s = await skin();
+    expect(s.subpart).toMatchObject({ mode: 'lasso', steps: 1, lasso: 0 });
+    expect(s.undo).toBe(u0 + 1);
+    const step = s.doc.layers[0]!.clip!.steps![part]![0]!;
+    expect(step.lasso!.length).toBeGreaterThanOrEqual(8);
+    expect(step.cut).toBeUndefined();
+    expect(s.doc.layers[0]!.clip!.faces).toBeUndefined();
+    expect(await colour(0.4, 0.4)).not.toEqual(off);
+    expect(await colour(0.3, 0.6)).toEqual(off);
+    // points by clicks: Backspace drops the last, Esc drops the lasso (Subpart stays on)
+    await h.page.mouse.click(...(await at(0.3, 0.55)));
+    await h.page.mouse.click(...(await at(0.32, 0.6)));
+    expect((await skin()).subpart!.lasso).toBe(4);
+    await h.page.keyboard.press('Backspace');
+    expect((await skin()).subpart!.lasso).toBe(2);
+    await h.page.keyboard.press('Escape');
+    s = await skin();
+    expect([s.subpart?.lasso, s.subpart?.steps]).toEqual([0, 1]);
+    // Shift-started points closed with Enter: a cut in the middle of the area
+    await h.page.keyboard.down('Shift');
+    await h.page.mouse.click(...(await at(0.38, 0.38)));
+    await h.page.keyboard.up('Shift');
+    await h.page.mouse.click(...(await at(0.42, 0.38)));
+    await h.page.mouse.click(...(await at(0.42, 0.42)));
+    await h.page.mouse.click(...(await at(0.38, 0.42)));
+    await h.page.keyboard.press('Enter');
+    await h.nextFrames(1);
+    s = await skin();
+    expect(s.subpart!.steps).toBe(2);
+    expect(s.doc.layers[0]!.clip!.steps![part]![1]).toMatchObject({ cut: true });
+    expect(s.doc.layers[0]!.clip!.steps![part]![1]!.lasso).toHaveLength(8);
+    expect(await colour(0.4, 0.4)).toEqual(off);
+    expect(await colour(0.36, 0.36)).not.toEqual(off);
+    // the car ignores the lasso: a click there changes nothing
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.focus([1, 1, 0], [1, 1, 0.6], 2));
+    await h.nextFrames(2);
+    const c = await h.page.evaluate(() => (window as unknown as V).__beamngViewer.worldScreen([1, 1, 0]));
+    await h.page.mouse.click(...c);
+    await h.page.waitForTimeout(450);
+    s = await skin();
+    expect([s.subpart?.mode, s.subpart?.steps, s.subpart?.lasso]).toEqual(['lasso', 2, 0]);
+    // B: the brush; after a lasso its strokes are steps of their own (they come after it): the hole fills again
+    await h.page.keyboard.press('b');
+    await h.page.mouse.click(...(await at(0.4, 0.4)));
+    await h.page.waitForTimeout(450);
+    await h.nextFrames(1);
+    s = await skin();
+    expect(s.subpart!.steps).toBe(3);
+    expect(s.doc.layers[0]!.clip!.steps![part]![2]!.tris!.length).toBeGreaterThanOrEqual(2);
+    expect(await colour(0.4, 0.4)).not.toEqual(off);
+    // undo takes the stroke back
+    await h.page.keyboard.press('Control+z');
+    expect((await skin()).subpart!.steps).toBe(2);
+    // Esc ends Subpart; the row says subpart, Whole drops the steps too
+    await h.page.keyboard.press('Escape');
+    expect((await skin()).subpart).toBeUndefined();
+    await h.page.locator('.lrow', { hasText: `On ${part}` }).first().click();
+    expect(await h.page.locator('#clipParts .clipRow span').first().textContent()).toBe(`${part} (subpart)`);
+    await h.page.locator('#clipParts .clipRow button.whole').click();
+    expect((await skin()).doc.layers[0]!.clip).toEqual({ parts: [part] });
+  }, 30_000);
+
+  it('Skin relief: the Relief section raises or sinks a layer (normal map tilts at its outline, flat inside), the edge and a tile shape it, the fx line names it, View: relief shows it, and the export adds the normal map', async () => {
+    type V = { __beamngViewer: { setMode(m: string): void; skinUvScreen(u: number, v: number): [number, number]; skinNormalAt(u: number, v: number): number[]; skinFlatPixel(u: number, v: number): number[] } };
+    type Skin = { doc: SkinDoc; relief: { on: number; made: number; size: number[]; last?: number[] | 'full' } };
+    const skin = async () => ((await h.state()) as unknown as { skin: Skin }).skin;
+    const at = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinUvScreen(a!, b!), [u, v]);
+    const nrm = (u: number, v: number) => h.page.evaluate(([a, b]) => (window as unknown as V).__beamngViewer.skinNormalAt(a!, b!), [u, v]);
+    const set = (id: string, v: string, ev: 'input' | 'change' = 'change') =>
+      h.page.locator(`#${id}`).evaluate((el: HTMLInputElement, [val, e]) => {
+        el.value = val!;
+        el.dispatchEvent(new Event(e!));
+      }, [v, ev]);
+    const next = async <T extends WebviewToHost['type']>(type: T, from: number): Promise<Extract<WebviewToHost, { type: T }>> => {
+      for (let i = 0; i < 200; i++) {
+        const m = h.fromWebview.slice(from).find((x) => x.type === type);
+        if (m) return m as Extract<WebviewToHost, { type: T }>;
+        await h.page.waitForTimeout(25);
+      }
+      throw new Error(`no ${type} from the webview`);
+    };
+    for (const m of MESSAGES) await h.send(m);
+    await h.nextFrames(2);
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('skin'));
+    await h.send({ type: 'skin/result', action: 'new', ok: true, doc: null });
+    await h.page.click('#skinFit');
+    await h.nextFrames(1);
+    // a rectangle from (0.3, 0.3) to (0.5, 0.5), selected
+    await h.page.keyboard.press('r');
+    const [x0, y0] = await at(0.3, 0.3);
+    const [x1, y1] = await at(0.5, 0.5);
+    await h.page.mouse.move(x0, y0);
+    await h.page.mouse.down();
+    await h.page.mouse.move(x1, y1, { steps: 3 });
+    await h.page.mouse.up();
+    await h.nextFrames(1);
+    let s = await skin();
+    expect(s.relief.on).toBe(0);
+    expect(await nrm(0.4, 0.4)).toEqual([0, 0, 0, 0]); // no relief: a 1×1 blank
+    // Relief on: raised by default, with an edge
+    await h.page.locator('#relOn').check();
+    await h.nextFrames(1);
+    s = await skin();
+    expect(s.doc.layers[0]!.type !== 'group' && s.doc.layers[0]!.material.relief).toEqual({ source: 'shape', height: 0.5, edge: 3 });
+    expect(s.relief.on).toBe(1);
+    expect(s.relief.made).toBeGreaterThan(0);
+    // the normal map's pixels across the left / right edge (live pixels of the relief canvas)
+    const rw = s.relief.size[0]!;
+    const across = async (u: number, v: number, ch: 0 | 1, horizontal = true) => {
+      const out: number[] = [];
+      for (let i = -4; i <= 4; i++) out.push((await (horizontal ? nrm(u + i / rw, v) : nrm(v, u + i / rw)))[ch]!);
+      return out;
+    };
+    const flat = (p: number[]) => p.slice(0, 3).every((x, i) => Math.abs(x - [128, 128, 255][i]!) <= 2);
+    // flat in the middle, and flat just outside the outline (user, 2026-12-07: the edge must not round off past it)
+    expect(flat(await nrm(0.4, 0.4))).toBe(true);
+    for (const u of [0.3 - 3 / rw, 0.5 + 3 / rw]) expect(flat(await nrm(u, 0.4))).toBe(true);
+    // at the left edge the surface rises to the right, so the normal leans left (red low); at the right edge right
+    expect(Math.min(...(await across(0.3, 0.4, 0)))).toBeLessThan(118);
+    expect(Math.max(...(await across(0.5, 0.4, 0)))).toBeGreaterThan(138);
+    // the top edge rises down the image: the normal leans up, green (DirectX: bright = facing down) goes low
+    expect(Math.min(...(await across(0.3, 0.4, 1, false)))).toBeLessThan(118);
+    // sunk: the other way round
+    await set('relHeight', '-60');
+    await h.nextFrames(1);
+    s = await skin();
+    expect((s.doc.layers[0] as { material: { relief: { height: number } } }).material.relief.height).toBe(-0.6);
+    // only the layer's area was worked out again (user, 2026-12-07: the whole sheet each frame dropped below 10 fps)
+    const last = s.relief.last;
+    expect(Array.isArray(last)).toBe(true);
+    const [lx0, ly0, lx1, ly1] = last as number[];
+    expect(((lx1! - lx0!) * (ly1! - ly0!)) / (s.relief.size[0]! * s.relief.size[1]!)).toBeLessThan(0.1);
+    expect(Math.max(...(await across(0.3, 0.4, 0)))).toBeGreaterThan(138);
+    expect(flat(await nrm(0.3 - 3 / rw, 0.4))).toBe(true);
+    expect(await h.page.locator('#relHeightVal').textContent()).toBe('sunk 60 %');
+    expect(await h.page.locator('.fxl', { hasText: 'Relief (sunk)' }).count()).toBe(1);
+    // a sharp edge (0): the wall in the outline's pixels only; a wide one slopes further in, never further out
+    await set('relEdge', '0');
+    await h.nextFrames(1);
+    const sharpIn = await nrm(0.3 + 6 / rw, 0.4);
+    expect(flat(sharpIn)).toBe(true);
+    await set('relEdge', '30');
+    await h.nextFrames(1);
+    const wideIn = await nrm(0.3 + 6 / rw, 0.4);
+    expect(Math.abs(wideIn[0]! - 128)).toBeGreaterThan(Math.abs(sharpIn[0]! - 128));
+    expect(flat(await nrm(0.3 - 3 / rw, 0.4))).toBe(true);
+    // a tile of its own: the inside is no longer flat
+    await set('relSource', 'tile');
+    await set('relTile', 'builtin:lines');
+    await h.nextFrames(1);
+    s = await skin();
+    expect((s.doc.layers[0] as { material: { relief: { source: string; tile?: { tile: string } } } }).material.relief).toMatchObject({ source: 'tile', tile: { tile: 'builtin:lines' } });
+    const row = await Promise.all([0.39, 0.4, 0.41, 0.42].map((u) => nrm(u, 0.4)));
+    expect(row.some((p) => Math.abs(p[0]! - 128) > 4 || Math.abs(p[1]! - 128) > 4)).toBe(true);
+    // the flat view's relief view draws
+    await set('skinChannel', '3');
+    await h.nextFrames(1);
+    expect((await h.page.evaluate(() => (window as unknown as V).__beamngViewer.skinFlatPixel(0.4, 0.4)))[3]).toBe(255);
+    await set('skinChannel', '0');
+    // the export: the normal map after the three maps, at the export size
+    let at0 = h.fromWebview.length;
+    await h.page.click('#skinExport');
+    const save = await next('skin/save', at0);
+    at0 = h.fromWebview.length;
+    await h.send({ type: 'skin/result', action: 'save', ok: true, path: 'C:\\mods\\police\\skins\\relief.skin.json', doc: { ...save.doc, name: 'relief' } });
+    const exp = await next('skin/export', at0);
+    expect(exp.files.map((f) => f.map)).toEqual(['color', 'metallic', 'roughness', 'normal']);
+    // the host's answer ends the export (the editor stays busy until then: later cases' buttons would do nothing)
+    await h.send({ type: 'skin/result', action: 'export', ok: true, path: exp.path, files: [] });
+    await h.nextFrames(1);
+    // Relief off: no normal map in the state
+    await h.page.locator('#relOn').uncheck();
+    await h.nextFrames(1);
+    expect((await skin()).relief.on).toBe(0);
+    expect(h.problems()).toEqual([]);
+  }, 30_000);
+
+  it('Orbit centre: Ctrl+Shift+click on the car makes the camera turn around that point (gliding there, nothing selected); Home goes back to the car centre', async () => {
+    type V = {
+      __beamngViewer: {
+        setMode(m: string): void;
+        worldScreen(p: [number, number, number]): [number, number];
+        focus(p: [number, number, number], from: [number, number, number], dist: number): void;
+      };
+    };
+    type O = { orbit: { target: number[]; centre: number[]; gliding: boolean; note: string; distance: number }; selectedPart?: string };
+    const st = async () => (await h.state()) as unknown as O;
+    const near = (a: number[], b: number[], tol: number) => a.every((x, i) => Math.abs(x - b[i]!) <= tol);
+    const settle = async () => {
+      for (let i = 0; i < 40 && (await st()).orbit.gliding; i++) await h.page.waitForTimeout(25);
+      await h.nextFrames(1);
+    };
+    for (const m of MESSAGES) await h.send(m);
+    await h.nextFrames(2);
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.setMode('render'));
+    // look down at the skinned cube (1, 1, 0); its top face is at z = 0.2
+    await h.page.evaluate(() => (window as unknown as V).__beamngViewer.focus([1, 1, 0], [0.3, 0.3, 1], 3));
+    await h.nextFrames(2);
+    const before = await st();
+    const p: [number, number, number] = [1.1, 1.05, 0.2];
+    const xy = await h.page.evaluate((q) => (window as unknown as V).__beamngViewer.worldScreen(q), p);
+    await h.page.keyboard.down('Control');
+    await h.page.keyboard.down('Shift');
+    await h.page.mouse.click(...xy);
+    await h.page.keyboard.up('Shift');
+    await h.page.keyboard.up('Control');
+    await settle();
+    let s = await st();
+    // the centre is the clicked spot on the cube's surface; nothing got selected
+    expect(near(s.orbit.target, p, 0.03)).toBe(true);
+    expect(s.selectedPart).toBe(before.selectedPart);
+    expect(s.orbit.note).toContain('Orbit centre set');
+    // the view slid there: the point is now in the middle of the screen
+    const mid = await h.page.evaluate((q) => (window as unknown as V).__beamngViewer.worldScreen(q), p);
+    const box = (await h.page.locator('#view').boundingBox())!;
+    expect(Math.hypot(mid[0] - (box.x + box.width / 2), mid[1] - (box.y + box.height / 2))).toBeLessThan(3);
+    // Home: back to the car's centre
+    await h.page.keyboard.press('Home');
+    await settle();
+    s = await st();
+    expect(near(s.orbit.target, s.orbit.centre, 1e-3)).toBe(true);
+    expect(s.orbit.note).toContain('back to the middle');
+    // empty space: says so, the centre stays
+    await h.page.keyboard.down('Control');
+    await h.page.keyboard.down('Shift');
+    await h.page.mouse.click(box.x + box.width - 6, box.y + box.height / 2); // right edge: no toolbar, no car
+    await h.page.keyboard.up('Shift');
+    await h.page.keyboard.up('Control');
+    await settle();
+    s = await st();
+    expect(near(s.orbit.target, s.orbit.centre, 1e-3)).toBe(true);
+    expect(s.orbit.note).toContain('nothing under the pointer');
+    expect(h.problems()).toEqual([]);
   }, 30_000);
 
   it('Skin box select (Q2) and points (Q3): a box selects the layers wholly inside it; with a polygon selected it selects points, which drag together, G / S / R with typed values, Esc goes back, Delete removes them; the points box scales them', async () => {

@@ -4,7 +4,8 @@
 // out once from its own vertices mirrored through the 3D model, meshes.ts). A layer is an overlay placed by the
 // piece under its centre: the same shape, moved, turned, sized evenly and flipped (user, 2026-12-03: "a simple
 // overlay, no shape change"). Its fade and repeat go through the same placement. Pure, no three.js.
-import { isBoxed, type SkinGroup, type SkinLayer, type UV } from './project';
+import { isBoxed, type SkinGroup, type SkinLayer, type SubpartStep, type UV } from './project';
+import { mirrorPoints } from './subpart';
 import { boxCorners, type Px } from './transform';
 
 /** A placement of the skin, in image pixels: q = M p + t (M row by row). */
@@ -161,7 +162,7 @@ export function mirrorLayer(
   H: number,
   nextId: () => string,
   pictures: 'forwards' | 'mirrored' = 'forwards',
-  landed?: { part?: string },
+  landed?: { part?: string; from?: string },
   partnerOf: (part: string) => string | undefined = () => undefined,
 ): SkinLayer {
   const pts = outline(l, W, H);
@@ -171,7 +172,10 @@ export function mirrorLayer(
   const anchor: Px = [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2];
   const r = place(anchor);
   if ('error' in r) throw new MirrorError(`"${l.name}": ${r.error}`);
-  if (landed) landed.part = r.part;
+  if (landed) {
+    landed.part = r.part;
+    landed.from = r.from;
+  }
   const at: Px = [r.M[0][0] * anchor[0] + r.M[0][1] * anchor[1] + r.t[0], r.M[1][0] * anchor[0] + r.M[1][1] * anchor[1] + r.t[1]];
   const o: Overlay = { anchor, at, S: similar(r.M) };
   const out = placeLayer(l, o, W, H, nextId, pictures);
@@ -179,7 +183,7 @@ export function mirrorLayer(
   // drawn on parts (item 5, Q1): the mirror is clipped to where the parts land
   const clipTo = (x: SkinLayer) => {
     if (x.type !== 'group') return;
-    if (x.clip) x.clip = { parts: mirrorParts(x.clip.parts, r.from, r.part, partnerOf) };
+    if (x.clip) x.clip = mirrorClip(x.clip, r.from, r.part, partnerOf, place, W, H);
     x.children.forEach(clipTo);
   };
   clipTo(out);
@@ -263,6 +267,80 @@ export function remirror(
   keep(fresh, old);
   if (old.mirror) fresh.mirror = { ...old.mirror };
   return fresh;
+}
+
+/**
+ * A clip on the other side of the car: its parts as mirrorParts; a part's subpart (faces) goes to the part it
+ * lands on, each point through the placement of the piece it is on (so the same triangles on the other side).
+ */
+export function mirrorClip(
+  clip: NonNullable<SkinGroup['clip']>,
+  from: string,
+  to: string,
+  partnerOf: (part: string) => string | undefined,
+  place: MirrorPlace,
+  W: number,
+  H: number,
+): NonNullable<SkinGroup['clip']> {
+  const parts = mirrorParts(clip.parts, from, to, partnerOf);
+  const out: NonNullable<SkinGroup['clip']> = { parts };
+  const onto = (p: string) => (clip.parts.length === 1 || p === from ? to : (partnerOf(p) ?? p));
+  const point = (q: Px): Px | undefined => {
+    const r = place(q);
+    return 'error' in r ? undefined : [r.M[0][0] * q[0] + r.M[0][1] * q[1] + r.t[0], r.M[1][0] * q[0] + r.M[1][1] * q[1] + r.t[1]];
+  };
+  const faces: Record<string, number[]> = {};
+  for (const [part, pts] of Object.entries(clip.faces ?? {})) {
+    const target = onto(part);
+    if (parts.includes(target)) faces[target] = [...(faces[target] ?? []), ...mirrorPoints(pts, point, W, H)];
+  }
+  if (Object.keys(faces).length) out.faces = faces;
+  const steps: Record<string, SubpartStep[]> = {};
+  for (const [part, list] of Object.entries(clip.steps ?? {})) {
+    const target = onto(part);
+    if (!parts.includes(target)) continue;
+    const moved: SubpartStep[] = [];
+    for (const st of list) {
+      let next: SubpartStep | undefined;
+      if ('tris' in st) next = { tris: mirrorPoints(st.tris, point, W, H) };
+      else {
+        const lasso = mirrorLasso(st.lasso, place, W, H);
+        if (lasso) next = { lasso };
+      }
+      if (!next) continue;
+      if (st.cut) next.cut = true;
+      moved.push(next);
+    }
+    steps[target] = [...(steps[target] ?? []), ...moved];
+  }
+  if (Object.keys(steps).length) out.steps = steps;
+  return out;
+}
+
+/**
+ * A lasso area on the other side of the car: moved whole by the placement of the piece under its centre (an
+ * overlay, like a layer: an area over two pieces doesn't tear), into the 0..1 tile. Undefined: it can't be placed.
+ */
+export function mirrorLasso(pts: readonly number[], place: MirrorPlace, W: number, H: number): number[] | undefined {
+  const n = pts.length / 2;
+  if (n < 3) return undefined;
+  let cx = 0;
+  let cy = 0;
+  for (let i = 0; i < n; i++) {
+    cx += (pts[i * 2]! * W) / n;
+    cy += (pts[i * 2 + 1]! * H) / n;
+  }
+  const r = place([cx, cy]);
+  if ('error' in r) return undefined;
+  const out = pts.map((_, i) => {
+    const x = pts[i - (i % 2)]! * W;
+    const y = pts[i - (i % 2) + 1]! * H;
+    return i % 2 ? (r.M[1][0] * x + r.M[1][1] * y + r.t[1]) / H : (r.M[0][0] * x + r.M[0][1] * y + r.t[0]) / W;
+  });
+  // into the tile its centre is in
+  const ou = Math.floor(out.reduce((a, x, i) => (i % 2 ? a : a + x / n), 0));
+  const ov = Math.floor(out.reduce((a, x, i) => (i % 2 ? a + x / n : a), 0));
+  return out.map((x, i) => Math.round((x - (i % 2 ? ov : ou)) * 1e5) / 1e5);
 }
 
 /** A clip's parts on the other side of the car (see mirrorLayer): each once, in the same order. */
